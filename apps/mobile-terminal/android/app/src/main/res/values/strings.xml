@@ -1,0 +1,8 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Cha-AI PMS Tech</string>
+    <string name="title_activity_main">Cha-AI PMS Tech</string>
+    <string name="package_name">com.chaai.pmstech</string>
+    <string name="custom_url_scheme">com.chaai.pmstech</string>
+    <string name="default_notification_channel_id">cha_ai_max_sound_v2</string>
+</resources>

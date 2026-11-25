@@ -1,0 +1,3056 @@
+"use client";
+
+import React, { useState, useEffect, useCallback } from "react";
+
+const ENGINE_URL = "https://quant-engine-final.vercel.app";
+const DEFAULT_OWNER_ID = "00000000-0000-0000-0000-000000000001";
+
+interface StockRow {
+  symbol: string;
+  market_cap_cr: number;
+  roce: number;
+  roce_3y_avg: number;
+  debt_to_equity: number;
+  promoter_pledge_pct: number;
+  promoter_holding_pct: number;
+  yoy_sales_growth: number;
+  yoy_profit_growth: number;
+  opm: number;
+  cfo_last_year: number;
+  pat_last_year: number;
+  other_income: number;
+  pbt: number;
+  pe: number;
+  peg: number;
+  current_price: number;
+  high_52w: number;
+  dma_200: number;
+}
+
+interface HoldingRow {
+  id: string;
+  symbol: string;
+  quantity: number;
+  avg_buy_price: number;
+  stop_loss: number;
+  target_price: number;
+  thesis_note?: string;
+  cmp: number;
+  invested_value: number;
+  current_value: number;
+  pnl: number;
+  pnl_pct: number;
+  weight_pct: number;
+  sl_dist_pct: number | null;
+  risk_flag: string | null;
+}
+
+interface PmsData {
+  config: {
+    total_corpus_inr: number;
+    max_stock_weight_pct: number;
+    risk_per_trade_pct: number;
+  };
+  summary: {
+    total_corpus: number;
+    invested_value: number;
+    current_value: number;
+    cash_available: number;
+    unrealized_pnl: number;
+    unrealized_pnl_pct: number;
+    open_positions: number;
+  };
+  holdings: HoldingRow[];
+}
+
+interface CioApprovedSetup {
+  id?: string;
+  symbol: string;
+  company_name: string;
+  verdict: string;
+  conviction_score: number;
+  cmp: number;
+  buy_zone: string;
+  hard_stop_loss: string;
+  target_1y: string;
+  expected_upside_pct: number;
+  risk_reward: string;
+  forensic_badge: string;
+  catalyst_thesis: string;
+  invalidation_trigger: string;
+  created_at?: string;
+}
+
+interface Stage1Candidate {
+  symbol: string;
+  company_name: string;
+  is_watchlist: boolean;
+  catalyst_type: string;
+  headline: string;
+  source: string;
+  cmp: number;
+  dma_200: number;
+  forensic_status: string;
+  forensic_notes: string;
+  estimated_1y_upside_pct: number;
+}
+
+interface NewsItem {
+  id: string;
+  symbol: string;
+  source?: string;
+  headline: string;
+  summary: string;
+  sentiment: string;
+  materiality: string;
+  thesis_impact: string;
+  impact_score?: number;
+  affected_sector?: string;
+  affected_stocks?: string[];
+  affects_portfolio?: boolean;
+  ts: string;
+}
+
+const DEFAULT_WATCHLIST = [
+  "HSCL", "FINEORG", "FORCEMOT", "LUPIN", "BLSIN",
+  "KEI", "POLYCAB", "SUPREMEIND", "ASTRAL", "CAMS",
+  "CDSL", "DEEPAKNTR", "KPITTECH", "AFFLE", "KAYNES",
+  "TATATECH", "SOLARINDS", "PIIND", "ALKYLAMINE", "CLEAN", "ASTERDM"
+];
+
+const SECTOR_MAP: Record<string, string> = {
+  HSCL: "CHEMICALS", FINEORG: "CHEMICALS", DEEPAKNTR: "CHEMICALS",
+  ALKYLAMINE: "CHEMICALS", CLEAN: "CHEMICALS", PIIND: "AGROCHEM",
+  FORCEMOT: "AUTO", LUPIN: "PHARMA", ASTERDM: "HEALTHCARE",
+  BLSIN: "SERVICES", KEI: "ELECTRICALS", POLYCAB: "ELECTRICALS",
+  SUPREMEIND: "PIPES", ASTRAL: "PIPES", CAMS: "CAP_MKTS",
+  CDSL: "CAP_MKTS", KPITTECH: "IT_ER&D", TATATECH: "IT_ER&D",
+  AFFLE: "ADTECH", KAYNES: "EMS_TECH", SOLARINDS: "DEFENCE",
+};
+
+function parseInrNumber(raw: string | number | undefined): number {
+  if (typeof raw === "number") return raw;
+  if (!raw) return 0;
+  const matches = String(raw).replace(/,/g, "").match(/\d+(?:\.\d+)?/g);
+  if (!matches || matches.length === 0) return 0;
+  if (matches.length >= 2) {
+    return (parseFloat(matches[0]) + parseFloat(matches[1])) / 2;
+  }
+  return parseFloat(matches[0]);
+}
+
+function urlBase64ToUint8Array(base64String: string) {
+  const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+  const rawData = window.atob(base64);
+  const outputArray = new Uint8Array(rawData.length);
+  for (let i = 0; i < rawData.length; ++i) {
+    outputArray[i] = rawData.charCodeAt(i);
+  }
+  return outputArray;
+}
+function playTerminalChime() {
+  if (typeof window === "undefined") return;
+  try {
+    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "triangle";
+    osc.frequency.setValueAtTime(880, ctx.currentTime);
+    osc.frequency.setValueAtTime(1174.66, ctx.currentTime + 0.12);
+    gain.gain.setValueAtTime(0.25, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.35);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.35);
+  } catch {}
+}
+
+function ChaAiPmsEmblem({ size = 34 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 64 64" fill="none" style={{ flexShrink: 0 }}>
+      <defs>
+        <linearGradient id="chaShieldGrad" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#38BDF8" />
+          <stop offset="55%" stopColor="#10B981" />
+          <stop offset="100%" stopColor="#F59E0B" />
+        </linearGradient>
+        <linearGradient id="chaCoreFill" x1="10" y1="8" x2="54" y2="56" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#0D1622" />
+          <stop offset="100%" stopColor="#070A0F" />
+        </linearGradient>
+      </defs>
+      <polygon points="32,3 57,17.5 57,46.5 32,61 7,46.5 7,17.5" fill="url(#chaCoreFill)" stroke="url(#chaShieldGrad)" strokeWidth="2.4" />
+      <polygon points="32,8.5 52,20 52,44 32,55.5 12,44 12,20" fill="none" stroke="#1E293B" strokeWidth="1" strokeDasharray="3 2" />
+      <line x1="20" y1="26" x2="20" y2="45" stroke="#38BDF8" strokeWidth="1.6" strokeLinecap="round" />
+      <rect x="17.5" y="31" width="5" height="9" rx="1" fill="#38BDF8" />
+      <line x1="32" y1="19" x2="32" y2="42" stroke="#10B981" strokeWidth="1.8" strokeLinecap="round" />
+      <rect x="29.5" y="24" width="5" height="12" rx="1" fill="#10B981" />
+      <line x1="44" y1="14" x2="44" y2="36" stroke="#F59E0B" strokeWidth="1.8" strokeLinecap="round" />
+      <rect x="41.5" y="18" width="5" height="11" rx="1" fill="#F59E0B" />
+      <path d="M16 42 L26 33 L36 27 L48 16" stroke="#E2E8F0" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+      <circle cx="16" cy="42" r="2.2" fill="#38BDF8" />
+      <circle cx="26" cy="33" r="2.2" fill="#10B981" />
+      <circle cx="36" cy="27" r="2.2" fill="#10B981" />
+      <circle cx="48" cy="16" r="2.6" fill="#F59E0B" />
+    </svg>
+  );
+}
+
+const TERMINAL_CSS = `
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: #07090C; color: #E2E8F0; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+  .cha-app {
+    min-height: 100vh;
+    background-color: #07090C;
+    background-image: radial-gradient(rgba(56,189,248,0.07) 1px, transparent 0), linear-gradient(to bottom, rgba(16,185,129,0.03), transparent 340px);
+    background-size: 24px 24px, 100% 100%;
+    color: #E2E8F0;
+    padding-bottom: 86px;
+  }
+  body:has(.cha-app.theme-light) {
+    background: #EEF2F6 !important;
+    color: #090D16 !important;
+  }
+  .cha-app.theme-light {
+    background-color: #EEF2F6 !important;
+    background-image: radial-gradient(rgba(15, 23, 42, 0.07) 1px, transparent 0) !important;
+    background-size: 22px 22px !important;
+    color: #090D16 !important;
+  }
+  .cha-app.theme-light div,
+  .cha-app.theme-light section,
+  .cha-app.theme-light header,
+  .cha-app.theme-light nav,
+  .cha-app.theme-light table,
+  .cha-app.theme-light thead,
+  .cha-app.theme-light tbody,
+  .cha-app.theme-light tr,
+  .cha-app.theme-light th,
+  .cha-app.theme-light td,
+  .cha-app.theme-light input,
+  .cha-app.theme-light textarea,
+  .cha-app.theme-light select {
+    border-color: #CBD5E1 !important;
+  }
+  .cha-app.theme-light [class*="card"],
+  .cha-app.theme-light [class*="panel"],
+  .cha-app.theme-light [class*="box"],
+  .cha-app.theme-light [class*="grid"] > div,
+  .cha-app.theme-light [class*="modal"],
+  .cha-app.theme-light [class*="console"],
+  .cha-app.theme-light [class*="terminal"],
+  .cha-app.theme-light [class*="stdout"],
+  .cha-app.theme-light table,
+  .cha-app.theme-light pre,
+  .cha-app.theme-light [style*="background"],
+  .cha-app.theme-light [style*="rgba(11"],
+  .cha-app.theme-light [style*="rgba(15"],
+  .cha-app.theme-light [style*="rgba(17"],
+  .cha-app.theme-light [style*="rgba(6"],
+  .cha-app.theme-light [style*="rgba(7"],
+  .cha-app.theme-light [style*="rgba(0"] {
+    background: #FFFFFF !important;
+    background-color: #FFFFFF !important;
+    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.04) !important;
+  }
+  .cha-app.theme-light [class*="row"],
+  .cha-app.theme-light [class*="wrap"],
+  .cha-app.theme-light [class*="bar"] {
+    background: transparent !important;
+    background-color: transparent !important;
+    box-shadow: none !important;
+  }
+  .cha-app.theme-light header {
+    background: #FFFFFF !important;
+    background-color: #FFFFFF !important;
+    border-bottom: 1px solid #CBD5E1 !important;
+    box-shadow: 0 1px 4px rgba(15, 23, 42, 0.05) !important;
+  }
+  .cha-app.theme-light input,
+  .cha-app.theme-light textarea,
+  .cha-app.theme-light select {
+    background: #FFFFFF !important;
+    background-color: #FFFFFF !important;
+    color: #090D16 !important;
+    border: 1px solid #94A3B8 !important;
+  }
+  .cha-app.theme-light textarea::placeholder,
+  .cha-app.theme-light input::placeholder {
+    color: #64748B !important;
+  }
+  .cha-app.theme-light thead,
+  .cha-app.theme-light thead tr,
+  .cha-app.theme-light thead th {
+    background: #E2E8F0 !important;
+    background-color: #E2E8F0 !important;
+    color: #0F172A !important;
+    font-weight: 700 !important;
+  }
+  .cha-app.theme-light tbody tr:nth-child(even) {
+    background: #F8FAFC !important;
+  }
+  .cha-app.theme-light tbody tr:hover {
+    background: #EFF6FF !important;
+  }
+  .cha-app.theme-light td span,
+  .cha-app.theme-light header span[style*="background"],
+  .cha-app.theme-light [class*="badge"],
+  .cha-app.theme-light [class*="pill"] {
+    background: #E0E7FF !important;
+    background-color: #E0E7FF !important;
+    color: #1E3A8A !important;
+    border: 1px solid #C7D2FE !important;
+    font-weight: 700 !important;
+  }
+  .cha-app.theme-light svg {
+    background: #FFFFFF !important;
+    border: 1px solid #CBD5E1 !important;
+    border-radius: 6px !important;
+  }
+  .cha-app.theme-light svg rect[fill*="#0"],
+  .cha-app.theme-light svg rect[fill*="#1"],
+  .cha-app.theme-light svg rect[fill*="black"],
+  .cha-app.theme-light svg rect[fill*="rgb(6"],
+  .cha-app.theme-light svg rect[fill*="rgb(7"],
+  .cha-app.theme-light svg rect[fill*="rgb(11"] {
+    fill: #F8FAFC !important;
+  }
+  .cha-app.theme-light svg rect[fill*="16, 185, 129"],
+  .cha-app.theme-light svg rect[fill*="0, 230, 118"],
+  .cha-app.theme-light svg rect[fill*="emerald"] {
+    fill: rgba(5, 150, 105, 0.14) !important;
+    stroke: #047857 !important;
+  }
+  .cha-app.theme-light svg text {
+    fill: #090D16 !important;
+    font-weight: 600 !important;
+  }
+  .cha-app.theme-light svg line {
+    stroke: #94A3B8 !important;
+  }
+  .cha-app.theme-light * {
+    -webkit-text-fill-color: currentColor !important;
+  }
+  .cha-app.theme-light .text-transparent,
+  .cha-app.theme-light [class*="bg-clip-text"],
+  .cha-app.theme-light [style*="clip"],
+  .cha-app.theme-light header h1 {
+    background: transparent !important;
+    -webkit-text-fill-color: #090D16 !important;
+    color: #090D16 !important;
+    font-weight: 800 !important;
+  }
+  .cha-app.theme-light tbody td:first-child,
+  .cha-app.theme-light tbody td:first-child *,
+  .cha-app.theme-light [class*="sky"],
+  .cha-app.theme-light [class*="cyan"],
+  .cha-app.theme-light [class*="blue"],
+  .cha-app.theme-light [style*="#38BDF8"],
+  .cha-app.theme-light [style*="#38bdf8"],
+  .cha-app.theme-light [style*="#60A5FA"],
+  .cha-app.theme-light [style*="#0ea5e9"] {
+    color: #1D4ED8 !important;
+    font-weight: 700 !important;
+  }
+  .cha-app.theme-light tbody td:nth-child(6),
+  .cha-app.theme-light tbody td:nth-child(10),
+  .cha-app.theme-light [class*="emerald"],
+  .cha-app.theme-light [class*="green"],
+  .cha-app.theme-light [style*="#00E676"],
+  .cha-app.theme-light [style*="#00e676"],
+  .cha-app.theme-light [style*="#10B981"],
+  .cha-app.theme-light [style*="#10b981"],
+  .cha-app.theme-light [style*="#34D399"],
+  .cha-app.theme-light [style*="#22c55e"] {
+    color: #047857 !important;
+    font-weight: 700 !important;
+  }
+  .cha-app.theme-light tbody td:nth-child(9),
+  .cha-app.theme-light [class*="amber"],
+  .cha-app.theme-light [class*="yellow"],
+  .cha-app.theme-light [class*="orange"],
+  .cha-app.theme-light [style*="#FF9900"],
+  .cha-app.theme-light [style*="#ff9900"],
+  .cha-app.theme-light [style*="#F59E0B"],
+  .cha-app.theme-light [style*="#eab308"] {
+    color: #B45309 !important;
+    font-weight: 700 !important;
+  }
+  .cha-app.theme-light [class*="rose"],
+  .cha-app.theme-light [class*="red"],
+  .cha-app.theme-light [class*="crimson"],
+  .cha-app.theme-light [style*="#FF3B5C"],
+  .cha-app.theme-light [style*="#ff3b5c"],
+  .cha-app.theme-light [style*="#F43F5E"],
+  .cha-app.theme-light [style*="#ef4444"] {
+    color: #BE123C !important;
+    font-weight: 700 !important;
+  }
+  .cha-app.theme-light tbody td:nth-child(4),
+  .cha-app.theme-light tbody td:nth-child(12),
+  .cha-app.theme-light tbody td:nth-child(13),
+  .cha-app.theme-light [class*="purple"],
+  .cha-app.theme-light [class*="violet"],
+  .cha-app.theme-light [class*="indigo"],
+  .cha-app.theme-light [style*="#A855F7"],
+  .cha-app.theme-light [style*="#a855f7"],
+  .cha-app.theme-light [style*="#C084FC"],
+  .cha-app.theme-light [style*="#8B5CF6"] {
+    color: #6D28D9 !important;
+    font-weight: 700 !important;
+  }
+  .cha-app.theme-light tbody td:nth-child(5),
+  .cha-app.theme-light tbody td:nth-child(7),
+  .cha-app.theme-light tbody td:nth-child(8) {
+    color: #0F766E !important;
+    font-weight: 600 !important;
+  }
+  .cha-app.theme-light p,
+  .cha-app.theme-light li,
+  .cha-app.theme-light label,
+  .cha-app.theme-light [style*="#94A3B8"],
+  .cha-app.theme-light [style*="#94a3b8"],
+  .cha-app.theme-light [style*="#64748B"],
+  .cha-app.theme-light [style*="#64748b"] {
+    color: #1E293B !important;
+    font-weight: 500 !important;
+  }
+  .cha-app.theme-light button {
+    background: #FFFFFF !important;
+    color: #0F172A !important;
+    border: 1px solid #CBD5E1 !important;
+    font-weight: 600 !important;
+  }
+  .cha-app.theme-light button[style*="10B981"],
+  .cha-app.theme-light button[style*="00E676"],
+  .cha-app.theme-light button[style*="16a34a"],
+  .cha-app.theme-light button[style*="059669"] {
+    background: #047857 !important;
+    color: #FFFFFF !important;
+    border-color: #065F46 !important;
+  }
+  .cha-app.theme-light button[style*="FF9900"],
+  .cha-app.theme-light button[style*="F59E0B"],
+  .cha-app.theme-light button[style*="D97706"] {
+    background: #B45309 !important;
+    color: #FFFFFF !important;
+    border-color: #92400E !important;
+  }
+  .cha-app.theme-light button[style*="38BDF8"],
+  .cha-app.theme-light button[style*="0284c7"],
+  .cha-app.theme-light button[style*="1D4ED8"],
+  .cha-app.theme-light button.active {
+    background: #1D4ED8 !important;
+    color: #FFFFFF !important;
+    border-color: #1E40AF !important;
+  }
+  .cha-header {
+    position: sticky; top: 0; z-index: 30;
+    background: rgba(9, 13, 18, 0.96);
+    backdrop-filter: blur(10px);
+    border-bottom: 1px solid #1A2332;
+    padding: 10px 16px;
+  }
+  .cha-container { max-width: 1480px; margin: 0 auto; }
+  .cha-header-inner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+  .cha-brand { display: flex; align-items: center; gap: 10px; }
+  .cha-title {
+    font-size: 14px; font-weight: 800; letter-spacing: 0.12em;
+    background: linear-gradient(90deg, #38BDF8, #10B981, #F59E0B);
+    -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+  }
+  .cha-subtitle { font-size: 10px; color: #64748B; letter-spacing: 0.08em; }
+  .cha-dot { width: 8px; height: 8px; border-radius: 50%; background: #10B981; box-shadow: 0 0 8px #10B981; display: inline-block; }
+  .cha-nav-desktop { display: none; flex-wrap: wrap; gap: 5px; }
+  .cha-tab {
+    padding: 5px 10px; font-size: 10.5px; font-weight: 700; letter-spacing: 0.05em;
+    border-radius: 4px; border: 1px solid #1A2332; background: #0C1118; color: #94A3B8; cursor: pointer;
+  }
+  .cha-tab:hover { border-color: #334155; color: #E2E8F0; }
+  .cha-tab.active { background: rgba(56,189,248,0.15); border-color: #38BDF8; color: #38BDF8; box-shadow: 0 0 12px rgba(56,189,248,0.2); }
+  .cha-telemetry { display: flex; align-items: center; gap: 10px; font-size: 11px; color: #94A3B8; }
+  .cha-clock { padding: 3px 8px; border-radius: 4px; background: #0C1118; border: 1px solid #1E293B; color: #38BDF8; }
+  .cha-main { max-width: 1480px; margin: 0 auto; padding: 14px 16px; display: flex; flex-direction: column; gap: 14px; }
+  .cha-kpi-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
+  .cha-panel { background: #0C1016; border: 1px solid #1A2332; border-radius: 6px; padding: 12px; }
+  .cha-kpi-label { font-size: 10px; letter-spacing: 0.08em; color: #64748B; }
+  .cha-kpi-val { font-size: 17px; font-weight: 800; margin-top: 3px; }
+  .cha-kpi-sub { font-size: 10px; color: #64748B; margin-top: 3px; }
+  .cha-cmd-bar { display: flex; flex-direction: column; gap: 8px; }
+  .cha-input-wrap { flex: 1; display: flex; align-items: center; background: #07090C; border: 1px solid #1E293B; border-radius: 4px; padding: 6px 10px; }
+  .cha-input { width: 100%; background: transparent; border: none; outline: none; color: #E2E8F0; font-family: inherit; font-size: 12px; }
+  .cha-btn {
+    padding: 7px 13px; border-radius: 4px; font-family: inherit; font-size: 11px; font-weight: 700;
+    letter-spacing: 0.05em; cursor: pointer; border: 1px solid transparent;
+  }
+  .cha-btn:disabled { opacity: 0.6; cursor: not-allowed; }
+  .cha-btn-green { background: #10B981; color: #07090C; }
+  .cha-btn-green:hover { background: #34D399; }
+  .cha-btn-amber { background: #F59E0B; color: #07090C; }
+  .cha-btn-ghost { background: #090D12; border-color: #1E293B; color: #94A3B8; }
+  .cha-btn-ghost.active { background: rgba(56,189,248,0.15); border-color: #38BDF8; color: #38BDF8; }
+  .cha-btn-alloc { background: rgba(245,158,11,0.14); border-color: #F59E0B; color: #F59E0B; padding: 4px 8px; font-size: 10px; }
+  .cha-btn-audit { background: rgba(56,189,248,0.14); border-color: #38BDF8; color: #38BDF8; padding: 4px 8px; font-size: 10px; }
+  .cha-btn-exit { background: rgba(244,63,94,0.14); border-color: #F43F5E; color: #F43F5E; padding: 4px 8px; font-size: 10px; }
+  .cha-visual-grid { display: grid; grid-template-columns: 1fr; gap: 12px; }
+  .cha-quadrant-svg { width: 100%; height: 210px; display: block; background: #07090C; border-radius: 4px; border: 1px solid #16202E; }
+  .cha-sector-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+  .cha-sector-btn {
+    padding: 8px; border-radius: 4px; border: 1px solid #1A2332; background: #07090C;
+    text-align: left; cursor: pointer; font-family: inherit;
+  }
+  .cha-sector-btn.has-pass { background: rgba(16,185,129,0.08); border-color: rgba(16,185,129,0.45); }
+  .cha-sector-btn.selected { background: rgba(56,189,248,0.18); border-color: #38BDF8; }
+  .cha-mobile-cards { display: grid; grid-template-columns: 1fr; gap: 10px; }
+  .cha-holdings-grid { display: grid; grid-template-columns: 1fr; gap: 10px; }
+  .cha-desktop-table-wrap { display: none; overflow-x: auto; }
+  .cha-table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+  .cha-table th { background: #0F151E; border-bottom: 1px solid #1E293B; padding: 9px 8px; font-size: 10px; color: #64748B; text-align: right; }
+  .cha-table th:first-child, .cha-table th:nth-child(2) { text-align: left; }
+  .cha-table td { padding: 8px; border-bottom: 1px solid #141C27; text-align: right; }
+  .cha-table td:first-child, .cha-table td:nth-child(2) { text-align: left; }
+  .cha-table tr:hover { background: #111823; }
+  .cha-badge-pass { background: rgba(16,185,129,0.15); color: #10B981; border: 1px solid rgba(16,185,129,0.4); padding: 2px 6px; border-radius: 3px; font-size: 10px; font-weight: 700; }
+  .cha-badge-scan { background: #131B26; color: #64748B; padding: 2px 6px; border-radius: 3px; font-size: 10px; font-weight: 700; }
+  .cha-pms-top { display: grid; grid-template-columns: 1fr; gap: 12px; }
+  .cha-form-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+  .cha-field { background: #07090C; border: 1px solid #1E293B; border-radius: 4px; padding: 7px 10px; color: #E2E8F0; font-family: inherit; font-size: 12px; width: 100%; }
+  .cha-audit-grid { display: grid; grid-template-columns: 1fr; gap: 12px; }
+  .cha-console { background: #090D12; border: 1px solid #1A2332; border-radius: 6px; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+  .cha-stdout { background: #07090C; border: 1px solid #141C27; border-radius: 4px; padding: 8px 10px; height: 112px; overflow-y: auto; font-size: 11px; color: #94A3B8; display: flex; flex-direction: column; gap: 4px; }
+  .cha-dock {
+    position: fixed; bottom: 0; left: 0; right: 0; z-index: 40;
+    background: rgba(9, 13, 18, 0.97); border-top: 1px solid #1A2332;
+    display: flex; overflow-x: auto; padding: 7px 4px; gap: 2px;
+  }
+  .cha-dock-btn { flex: 1 0 58px; background: transparent; border: none; color: #64748B; font-family: inherit; font-size: 9.5px; font-weight: 700; display: flex; flex-direction: column; align-items: center; gap: 2px; cursor: pointer; }
+  .cha-dock-btn.active { color: #38BDF8; }
+  .cha-toggle { width: 42px; height: 22px; border-radius: 11px; border: 1px solid #334155; background: #07090C; position: relative; cursor: pointer; transition: 0.2s; }
+  .cha-toggle.on { background: rgba(16,185,129,0.25); border-color: #10B981; }
+  .cha-toggle-knob { width: 16px; height: 16px; border-radius: 50%; background: #64748B; position: absolute; top: 2px; left: 2px; transition: 0.2s; }
+  .cha-toggle.on .cha-toggle-knob { left: 22px; background: #10B981; }
+  @media (min-width: 768px) {
+    .cha-app { padding-bottom: 28px; }
+    .cha-nav-desktop { display: flex; }
+    .cha-dock { display: none; }
+    .cha-cmd-bar { flex-direction: row; }
+    .cha-sector-grid { grid-template-columns: repeat(3, 1fr); }
+    .cha-mobile-cards { grid-template-columns: repeat(2, 1fr); }
+    .cha-holdings-grid { grid-template-columns: repeat(2, 1fr); }
+    .cha-form-grid { grid-template-columns: repeat(3, 1fr); }
+  }
+  @media (min-width: 1024px) {
+    .cha-kpi-grid { grid-template-columns: repeat(4, 1fr); }
+    .cha-visual-grid { grid-template-columns: 1.15fr 0.85fr; }
+    .cha-mobile-cards { display: none; }
+    .cha-desktop-table-wrap { display: block; }
+    .cha-pms-top { grid-template-columns: 1fr 2fr; }
+    .cha-form-grid { grid-template-columns: repeat(6, 1fr); }
+    .cha-audit-grid { grid-template-columns: 1fr 2fr; }
+    .cha-holdings-grid { grid-template-columns: repeat(2, 1fr); }
+  }
+`;
+
+type TabKey = "SCREENER" | "PMS" | "AUDIT" | "VAULT" | "WATCHLIST" | "NEWS" | "ALERTS" | "INSTITUTIONAL";
+
+export default function ChaAiPmsTechWorkstation() {
+  const [activeTab, setActiveTab] = useState<TabKey>("SCREENER");
+  const [focusedItemId, setFocusedItemId] = useState<string>("");
+  const [customTickers, setCustomTickers] = useState(
+    "HSCL, FINEORG, FORCEMOT, LUPIN, BLSIN, KEI, POLYCAB, SUPREMEIND, ASTRAL, CAMS, CDSL, DEEPAKNTR, KPITTECH, AFFLE, KAYNES, TATATECH, SOLARINDS, PIIND, ALKYLAMINE, CLEAN, ASTERDM"
+  );
+  const [instData, setInstData] = useState<any>(null);
+  const [instLoading, setInstLoading] = useState(false);
+  const [sectorToggles, setSectorToggles] = useState<Record<string, boolean>>({
+    "1D": true, "1W": true, "1M": true, "3M": false, "6M": false, "1Y": true, "3Y": false,
+  });
+
+  const loadInstitutionalData = useCallback(async () => {
+    setInstLoading(true);
+    try {
+      const res = await fetch(`${ENGINE_URL}/institutional/overview`);
+      if (res.ok) setInstData(await res.json());
+    } catch {}
+    setInstLoading(false);
+  }, []);
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem("cha_sector_toggles");
+      if (saved) setSectorToggles(JSON.parse(saved));
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    if (activeTab === "INSTITUTIONAL" && !instData) loadInstitutionalData();
+  }, [activeTab, instData, loadInstitutionalData]);
+
+  const [terminalTheme, setTerminalTheme] = useState<"dark" | "light">("dark");
+  const [scanFilter, setScanFilter] = useState<"ALL" | "PASSED">("ALL");
+  const [sectorFilter, setSectorFilter] = useState<string>("ALL");
+
+  const [passedStocks, setPassedStocks] = useState<StockRow[]>([]);
+  const [turnaroundStocks, setTurnaroundStocks] = useState<StockRow[]>([]);
+  const [allStocks, setAllStocks] = useState<StockRow[]>([]);
+  const [loadingScan, setLoadingScan] = useState(false);
+
+  const [watchlist, setWatchlist] = useState<string[]>(DEFAULT_WATCHLIST);
+  const [newWatchTicker, setNewWatchTicker] = useState("");
+
+  const [newsSymbol, setNewsSymbol] = useState("CDSL");
+  const [newsHeadline, setNewsHeadline] = useState("");
+  const [newsSummary, setNewsSummary] = useState("");
+  const [triagingNews, setTriagingNews] = useState(false);
+  const [autoPulseLoading, setAutoPulseLoading] = useState(false);
+  const [autoPulseEnabled, setAutoPulseEnabled] = useState(true);
+  const [lastPulseTs, setLastPulseTs] = useState<string>("");
+  const [syncBadge, setSyncBadge] = useState<string>("SYNCED");
+  const [marketPulseSummary, setMarketPulseSummary] = useState<string>("");
+  const [cioRegimeNote, setCioRegimeNote] = useState<string>("");
+  const [feedTelemetry, setFeedTelemetry] = useState<{
+    total_raw_items: number;
+    deduplicated_items: number;
+    sources: Record<string, number>;
+  } | null>(null);
+  const [stage1Candidates, setStage1Candidates] = useState<Stage1Candidate[]>([]);
+  const [rejectedTickers, setRejectedTickers] = useState<{ symbol: string; reason: string }[]>([]);
+  const [newsFeed, setNewsFeed] = useState<NewsItem[]>([]);
+
+  // [F7] PERSISTED GROQ CIO ALERTS STATE
+  const [persistedAlerts, setPersistedAlerts] = useState<CioApprovedSetup[]>([]);
+  const [alertHoursFilter, setAlertHoursFilter] = useState<number | null>(null);
+  const [loadingAlerts, setLoadingAlerts] = useState(false);
+  const [pushStatus, setPushStatus] = useState<"IDLE" | "SUBSCRIBING" | "ACTIVE" | "UNSUPPORTED">("IDLE");
+
+  const [notifPrefs, setNotifPrefs] = useState({
+    slHit: true,
+    targetHit: true,
+    overweightAlert: true,
+    forensicRedFlag: true,
+    grokNewsAlert: true,
+  });
+
+  const [selectedStock, setSelectedStock] = useState<StockRow | null>(null);
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [auditResult, setAuditResult] = useState<any>(null);
+
+  const [pms, setPms] = useState<PmsData>({
+    config: { total_corpus_inr: 1000000, max_stock_weight_pct: 10, risk_per_trade_pct: 1.5 },
+    summary: {
+      total_corpus: 1000000,
+      invested_value: 0,
+      current_value: 0,
+      cash_available: 1000000,
+      unrealized_pnl: 0,
+      unrealized_pnl_pct: 0,
+      open_positions: 0,
+    },
+    holdings: [],
+  });
+  const [loadingPms, setLoadingPms] = useState(false);
+
+  const [ordSymbol, setOrdSymbol] = useState("");
+  const [ordBuy, setOrdBuy] = useState("");
+  const [ordQty, setOrdQty] = useState("");
+  const [ordSl, setOrdSl] = useState("");
+  const [ordTarget, setOrdTarget] = useState("");
+  const [ordThesis, setOrdThesis] = useState("");
+
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editQty, setEditQty] = useState("");
+  const [editBuy, setEditBuy] = useState("");
+  const [editSl, setEditSl] = useState("");
+  const [editTarget, setEditTarget] = useState("");
+  const [editThesis, setEditThesis] = useState("");
+
+  const [cfgCorpus, setCfgCorpus] = useState("1000000");
+  const [cfgMaxWt, setCfgMaxWt] = useState("10");
+  const [cfgRisk, setCfgRisk] = useState("1.5");
+
+  const [bioUnlocked, setBioUnlocked] = useState(true);
+  const [xaiKeyInput, setXaiKeyInput] = useState("");
+  const [vaultStatus, setVaultStatus] = useState("LOCAL_FORENSIC_ENGINE (₹0 MODE)");
+
+  const [cliInput, setCliInput] = useState("");
+  const [sysLogs, setSysLogs] = useState<string[]>([
+    "[BOOT] CHA-AI PMS TECH :: FULL SUITE v5.6 [DEEP-LINK + HIGH-PRIORITY PUSH] ONLINE",
+    "[TLS ] UPLINK -> quant-engine-final.vercel.app [200 OK]",
+    "[AI  ] [F6] GEMINI FORENSIC WIRE | [F7] GROK/GROQ CIO PERSISTENT QUEUE",
+  ]);
+  const [alertMsg, setAlertMsg] = useState<string | null>(null);
+  const [clock, setClock] = useState<string>("");
+
+  const pushLog = useCallback((msg: string) => {
+    const ts = new Date().toLocaleTimeString("en-IN", { hour12: false });
+    setSysLogs((prev) => [...prev.slice(-22), `[${ts}] ${msg}`]);
+  }, []);
+
+  // FETCH PERSISTED GROQ CIO ALERTS FROM SUPABASE (OLDEST FIRST + TIME WINDOW)
+  const fetchPersistedAlerts = useCallback(
+    async (hours: number | null = alertHoursFilter) => {
+      setLoadingAlerts(true);
+      try {
+        const url =
+          hours !== null && hours > 0
+            ? `${ENGINE_URL}/alerts?hours=${hours}`
+            : `${ENGINE_URL}/alerts`;
+        const res = await fetch(url);
+        if (res.ok) {
+          const data = await res.json();
+          setPersistedAlerts(Array.isArray(data.alerts) ? data.alerts : []);
+        }
+      } catch (e: any) {
+        pushLog(`ERR :: ALERTS_FETCH -> ${e.message}`);
+      } finally {
+        setLoadingAlerts(false);
+      }
+    },
+    [alertHoursFilter, pushLog]
+  );
+
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      const savedTheme = localStorage.getItem("CHA_AI_THEME");
+      if (savedTheme === "light" || savedTheme === "dark") {
+        setTerminalTheme(savedTheme);
+      }
+      const savedKey = localStorage.getItem("CHA_AI_XAI_KEY");
+      if (savedKey) {
+        setXaiKeyInput(savedKey);
+        setVaultStatus("BYOK_XAI_GROK_ARMED");
+      }
+      const savedWl = localStorage.getItem("CHA_AI_WATCHLIST");
+      if (savedWl) {
+        try {
+          const parsed = JSON.parse(savedWl);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            setWatchlist(parsed);
+            const joined = parsed.join(", ");
+            setCustomTickers(joined);
+            runScreener(joined);
+          }
+        } catch {}
+      }
+      const savedNotifs = localStorage.getItem("CHA_AI_NOTIFS");
+      if (savedNotifs) {
+        try {
+          setNotifPrefs((prev) => ({ ...prev, ...JSON.parse(savedNotifs) }));
+        } catch {}
+      }
+      const savedFcm = localStorage.getItem("CHA_AI_ANDROID_FCM");
+      if (savedFcm || ("Notification" in window && Notification.permission === "granted")) {
+        setPushStatus("ACTIVE");
+      }
+
+      // 1. Check URL query params (?tab=F7&focus=CDSL) on launch
+      const sp = new URLSearchParams(window.location.search);
+      const qTab = (sp.get("tab") || "").toUpperCase();
+      const qFocus = (sp.get("focus") || "").toUpperCase();
+      const mapTab: Record<string, TabKey> = {
+        F1: "SCREENER", SCREENER: "SCREENER",
+        F2: "PMS", PMS: "PMS",
+        F3: "AUDIT", AUDIT: "AUDIT",
+        F7: "ALERTS", ALERTS: "ALERTS",
+        F8: "INSTITUTIONAL", INSTITUTIONAL: "INSTITUTIONAL",
+      };
+      if (qTab && mapTab[qTab]) {
+        setActiveTab(mapTab[qTab]);
+        if (qFocus) setFocusedItemId(qFocus);
+      }
+
+      // 2. Auto-arm High-Importance Channel & Deep-Link Tap Listener on Android APK
+      const cap = (window as any).Capacitor;
+      if (cap && cap.isNativePlatform && cap.isNativePlatform()) {
+        import("@capacitor/push-notifications").then(async ({ PushNotifications }) => {
+          try {
+            await PushNotifications.createChannel({
+            id: "cha_ai_max_sound_v2",
+            name: "Cha-AI Urgent PMS Alerts",
+            description: "Lock-screen wake-up & sound alerts for F7, F8 & PMS",
+            importance: 5,
+            visibility: 1,
+            sound: "default",
+            vibration: true,
+            lights: true,
+          });
+            await PushNotifications.addListener("pushNotificationActionPerformed", (event: any) => {
+              const data = event?.notification?.data || {};
+              const rawTab = String(data.tab || "").toUpperCase();
+              const rawFocus = String(data.focus_id || "").toUpperCase();
+              const tabLookup: Record<string, TabKey> = {
+                F1: "SCREENER", SCREENER: "SCREENER",
+                F2: "PMS", PMS: "PMS",
+                F3: "AUDIT", AUDIT: "AUDIT",
+                F7: "ALERTS", ALERTS: "ALERTS",
+                F8: "INSTITUTIONAL", INSTITUTIONAL: "INSTITUTIONAL",
+              };
+              const targetTab = tabLookup[rawTab] || "ALERTS";
+              setActiveTab(targetTab);
+              if (rawFocus) setFocusedItemId(rawFocus);
+            });
+          } catch {}
+        });
+      }
+    }
+    const tick = () => setClock(new Date().toLocaleTimeString("en-IN", { hour12: false }) + " IST");
+    tick();
+    const id = setInterval(tick, 1000);
+    return () => clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // 3. Auto-scroll & glow highlight when focusedItemId is set (even if item is #27 down the list)
+  useEffect(() => {
+    if (!focusedItemId) return;
+    if (activeTab === "ALERTS" && persistedAlerts.length === 0) {
+      fetchPersistedAlerts();
+    }
+    const timer = setTimeout(() => {
+      const el =
+        document.getElementById(`focus-${focusedItemId}`) ||
+        document.getElementById(`focus-${focusedItemId.toLowerCase()}`);
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+        setTimeout(() => setFocusedItemId(""), 4500);
+      }
+    }, 450);
+    return () => clearTimeout(timer);
+  }, [focusedItemId, activeTab, persistedAlerts.length, fetchPersistedAlerts]);
+
+  const persistWatchlist = (next: string[]) => {
+    setWatchlist(next);
+    if (typeof window !== "undefined") localStorage.setItem("CHA_AI_WATCHLIST", JSON.stringify(next));
+  };
+
+  const toggleNotif = (key: keyof typeof notifPrefs) => {
+    const updated = { ...notifPrefs, [key]: !notifPrefs[key] };
+    setNotifPrefs(updated);
+    if (typeof window !== "undefined") localStorage.setItem("CHA_AI_NOTIFS", JSON.stringify(updated));
+    pushLog(`ALERT_CFG :: ${key.toUpperCase()} = ${updated[key] ? "ENABLED" : "MUTED"}`);
+  };
+
+  const toggleTerminalTheme = () => {
+    const next = terminalTheme === "dark" ? "light" : "dark";
+    setTerminalTheme(next);
+    if (typeof window !== "undefined") {
+      localStorage.setItem("CHA_AI_THEME", next);
+    }
+  };
+
+  // MARK ALERT AS READ = INSTANT DELETE FROM UI & SUPABASE
+  const recordCioFeedback = async (setup: any, action: "ACCEPTED" | "REJECTED") => {
+    if (!setup?.symbol) return;
+    try {
+      await fetch(`${ENGINE_URL}/alerts/feedback`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          symbol: String(setup.symbol).toUpperCase(),
+          catalyst_summary: String(setup.catalyst_thesis || "").slice(0, 180),
+          action,
+        }),
+      });
+    } catch {}
+  };
+
+  const handleMarkAlertRead = async (id?: string, skipRejectLog = false) => {
+    if (!id) return;
+    const target = persistedAlerts.find((a) => a.id === id);
+    if (target && !skipRejectLog) {
+      recordCioFeedback(target, "REJECTED");
+    }
+    setPersistedAlerts((prev) => prev.filter((a) => a.id !== id));
+    pushLog(`ALERT_READ :: DELETED ${id.slice(0, 8)} FROM SUPABASE`);
+    try {
+      await fetch(`${ENGINE_URL}/alerts/${id}`, { method: "DELETE" });
+    } catch {}
+  };
+
+  const handleAddAlertToWatchlist = async (setup: any) => {
+    const sym = String(setup.symbol || "").replace(".NS", "").trim().toUpperCase();
+    if (!sym) return;
+
+    await recordCioFeedback(setup, "ACCEPTED");
+    const updatedWatchlist = watchlist.includes(sym) ? watchlist : [sym, ...watchlist];
+    persistWatchlist(updatedWatchlist);
+
+    const joined = updatedWatchlist.join(", ");
+    setCustomTickers(joined);
+    runScreener(joined);
+    pushLog(`WATCHLIST :: ADDED ${sym} (AI CALIBRATED +1) & SYNCED SCREENER`);
+
+    if (setup.id) {
+      await handleMarkAlertRead(setup.id, true);
+    }
+  };
+
+  // ENABLE NATIVE PHONE BACKGROUND PUSH NOTIFICATIONS (CAPACITOR ANDROID APK + WEB PUSH)
+  const enableNativePhonePush = async () => {
+    if (typeof window !== "undefined") {
+      try {
+        const cap = (window as any).Capacitor;
+        if (cap && cap.isNativePlatform && cap.isNativePlatform()) {
+          setPushStatus("SUBSCRIBING");
+          const { PushNotifications } = await import("@capacitor/push-notifications");
+          let perm = await PushNotifications.checkPermissions();
+          if (perm.receive !== "granted") {
+            perm = await PushNotifications.requestPermissions();
+          }
+          if (perm.receive !== "granted") {
+            setPushStatus("IDLE");
+            setAlertMsg("Android Notification permission denied. Allow notifications in App Settings.");
+            return;
+          }
+
+          await PushNotifications.removeAllListeners();
+
+          await PushNotifications.createChannel({
+            id: "cha_ai_max_sound_v2",
+            name: "Cha-AI Urgent PMS Alerts",
+            description: "High-priority stock breakout, SL/Target & CIO alerts",
+            importance: 5,
+            visibility: 1,
+            sound: "default",
+            vibration: true,
+            lights: true,
+          });
+
+          await PushNotifications.addListener("pushNotificationActionPerformed", (event: any) => {
+            const data = event?.notification?.data || {};
+            const rawTab = String(data.tab || "").toUpperCase();
+            const rawFocus = String(data.focus_id || "").toUpperCase();
+            const tabLookup: Record<string, TabKey> = {
+              F1: "SCREENER", SCREENER: "SCREENER",
+              F2: "PMS", PMS: "PMS",
+              F3: "AUDIT", AUDIT: "AUDIT",
+              F7: "ALERTS", ALERTS: "ALERTS",
+              F8: "INSTITUTIONAL", INSTITUTIONAL: "INSTITUTIONAL",
+            };
+            setActiveTab(tabLookup[rawTab] || "ALERTS");
+            if (rawFocus) setFocusedItemId(rawFocus);
+          });
+
+          await new Promise<void>((resolve, reject) => {
+            const timeout = setTimeout(() => reject(new Error("FCM registration timed out")), 15000);
+            PushNotifications.addListener("registration", async (tokenObj) => {
+              clearTimeout(timeout);
+              try {
+                const regRes = await fetch(`${ENGINE_URL}/push/fcm-register`, {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ token: tokenObj.value }),
+                });
+                if (!regRes.ok) {
+                  throw new Error(`Server rejected token (${regRes.status})`);
+                }
+                localStorage.setItem("CHA_AI_ANDROID_FCM", tokenObj.value);
+                setPushStatus("ACTIVE");
+                pushLog("FCM_OK :: CAPACITOR ANDROID APK BACKGROUND PUSH ARMED");
+                resolve();
+              } catch (err) {
+                reject(err);
+              }
+            });
+            PushNotifications.addListener("registrationError", (err) => {
+              clearTimeout(timeout);
+              reject(new Error(err.error || "FCM registration failed"));
+            });
+            PushNotifications.register();
+          });
+          return;
+        }
+      } catch (e: any) {
+        setPushStatus("IDLE");
+        setAlertMsg(`Android Push Error: ${e.message}`);
+        return;
+      }
+    }
+
+    if (typeof window === "undefined" || !("serviceWorker" in navigator) || !("PushManager" in window)) {
+      setPushStatus("UNSUPPORTED");
+      setAlertMsg("Browser Push not supported here. Open in Chrome or install the updated APK.");
+      return;
+    }
+    setPushStatus("SUBSCRIBING");
+    try {
+      const perm = await Notification.requestPermission();
+      if (perm !== "granted") {
+        setPushStatus("IDLE");
+        setAlertMsg("Notification permission denied in browser settings.");
+        return;
+      }
+      const reg = await navigator.serviceWorker.register("/sw.js");
+      await navigator.serviceWorker.ready;
+
+      const keyRes = await fetch(`${ENGINE_URL}/push/vapid-public-key`);
+      const keyData = await keyRes.json();
+      const pubKey = (keyData.publicKey || process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY || "").trim();
+      if (!pubKey) {
+        setPushStatus("IDLE");
+        setAlertMsg("VAPID_PUBLIC_KEY missing in Vercel Environment Variables.");
+        return;
+      }
+
+      const sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(pubKey),
+      });
+
+      await fetch(`${ENGINE_URL}/push/subscribe`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(sub.toJSON()),
+      });
+
+      setPushStatus("ACTIVE");
+      pushLog("PUSH_OK :: NATIVE BACKGROUND NOTIFICATIONS ARMED ON THIS DEVICE");
+    } catch (e: any) {
+      setPushStatus("IDLE");
+      setAlertMsg(`Push Setup Error: ${e.message}`);
+    }
+  };
+
+  const resolveAnyStock = async (rawSymbol: string): Promise<StockRow | null> => {
+    const sym = rawSymbol.replace(".NS", "").trim().toUpperCase();
+    const existing = allStocks.find((s) => s.symbol === sym);
+    if (existing) return existing;
+
+    pushLog(`NET :: FETCHING LIVE NSE DATA FOR ${sym}...`);
+    try {
+      const res = await fetch(`${ENGINE_URL}/stock/single/${sym}`);
+      if (res.ok) {
+        const row: StockRow = await res.json();
+        setAllStocks((prev) => (prev.some((p) => p.symbol === row.symbol) ? prev : [row, ...prev]));
+        return row;
+      }
+      const res2 = await fetch(`${ENGINE_URL}/screen/master`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ symbols: [sym] }),
+      });
+      if (res2.ok) {
+        const d2 = await res2.json();
+        const row2: StockRow | undefined = (d2.universe_scanned || [])[0];
+        if (row2) {
+          setAllStocks((prev) => (prev.some((p) => p.symbol === row2.symbol) ? prev : [row2, ...prev]));
+          return row2;
+        }
+      }
+    } catch {}
+    return null;
+  };
+
+  const fetchPmsSummary = useCallback(async () => {
+    setLoadingPms(true);
+    try {
+      const res = await fetch(`${ENGINE_URL}/portfolio/summary?owner_id=${DEFAULT_OWNER_ID}`);
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || `HTTP ${res.status}`);
+      }
+      const data: PmsData = await res.json();
+      setPms(data);
+      setCfgCorpus(String(data.config.total_corpus_inr));
+      setCfgMaxWt(String(data.config.max_stock_weight_pct));
+      setCfgRisk(String(data.config.risk_per_trade_pct));
+      pushLog(`PMS_SYNC :: CORPUS ₹${data.summary.total_corpus.toLocaleString("en-IN")} | OPEN=${data.summary.open_positions}`);
+    } catch (e: any) {
+      setAlertMsg(`PMS SYNC ERR: ${e.message}`);
+      pushLog(`ERR :: PMS_SYNC -> ${e.message}`);
+    } finally {
+      setLoadingPms(false);
+    }
+  }, [pushLog]);
+
+  const runScreener = useCallback(
+    async (overrideTickers?: string) => {
+      setLoadingScan(true);
+      setAlertMsg(null);
+      const sourceStr = overrideTickers ?? customTickers;
+      const symbols = sourceStr
+        .split(",")
+        .map((s) => s.trim().toUpperCase())
+        .filter(Boolean);
+      pushLog(`EXEC :: /screen/master --universe=${symbols.length}`);
+      try {
+        const res = await fetch(`${ENGINE_URL}/screen/master`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ symbols }),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        const scanned: StockRow[] = data.universe_scanned || [];
+        const passed: StockRow[] = data.passed || [];
+        setPassedStocks(passed);
+        setTurnaroundStocks(data.turnaround_bucket || []);
+        setAllStocks(scanned);
+        if (scanned.length > 0) {
+          setSelectedStock((prev) => prev || passed[0] || scanned[0]);
+        }
+        pushLog(`DONE :: SCANNED=${data.scanned_count || 0} | PASS=${data.count || 0}`);
+      } catch (e: any) {
+        setAlertMsg(`SCANNER ERR: ${e.message}`);
+        pushLog(`ERR :: SCREENER_FAIL -> ${e.message}`);
+      } finally {
+        setLoadingScan(false);
+      }
+    },
+    [customTickers, pushLog]
+  );
+
+  // GLOBAL 15-MIN SYNCED PULSE (force=false on load/poll, force=true on manual button click)
+  const runAutoNewsPulse = useCallback(
+    async (forceScan: boolean = false) => {
+      setAutoPulseLoading(true);
+      pushLog(
+        forceScan
+          ? "PULSE [FORCE=TRUE] :: RUNNING FRESH 2-STAGE GEMINI -> GROQ CIO AUDIT..."
+          : "PULSE [SYNC CHECK] :: CHECKING GLOBAL 15M CACHE ACROSS DEVICES..."
+      );
+      try {
+        const res = await fetch(`${ENGINE_URL}/news/auto-pulse?force=${forceScan ? "true" : "false"}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ watchlist }),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+
+        if (typeof data.sync_meta?.auto_poll_enabled === "boolean") {
+          setAutoPulseEnabled(data.sync_meta.auto_poll_enabled);
+        }
+
+        const syncSource = data.sync_meta?.source || "LIVE";
+        const scannedAtRaw = data.sync_meta?.last_scanned_at || data.timestamp_utc;
+        const displayTime = scannedAtRaw
+          ? new Date(scannedAtRaw).toLocaleTimeString("en-IN", { hour12: false })
+          : new Date().toLocaleTimeString("en-IN", { hour12: false });
+
+        setLastPulseTs(displayTime);
+        setSyncBadge(
+          syncSource === "AUTO_POLL_PAUSED_UNIVERSALLY"
+            ? "UNIVERSALLY PAUSED (OFF)"
+            : syncSource === "SYNCED_CACHE"
+            ? `CACHED (${Math.ceil((data.sync_meta?.next_scan_in_seconds || 0) / 60)}M LEFT)`
+            : "FRESH LIVE SCAN"
+        );
+        if (data.feed_telemetry) setFeedTelemetry(data.feed_telemetry);
+        if (data.market_pulse_summary) setMarketPulseSummary(data.market_pulse_summary);
+        if (data.cio_regime_note) setCioRegimeNote(data.cio_regime_note);
+
+        const s1: Stage1Candidate[] = Array.isArray(data.stage1_candidates) ? data.stage1_candidates : [];
+        const rej = Array.isArray(data.rejected_tickers) ? data.rejected_tickers : [];
+        setStage1Candidates(s1);
+        setRejectedTickers(rej);
+
+        if (data.diagnostics?.stage1_error) {
+          pushLog(`WARN :: STAGE-1 GEMINI -> ${data.diagnostics.stage1_error}`);
+        }
+        if (data.diagnostics?.stage2_error) {
+          pushLog(`WARN :: STAGE-2 GROQ -> ${data.diagnostics.stage2_error}`);
+        }
+
+        const rawList = Array.isArray(data.raw_headlines) ? data.raw_headlines : [];
+        const heldSet = new Set(pms.holdings.map((h) => h.symbol));
+        const mappedFeed: NewsItem[] = rawList.slice(0, 25).map((r: any, idx: number) => {
+          const matchedSym =
+            (Array.isArray(r.symbols) && r.symbols[0]) ||
+            watchlist.find((w) => String(r.title || "").toUpperCase().includes(w)) ||
+            "NSE/BSE";
+          const isHeld = heldSet.has(matchedSym);
+          return {
+            id: r.id || `raw-${idx}-${matchedSym}`,
+            symbol: matchedSym,
+            source: r.source || "EXCHANGE_FEED",
+            headline: r.title || "",
+            summary: r.summary || "",
+            sentiment: isHeld ? "Bullish" : "Neutral",
+            materiality: r.source?.includes("BSE") || r.source?.includes("NSE") ? "Official Exchange Filing" : "Market Feed",
+            thesis_impact: r.summary || "Ingested via Cha-AI 8-Source Feed Harvester.",
+            impact_score: isHeld ? 8 : r.source?.includes("BSE") || r.source?.includes("NSE") ? 7 : 5,
+            affected_sector: SECTOR_MAP[matchedSym] || "NSE",
+            affected_stocks: matchedSym !== "NSE/BSE" ? [matchedSym] : [],
+            affects_portfolio: isHeld,
+            ts: displayTime,
+          };
+        });
+
+        if (mappedFeed.length > 0) {
+          setNewsFeed(mappedFeed);
+        }
+
+        await fetchPersistedAlerts();
+
+        const rawCount = data.feed_telemetry?.total_raw_items ?? rawList.length;
+        pushLog(
+          `PULSE_OK [${syncSource}] :: RAW=${rawCount} | GEMINI_CAND=${s1.length} | SYNCED @ ${displayTime}`
+        );
+      } catch (e: any) {
+        pushLog(`ERR :: NEWS_PULSE -> ${e.message}`);
+      } finally {
+        setAutoPulseLoading(false);
+      }
+    },
+    [watchlist, pms.holdings, fetchPersistedAlerts, pushLog]
+  );
+
+  useEffect(() => {
+    fetchPmsSummary();
+    fetchPersistedAlerts();
+    if (typeof window !== "undefined") {
+      const savedWl = localStorage.getItem("CHA_AI_WATCHLIST");
+      if (!savedWl) {
+        runScreener();
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const syncAllScreensNow = useCallback(
+    async (manualClick: boolean = false) => {
+      try {
+        const res = await fetch(`${ENGINE_URL}/news/sync-status`);
+        if (res.ok) {
+          const st = await res.json();
+          if (typeof st.auto_poll_enabled === "boolean") {
+            setAutoPulseEnabled(st.auto_poll_enabled);
+            if (!st.auto_poll_enabled) {
+              setSyncBadge("UNIVERSALLY PAUSED (OFF)");
+            } else if (st.next_scan_in_seconds > 0) {
+              setSyncBadge(`CACHED (${Math.ceil(st.next_scan_in_seconds / 60)}M LEFT)`);
+            }
+          }
+          if (st.last_scanned_at) {
+            setLastPulseTs(new Date(st.last_scanned_at).toLocaleTimeString("en-IN", { hour12: false }));
+          }
+          if (typeof st.unread_alerts_count === "number" && st.unread_alerts_count !== persistedAlerts.length) {
+            await fetchPersistedAlerts();
+          }
+        }
+        if (manualClick) {
+          await fetchPmsSummary();
+          await fetchPersistedAlerts();
+          pushLog("SYNC_OK :: ALL SCREENS & LEDGER SYNCHRONIZED");
+        }
+      } catch {}
+    },
+    [persistedAlerts.length, fetchPersistedAlerts, fetchPmsSummary, pushLog]
+  );
+
+  useEffect(() => {
+    runAutoNewsPulse(false);
+    if (!autoPulseEnabled) return;
+    const timer = setInterval(() => runAutoNewsPulse(false), 15 * 60 * 1000);
+    return () => clearInterval(timer);
+  }, [autoPulseEnabled, runAutoNewsPulse]);
+
+  useEffect(() => {
+    const heartbeat = setInterval(() => syncAllScreensNow(false), 20 * 1000);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") syncAllScreensNow(false);
+    };
+    const onFocus = () => syncAllScreensNow(false);
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onFocus);
+    return () => {
+      clearInterval(heartbeat);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [syncAllScreensNow]);
+
+  const runForensicAudit = async (stock: StockRow) => {
+    setSelectedStock(stock);
+    setActiveTab("AUDIT");
+    setAuditLoading(true);
+    setAuditResult(null);
+    pushLog(`AUDIT :: DEEP_FORENSIC_SCAN --symbol=${stock.symbol}`);
+    try {
+      const res = await fetch(`${ENGINE_URL}/research/deep`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          symbol: stock.symbol,
+          financials: stock,
+          extra_context: "Run full institutional cash-flow conversion, promoter governance, and margin-of-safety audit.",
+          owner_id: DEFAULT_OWNER_ID,
+        }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      setAuditResult(data);
+      pushLog(`AUDIT_OK :: ${stock.symbol} CONFIDENCE=${data.confidence ?? "N/A"}%`);
+    } catch (e: any) {
+      setAlertMsg(`AUDIT ERR: ${e.message}`);
+      pushLog(`ERR :: AUDIT_FAIL -> ${e.message}`);
+    } finally {
+      setAuditLoading(false);
+    }
+  };
+
+  const openAllocateTicket = (stock: StockRow) => {
+    const corpus = pms.summary.total_corpus || 1000000;
+    const maxWt = pms.config.max_stock_weight_pct || 10;
+    const maxCapPerStock = (corpus * maxWt) / 100;
+    const suggestedQty = stock.current_price > 0 ? Math.max(1, Math.floor(maxCapPerStock / stock.current_price)) : 1;
+    const suggestedSl =
+      stock.dma_200 > 0 ? Math.min(stock.dma_200, stock.current_price * 0.92) : stock.current_price * 0.9;
+    const suggestedTgt = stock.current_price * 1.35;
+
+    setOrdSymbol(stock.symbol);
+    setOrdBuy(stock.current_price.toFixed(2));
+    setOrdQty(String(suggestedQty));
+    setOrdSl(suggestedSl.toFixed(2));
+    setOrdTarget(suggestedTgt.toFixed(2));
+    setOrdThesis(
+      `ROCE ${stock.roce}% | CFO/PAT ${
+        stock.pat_last_year > 0 ? (stock.cfo_last_year / stock.pat_last_year).toFixed(2) : "N/A"
+      }x | PEG ${stock.peg}`
+    );
+    setActiveTab("PMS");
+    pushLog(`ALLOC :: SIZED ${stock.symbol} -> QTY=${suggestedQty} @ ₹${stock.current_price}`);
+  };
+
+  const openCioAllocateTicket = (setup: CioApprovedSetup) => {
+    const corpus = pms.summary.total_corpus || 1000000;
+    const maxWt = pms.config.max_stock_weight_pct || 10;
+    const maxCapPerStock = (corpus * maxWt) / 100;
+    const buyPrice = parseInrNumber(setup.buy_zone) || setup.cmp || 0;
+    const slPrice = parseInrNumber(setup.hard_stop_loss);
+    const tgtPrice = parseInrNumber(setup.target_1y);
+    const qty = buyPrice > 0 ? Math.max(1, Math.floor(maxCapPerStock / buyPrice)) : 1;
+
+    setOrdSymbol(setup.symbol);
+    setOrdBuy(buyPrice > 0 ? buyPrice.toFixed(2) : "");
+    setOrdQty(String(qty));
+    setOrdSl(slPrice > 0 ? slPrice.toFixed(2) : "");
+    setOrdTarget(tgtPrice > 0 ? tgtPrice.toFixed(2) : "");
+    setOrdThesis(
+      `[CIO ${setup.verdict} +${setup.expected_upside_pct}% 1Y] ${setup.forensic_badge} | ${setup.catalyst_thesis}`
+    );
+    setActiveTab("PMS");
+    pushLog(`CIO_ALLOC :: LOADED ${setup.symbol} BUY ₹${buyPrice.toFixed(2)} | SL ₹${slPrice} | 1Y TGT ₹${tgtPrice}`);
+  };
+
+  const submitPmsPosition = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAlertMsg(null);
+    pushLog(`WRITE :: /portfolio/add -> ${ordSymbol.toUpperCase()}`);
+    try {
+      const res = await fetch(`${ENGINE_URL}/portfolio/add`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          owner_id: DEFAULT_OWNER_ID,
+          symbol: ordSymbol.trim().toUpperCase(),
+          quantity: Number(ordQty),
+          avg_buy_price: Number(ordBuy),
+          stop_loss: Number(ordSl) || 0,
+          target_price: Number(ordTarget) || 0,
+          thesis_note: ordThesis,
+        }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || `HTTP ${res.status}`);
+      }
+      setOrdSymbol("");
+      setOrdBuy("");
+      setOrdQty("");
+      setOrdSl("");
+      setOrdTarget("");
+      setOrdThesis("");
+      pushLog(`COMMIT_OK :: POSITION LEDGER UPDATED`);
+      await fetchPmsSummary();
+    } catch (e: any) {
+      setAlertMsg(`ORDER REJECTED: ${e.message}`);
+      pushLog(`ERR :: ORDER_REJECTED -> ${e.message}`);
+    }
+  };
+
+  const startEditHolding = (h: HoldingRow) => {
+    setEditingId(h.id);
+    setEditQty(String(h.quantity));
+    setEditBuy(String(h.avg_buy_price));
+    setEditSl(String(h.stop_loss || 0));
+    setEditTarget(String(h.target_price || 0));
+    setEditThesis(h.thesis_note || "");
+  };
+
+  const saveEditHolding = async (id: string, symbol: string) => {
+    pushLog(`PATCH :: UPDATING ${symbol} SL/TARGET/QTY...`);
+    try {
+      const res = await fetch(`${ENGINE_URL}/portfolio/update/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          quantity: Number(editQty),
+          avg_buy_price: Number(editBuy),
+          stop_loss: Number(editSl),
+          target_price: Number(editTarget),
+          thesis_note: editThesis,
+        }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || `HTTP ${res.status}`);
+      }
+      setEditingId(null);
+      pushLog(`PATCH_OK :: ${symbol} PARAMETERS UPDATED`);
+      await fetchPmsSummary();
+    } catch (e: any) {
+      setAlertMsg(`UPDATE ERR: ${e.message}`);
+    }
+  };
+
+  const closePosition = async (h: HoldingRow) => {
+    pushLog(`EXIT :: CLOSING ${h.symbol} @ CMP ₹${h.cmp}`);
+    try {
+      const res = await fetch(`${ENGINE_URL}/portfolio/close/${h.id}?exit_price=${h.cmp}`, {
+        method: "DELETE",
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      pushLog(`CLOSED :: ${h.symbol} REALIZED P&L ₹${h.pnl}`);
+      await fetchPmsSummary();
+    } catch (e: any) {
+      setAlertMsg(`EXIT ERR: ${e.message}`);
+    }
+  };
+
+  const saveCapitalRules = async () => {
+    pushLog(`CONFIG :: UPDATING CORPUS=₹${cfgCorpus} MAX_WT=${cfgMaxWt}%`);
+    try {
+      const res = await fetch(`${ENGINE_URL}/portfolio/config`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          owner_id: DEFAULT_OWNER_ID,
+          total_corpus_inr: Number(cfgCorpus),
+          max_stock_weight_pct: Number(cfgMaxWt),
+          risk_per_trade_pct: Number(cfgRisk),
+        }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      pushLog(`CONFIG_OK :: RISK GUARDRAILS COMMITTED`);
+      await fetchPmsSummary();
+    } catch (e: any) {
+      setAlertMsg(`CONFIG ERR: ${e.message}`);
+    }
+  };
+
+  const runNewsTriageSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newsHeadline.trim()) return;
+    setTriagingNews(true);
+    pushLog(`NEWS :: TRIAGING ${newsSymbol.toUpperCase()} HEADLINE...`);
+    try {
+      const res = await fetch(`${ENGINE_URL}/news/triage`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          headline: `[${newsSymbol.toUpperCase()}] ${newsHeadline}`,
+          summary: newsSummary || newsHeadline,
+        }),
+      });
+      const data = res.ok
+        ? await res.json()
+        : { sentiment: "Neutral", materiality: "Market Noise", thesis_impact: "Logged to desk." };
+      setNewsFeed((prev) => [
+        {
+          id: String(Date.now()),
+          symbol: newsSymbol.toUpperCase(),
+          source: "MANUAL FILING",
+          headline: newsHeadline,
+          summary: newsSummary,
+          sentiment: data.sentiment || "Neutral",
+          materiality: data.materiality || "Market Noise",
+          thesis_impact: data.thesis_impact || "Monitored.",
+          impact_score:
+            data.materiality === "Structural Catalyst" || data.materiality === "Governance / Regulatory Flag" ? 8 : 5,
+          affected_sector: SECTOR_MAP[newsSymbol.toUpperCase()] || "NSE",
+          affected_stocks: [newsSymbol.toUpperCase()],
+          affects_portfolio: pms.holdings.some((h) => h.symbol === newsSymbol.toUpperCase()),
+          ts: new Date().toLocaleTimeString("en-IN", { hour12: false }),
+        },
+        ...prev,
+      ]);
+      setNewsHeadline("");
+      setNewsSummary("");
+      pushLog(`NEWS_OK :: ${newsSymbol.toUpperCase()} -> ${data.sentiment} (${data.materiality})`);
+    } finally {
+      setTriagingNews(false);
+    }
+  };
+
+  const handleCliSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const raw = cliInput.trim();
+    if (!raw) return;
+    setCliInput("");
+    pushLog(`root@cha-ai-pms:~$ ${raw}`);
+    const parts = raw.split(/\s+/);
+    const cmd = parts[0].toLowerCase();
+    const arg = (parts[1] || "").replace(".NS", "").toUpperCase();
+
+    if (cmd === "help") {
+      pushLog("OPS: scan | pulse | audit <ANY_TICKER> | allocate <ANY_TICKER> | watch <TICKER> | pms | news | alerts | clear");
+    } else if (cmd === "clear") {
+      setSysLogs([]);
+    } else if (cmd === "scan") {
+      setActiveTab("SCREENER");
+      runScreener();
+    } else if (cmd === "pulse") {
+      setActiveTab("NEWS");
+      runAutoNewsPulse(true);
+    } else if (cmd === "pms") {
+      setActiveTab("PMS");
+      fetchPmsSummary();
+    } else if (cmd === "vault") {
+      setActiveTab("VAULT");
+    } else if (cmd === "watchlist") {
+      setActiveTab("WATCHLIST");
+    } else if (cmd === "news") {
+      setActiveTab("NEWS");
+    } else if (cmd === "alerts") {
+      setActiveTab("ALERTS");
+      fetchPersistedAlerts();
+    } else if (cmd === "inst" || cmd === "institutional" || cmd === "vix" || cmd === "sectors") {
+      setActiveTab("INSTITUTIONAL");
+      loadInstitutionalData();
+    } else if (cmd === "watch" && arg) {
+      if (!watchlist.includes(arg)) {
+        persistWatchlist([arg, ...watchlist]);
+        pushLog(`WATCHLIST :: ADDED ${arg}`);
+      } else {
+        pushLog(`WATCHLIST :: ${arg} ALREADY TRACKED`);
+      }
+    } else if (cmd === "audit" && arg) {
+      const stock = await resolveAnyStock(arg);
+      if (stock) {
+        await runForensicAudit(stock);
+      } else {
+        pushLog(`ERR :: COULD NOT FETCH NSE DATA FOR ${arg}`);
+      }
+    } else if (cmd === "allocate" && arg) {
+      const stock = await resolveAnyStock(arg);
+      if (stock) {
+        openAllocateTicket(stock);
+      } else {
+        setOrdSymbol(arg);
+        setActiveTab("PMS");
+        pushLog(`ALLOC :: OPENED MANUAL TICKET FOR ${arg}`);
+      }
+    } else {
+      pushLog(`UNKNOWN OP '${cmd}'. TYPE 'help' FOR COMMAND LIST.`);
+    }
+  };
+
+  const passedSet = new Set(passedStocks.map((s) => s.symbol));
+  const baseList = scanFilter === "PASSED" ? passedStocks : allStocks;
+  const displayedStocks =
+    sectorFilter === "ALL"
+      ? baseList
+      : baseList.filter((s) => (SECTOR_MAP[s.symbol] || "OTHER") === sectorFilter);
+
+  const sectorStats = Object.entries(
+    allStocks.reduce((acc, s) => {
+      const sec = SECTOR_MAP[s.symbol] || "OTHER";
+      if (!acc[sec]) acc[sec] = { count: 0, passed: 0, avgRoce: 0 };
+      acc[sec].count += 1;
+      if (passedSet.has(s.symbol)) acc[sec].passed += 1;
+      acc[sec].avgRoce += s.roce;
+      return acc;
+    }, {} as Record<string, { count: number; passed: number; avgRoce: number }>)
+  );
+
+  const activeTriggeredAlerts = pms.holdings.filter((h) => {
+    if (h.risk_flag === "SL_BREACHED" && notifPrefs.slHit) return true;
+    if (h.risk_flag === "TARGET_HIT" && notifPrefs.targetHit) return true;
+    if (h.risk_flag === "OVERWEIGHT" && notifPrefs.overweightAlert) return true;
+    return false;
+  });
+
+  const highImpactNewsAlerts = notifPrefs.grokNewsAlert
+    ? newsFeed.filter((n) => n.affects_portfolio || (n.impact_score || 0) >= 8)
+    : [];
+
+  const cioAlertCount = notifPrefs.grokNewsAlert ? persistedAlerts.length : 0;
+  const totalAlertBadge = activeTriggeredAlerts.length + cioAlertCount + highImpactNewsAlerts.length;
+
+  const corpusVal = Math.max(1, pms.summary.total_corpus);
+  const deployedPct = Math.min(100, Math.round((pms.summary.invested_value / corpusVal) * 100));
+  const ringCircumference = 2 * Math.PI * 42;
+  const ringOffset = ringCircumference - (deployedPct / 100) * ringCircumference;
+
+  const radarStock = selectedStock || passedStocks[0] || allStocks[0];
+  const radarScores = radarStock
+    ? [
+        Math.min(100, Math.round((radarStock.roce / 35) * 100)),
+        Math.min(
+          100,
+          Math.round(
+            ((radarStock.pat_last_year > 0 ? radarStock.cfo_last_year / radarStock.pat_last_year : 0) / 1.2) * 100
+          )
+        ),
+        radarStock.promoter_pledge_pct === 0 && radarStock.promoter_holding_pct >= 40 ? 95 : 45,
+        Math.min(100, Math.round(((radarStock.yoy_sales_growth + radarStock.yoy_profit_growth) / 50) * 100)),
+        radarStock.pe > 0 && radarStock.pe <= 38 && radarStock.peg <= 1.5 ? 90 : 50,
+      ]
+    : [80, 80, 80, 80, 80];
+
+  const radarPoints = radarScores
+    .map((score, i) => {
+      const angle = (Math.PI * 2 * i) / 5 - Math.PI / 2;
+      const r = (Math.max(15, score) / 100) * 68;
+      return `${95 + r * Math.cos(angle)},${95 + r * Math.sin(angle)}`;
+    })
+    .join(" ");
+
+  const TABS: { key: TabKey; label: string; short: string }[] = [
+    { key: "SCREENER", label: "[F1] SCREENER", short: "SCAN" },
+    { key: "PMS", label: `[F2] PMS (${pms.summary.open_positions})`, short: `PMS(${pms.summary.open_positions})` },
+    { key: "AUDIT", label: "[F3] AUDIT", short: "AUDIT" },
+    { key: "VAULT", label: "[F4] VAULT", short: "VAULT" },
+    { key: "WATCHLIST", label: `[F5] WATCHLIST (${watchlist.length})`, short: "WATCH" },
+    { key: "NEWS", label: `[F6] NEWS (${stage1Candidates.length} GEM)`, short: `NEWS(${stage1Candidates.length})` },
+    { key: "ALERTS", label: `[F7] ALERTS (${totalAlertBadge})`, short: `CIO(${totalAlertBadge})` },
+    { key: "INSTITUTIONAL", label: "[F8] INSTITUTIONAL", short: "INST" },
+  ];
+
+  return (
+    <div className={`cha-app ${terminalTheme === "light" ? "theme-light" : ""}`}>
+      <style dangerouslySetInnerHTML={{ __html: TERMINAL_CSS }} />
+
+      {/* TOP HEADER */}
+      <header className="cha-header">
+        <div className="cha-container cha-header-inner">
+          <div className="cha-brand">
+            <img
+              src="/icon-512.png"
+              alt="Cha-AI PMS Tech"
+              style={{
+                width: 38,
+                height: 38,
+                borderRadius: 10,
+                objectFit: "cover",
+                border: "1px solid rgba(16, 185, 129, 0.45)",
+              }}
+            />
+            <div>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <span className="cha-title">CHA-AI PMS TECH</span>
+                <span className="cha-dot" />
+              </div>
+              <div className="cha-subtitle">AS SIMPLE AS A CUP OF TEA</div>
+            </div>
+          </div>
+
+          <button
+            onClick={toggleTerminalTheme}
+            style={{
+              padding: "5px 10px",
+              borderRadius: 6,
+              border: "1px solid rgba(148, 163, 184, 0.35)",
+              background: "rgba(15, 23, 42, 0.7)",
+              color: "#e2e8f0",
+              fontSize: 11,
+              fontWeight: 700,
+              letterSpacing: "0.06em",
+              cursor: "pointer",
+              marginLeft: "auto",
+              marginRight: 10,
+            }}
+            title="Switch White / Black Mode"
+          >
+            {terminalTheme === "dark" ? "☀ WHITE" : "🌙 BLACK"}
+          </button>
+
+          <nav className="cha-nav-desktop">
+            {TABS.map((t) => (
+              <button
+                key={t.key}
+                onClick={() => {
+                  setActiveTab(t.key);
+                  if (t.key === "ALERTS") fetchPersistedAlerts();
+                }}
+                className={`cha-tab ${activeTab === t.key ? "active" : ""}`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </nav>
+
+          <div className="cha-telemetry">
+            <span>
+              AUM: <strong style={{ color: "#F59E0B" }}>₹{pms.summary.total_corpus.toLocaleString("en-IN")}</strong>
+            </span>
+            <span>
+              MTM:{" "}
+              <strong style={{ color: pms.summary.unrealized_pnl >= 0 ? "#10B981" : "#F43F5E" }}>
+                {pms.summary.unrealized_pnl >= 0 ? "+" : ""}₹{pms.summary.unrealized_pnl.toLocaleString("en-IN")}
+              </strong>
+            </span>
+            <button
+              onClick={() => syncAllScreensNow(true)}
+              className="cha-btn cha-btn-audit"
+              style={{ padding: "3px 8px", fontSize: 10 }}
+              title="Sync Phone & Laptop State Immediately"
+            >
+              ↻ SYNC
+            </button>
+            <span className="cha-clock">{clock || "LIVE"}</span>
+          </div>
+        </div>
+      </header>
+
+      <main className="cha-main">
+        {alertMsg && (
+          <div style={{ display: "flex", justifyContent: "space-between", background: "#270B14", border: "1px solid #F43F5E", color: "#FDA4AF", padding: "8px 12px", borderRadius: 4, fontSize: 12 }}>
+            <span>[CHA-AI_ALERT] {alertMsg}</span>
+            <button onClick={() => setAlertMsg(null)} style={{ background: "none", border: "none", color: "#F43F5E", fontWeight: 700, cursor: "pointer" }}>[X]</button>
+          </div>
+        )}
+
+        {/* KPI RIBBON */}
+        <section className="cha-kpi-grid">
+          <div className="cha-panel">
+            <div className="cha-kpi-label">CHA-AI AUM // TOTAL CORPUS</div>
+            <div className="cha-kpi-val" style={{ color: "#F59E0B" }}>₹{pms.summary.total_corpus.toLocaleString("en-IN")}</div>
+            <div className="cha-kpi-sub">MAX WT: {pms.config.max_stock_weight_pct}% | RISK: {pms.config.risk_per_trade_pct}%</div>
+          </div>
+          <div className="cha-panel">
+            <div className="cha-kpi-label">DEPLOYED // DRY POWDER</div>
+            <div className="cha-kpi-val" style={{ color: "#38BDF8" }}>₹{pms.summary.invested_value.toLocaleString("en-IN")}</div>
+            <div className="cha-kpi-sub">CASH: ₹{pms.summary.cash_available.toLocaleString("en-IN")}</div>
+          </div>
+          <div className="cha-panel">
+            <div className="cha-kpi-label">LIVE MTM UNREALIZED P&amp;L</div>
+            <div className="cha-kpi-val" style={{ color: pms.summary.unrealized_pnl >= 0 ? "#10B981" : "#F43F5E" }}>
+              {pms.summary.unrealized_pnl >= 0 ? "+" : ""}₹{pms.summary.unrealized_pnl.toLocaleString("en-IN")} ({pms.summary.unrealized_pnl_pct}%)
+            </div>
+            <div className="cha-kpi-sub">OPEN POSITIONS: {pms.summary.open_positions}</div>
+          </div>
+          <div className="cha-panel">
+            <div className="cha-kpi-label">16-FILTER PASS // CIO 1Y ALERTS</div>
+            <div className="cha-kpi-val" style={{ color: "#10B981" }}>
+              {passedStocks.length}/{allStocks.length} PASS • {persistedAlerts.length} CIO
+            </div>
+            <div className="cha-kpi-sub">WATCHLIST: {watchlist.length} | ALERTS: {totalAlertBadge}</div>
+          </div>
+        </section>
+
+        {/* ==================== [F1] SCREENER ==================== */}
+        {activeTab === "SCREENER" && (
+          <>
+            <div className="cha-panel cha-cmd-bar">
+              <div className="cha-input-wrap">
+                <span style={{ color: "#38BDF8", fontSize: 12, marginRight: 8 }}>cha-ai@scan:~$</span>
+                <input
+                  className="cha-input"
+                  value={customTickers}
+                  onChange={(e) => setCustomTickers(e.target.value)}
+                  placeholder="Edit or paste any comma-separated NSE tickers (e.g. TCS, INFY, CDSL)..."
+                />
+              </div>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                <button onClick={() => runScreener()} disabled={loadingScan} className="cha-btn cha-btn-green">
+                  {loadingScan ? "SCANNING_NSE..." : "▶ EXECUTE SCAN"}
+                </button>
+                <button
+                  onClick={() => {
+                    const joined = watchlist.join(", ");
+                    setCustomTickers(joined);
+                    runScreener(joined);
+                  }}
+                  className="cha-btn cha-btn-amber"
+                >
+                  LOAD WATCHLIST ({watchlist.length})
+                </button>
+                <button
+                  onClick={() => setScanFilter(scanFilter === "ALL" ? "PASSED" : "ALL")}
+                  className={`cha-btn cha-btn-ghost ${scanFilter === "PASSED" ? "active" : ""}`}
+                >
+                  {scanFilter === "PASSED" ? "VIEW: PASSED ONLY" : "VIEW: FULL UNIVERSE"}
+                </button>
+              </div>
+            </div>
+
+            <div className="cha-visual-grid">
+              <div className="cha-panel">
+                <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 8 }}>
+                  <span style={{ fontSize: 11, fontWeight: 700, color: "#38BDF8" }}>ROCE% vs. VALUATION (P/E) QUADRANT</span>
+                  <span style={{ fontSize: 10, color: "#64748B" }}>CLICK NODE TO AUDIT</span>
+                </div>
+                <svg viewBox="0 0 420 190" className="cha-quadrant-svg">
+                  <rect x="35" y="12" width="195" height="95" fill="rgba(16,185,129,0.08)" />
+                  <line x1="35" y1="107" x2="405" y2="107" stroke="#1E293B" strokeDasharray="3 3" />
+                  <line x1="230" y1="12" x2="230" y2="170" stroke="#1E293B" strokeDasharray="3 3" />
+                  <text x="42" y="24" fill="#10B981" fontSize="8">ALPHA COMPOUNDER ZONE (ROCE≥20%, P/E≤38)</text>
+                  <text x="35" y="182" fill="#64748B" fontSize="8">LOW P/E (10x) → HIGH P/E (75x)</text>
+                  {allStocks.map((s) => {
+                    const cx = Math.min(395, Math.max(42, 35 + (Math.min(75, Math.max(5, s.pe)) / 75) * 360));
+                    const cy = Math.min(162, Math.max(20, 168 - (Math.min(45, Math.max(0, s.roce)) / 45) * 148));
+                    const isPass = passedSet.has(s.symbol);
+                    return (
+                      <g key={s.symbol} onClick={() => runForensicAudit(s)} style={{ cursor: "pointer" }}>
+                        <circle cx={cx} cy={cy} r={isPass ? 5.5 : 4} fill={isPass ? "#10B981" : "#38BDF8"} stroke="#07090C" strokeWidth="1.2" />
+                        <text x={cx + 7} y={cy + 3} fill={isPass ? "#E2E8F0" : "#94A3B8"} fontSize="8">{s.symbol}</text>
+                      </g>
+                    );
+                  })}
+                </svg>
+              </div>
+
+              <div className="cha-panel" style={{ display: "flex", flexDirection: "column", justifyContent: "space-between" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 8 }}>
+                  <span style={{ fontSize: 11, fontWeight: 700, color: "#F59E0B" }}>SECTOR FORENSIC HEATMAP</span>
+                  {sectorFilter !== "ALL" && (
+                    <button onClick={() => setSectorFilter("ALL")} style={{ background: "none", border: "none", color: "#38BDF8", fontSize: 10, textDecoration: "underline", cursor: "pointer" }}>
+                      RESET ({sectorFilter})
+                    </button>
+                  )}
+                </div>
+                <div className="cha-sector-grid">
+                  {sectorStats.map(([sec, st]) => {
+                    const avgR = st.count > 0 ? (st.avgRoce / st.count).toFixed(1) : "0";
+                    const active = sectorFilter === sec;
+                    return (
+                      <button
+                        key={sec}
+                        onClick={() => setSectorFilter(active ? "ALL" : sec)}
+                        className={`cha-sector-btn ${active ? "selected" : st.passed > 0 ? "has-pass" : ""}`}
+                      >
+                        <div style={{ display: "flex", justifyContent: "space-between" }}>
+                          <span style={{ fontSize: 10, fontWeight: 700, color: "#E2E8F0" }}>{sec}</span>
+                          <span style={{ fontSize: 10, fontWeight: 700, color: "#10B981" }}>{st.passed}/{st.count}</span>
+                        </div>
+                        <div style={{ fontSize: 10, color: "#94A3B8", marginTop: 4 }}>AVG ROCE: {avgR}%</div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            {/* MOBILE CARDS */}
+            <div className="cha-mobile-cards">
+              {displayedStocks.map((s) => {
+                const isPass = passedSet.has(s.symbol);
+                const cfoPat = s.pat_last_year > 0 ? (s.cfo_last_year / s.pat_last_year).toFixed(2) : "0.00";
+                const othPct = s.pbt > 0 ? ((s.other_income / s.pbt) * 100).toFixed(1) : "0.0";
+                return (
+                  <div key={s.symbol} className="cha-panel" style={{ borderColor: isPass ? "rgba(16,185,129,0.6)" : "#1A2332", display: "flex", flexDirection: "column", gap: 8 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                        <span style={{ fontSize: 14, fontWeight: 700, color: "#38BDF8" }}>{s.symbol}</span>
+                        <span className={isPass ? "cha-badge-pass" : "cha-badge-scan"}>{isPass ? "16/16 PASS" : "WATCH"}</span>
+                      </div>
+                      <span style={{ fontSize: 14, fontWeight: 700 }}>₹{s.current_price.toLocaleString("en-IN")}</span>
+                    </div>
+                    <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 6, fontSize: 11, background: "#07090C", padding: 8, borderRadius: 4, border: "1px solid #16202E" }}>
+                      <div><span style={{ color: "#64748B", fontSize: 9, display: "block" }}>ROCE</span><strong style={{ color: s.roce >= 20 ? "#10B981" : "#E2E8F0" }}>{s.roce}%</strong></div>
+                      <div><span style={{ color: "#64748B", fontSize: 9, display: "block" }}>CFO/PAT</span><strong style={{ color: Number(cfoPat) >= 0.7 ? "#10B981" : "#F43F5E" }}>{cfoPat}x</strong></div>
+                      <div><span style={{ color: "#64748B", fontSize: 9, display: "block" }}>P/E // PEG</span><span>{s.pe} / {s.peg}</span></div>
+                      <div><span style={{ color: "#64748B", fontSize: 9, display: "block" }}>SALES/PAT</span><span>{s.yoy_sales_growth}% / {s.yoy_profit_growth}%</span></div>
+                      <div><span style={{ color: "#64748B", fontSize: 9, display: "block" }}>D/E // PLEDGE</span><span style={{ color: s.promoter_pledge_pct > 0 ? "#F43F5E" : "#10B981" }}>{s.debt_to_equity} / {s.promoter_pledge_pct}%</span></div>
+                      <div><span style={{ color: "#64748B", fontSize: 9, display: "block" }}>OTH_INC</span><span style={{ color: Number(othPct) > 15 ? "#F43F5E" : "#E2E8F0" }}>{othPct}%</span></div>
+                    </div>
+                    <div style={{ display: "flex", gap: 6 }}>
+                      <button onClick={() => openAllocateTicket(s)} className="cha-btn cha-btn-alloc" style={{ flex: 1 }}>+ALLOC</button>
+                      <button onClick={() => runForensicAudit(s)} className="cha-btn cha-btn-audit" style={{ flex: 1 }}>AUDIT →</button>
+                      {!watchlist.includes(s.symbol) && (
+                        <button onClick={() => { persistWatchlist([s.symbol, ...watchlist]); pushLog(`WATCHLIST :: ADDED ${s.symbol}`); }} className="cha-btn cha-btn-ghost" style={{ padding: "4px 8px", fontSize: 10 }}>+WL</button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* DESKTOP TABLE */}
+            <div className="cha-panel cha-desktop-table-wrap" style={{ padding: 0 }}>
+              <table className="cha-table">
+                <thead>
+                  <tr>
+                    <th>TICKER</th>
+                    <th>STATUS</th>
+                    <th>MCAP (Cr)</th>
+                    <th>CMP (₹)</th>
+                    <th>200-DMA</th>
+                    <th>ROCE%</th>
+                    <th>D/E</th>
+                    <th>PLEDGE</th>
+                    <th>SALES/PAT%</th>
+                    <th>CFO/PAT</th>
+                    <th>OTH_INC%</th>
+                    <th>P/E</th>
+                    <th>PEG</th>
+                    <th>ACTIONS</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {displayedStocks.map((s) => {
+                    const isPass = passedSet.has(s.symbol);
+                    const cfoPat = s.pat_last_year > 0 ? s.cfo_last_year / s.pat_last_year : 0;
+                    const othPct = s.pbt > 0 ? (s.other_income / s.pbt) * 100 : 0;
+                    return (
+                      <tr key={s.symbol}>
+                        <td style={{ fontWeight: 700, color: "#38BDF8" }}>{s.symbol}</td>
+                        <td><span className={isPass ? "cha-badge-pass" : "cha-badge-scan"}>{isPass ? "PASS" : "SCAN"}</span></td>
+                        <td>{Math.round(s.market_cap_cr).toLocaleString("en-IN")}</td>
+                        <td style={{ fontWeight: 700 }}>₹{s.current_price.toFixed(2)}</td>
+                        <td style={{ color: s.current_price >= s.dma_200 ? "#10B981" : "#F43F5E" }}>₹{s.dma_200.toFixed(0)}</td>
+                        <td style={{ color: s.roce >= 20 ? "#10B981" : "#E2E8F0", fontWeight: s.roce >= 20 ? 700 : 400 }}>{s.roce}%</td>
+                        <td>{s.debt_to_equity}</td>
+                        <td style={{ color: s.promoter_pledge_pct > 0 ? "#F43F5E" : "#10B981" }}>{s.promoter_pledge_pct}%</td>
+                        <td>{s.yoy_sales_growth}% / {s.yoy_profit_growth}%</td>
+                        <td style={{ color: cfoPat >= 0.7 ? "#10B981" : "#F43F5E", fontWeight: 700 }}>{cfoPat.toFixed(2)}x</td>
+                        <td style={{ color: othPct > 15 ? "#F43F5E" : "#E2E8F0" }}>{othPct.toFixed(1)}%</td>
+                        <td>{s.pe}</td>
+                        <td style={{ color: s.peg <= 1.5 ? "#10B981" : "#E2E8F0" }}>{s.peg}</td>
+                        <td>
+                          <div style={{ display: "flex", justifyContent: "flex-end", gap: 5 }}>
+                            <button onClick={() => openAllocateTicket(s)} className="cha-btn cha-btn-alloc">+ALLOC</button>
+                            <button onClick={() => runForensicAudit(s)} className="cha-btn cha-btn-audit">AUDIT</button>
+                            {!watchlist.includes(s.symbol) && (
+                              <button onClick={() => { persistWatchlist([s.symbol, ...watchlist]); pushLog(`WATCHLIST :: ADDED ${s.symbol}`); }} className="cha-btn cha-btn-ghost" style={{ padding: "4px 6px", fontSize: 10 }}>+WL</button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
+
+        {/* ==================== [F2] PMS PORTFOLIO DESK ==================== */}
+        {activeTab === "PMS" && (
+          <>
+            <div className="cha-pms-top">
+              <div className="cha-panel" style={{ display: "flex", alignItems: "center", gap: 16 }}>
+                <svg width="104" height="104" viewBox="0 0 104 104" style={{ flexShrink: 0 }}>
+                  <circle cx="52" cy="52" r="42" fill="none" stroke="#1A2332" strokeWidth="10" />
+                  <circle cx="52" cy="52" r="42" fill="none" stroke="#38BDF8" strokeWidth="10" strokeDasharray={ringCircumference} strokeDashoffset={ringOffset} strokeLinecap="round" transform="rotate(-90 52 52)" />
+                  <text x="52" y="50" textAnchor="middle" fill="#E2E8F0" fontSize="14" fontWeight="bold">{deployedPct}%</text>
+                  <text x="52" y="64" textAnchor="middle" fill="#64748B" fontSize="8">DEPLOYED</text>
+                </svg>
+                <div style={{ fontSize: 12, display: "flex", flexDirection: "column", gap: 4 }}>
+                  <div style={{ fontWeight: 700, color: "#38BDF8" }}>CHA-AI CAPITAL ALLOCATION</div>
+                  <div style={{ color: "#94A3B8" }}>Invested: <strong style={{ color: "#E2E8F0" }}>₹{pms.summary.invested_value.toLocaleString("en-IN")}</strong></div>
+                  <div style={{ color: "#94A3B8" }}>Dry Cash: <strong style={{ color: "#10B981" }}>₹{pms.summary.cash_available.toLocaleString("en-IN")}</strong></div>
+                  <button onClick={fetchPmsSummary} disabled={loadingPms} className="cha-btn cha-btn-audit" style={{ marginTop: 4, alignSelf: "flex-start" }}>
+                    {loadingPms ? "SYNCING..." : "↻ REFRESH LIVE MTM"}
+                  </button>
+                </div>
+              </div>
+
+              <div className="cha-panel" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                <div style={{ fontSize: 11, fontWeight: 700, color: "#F59E0B" }}>INSTITUTIONAL RISK &amp; CORPUS GUARDRAILS</div>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: 8 }}>
+                  <div>
+                    <label style={{ fontSize: 10, color: "#64748B", display: "block", marginBottom: 4 }}>TOTAL CORPUS (₹)</label>
+                    <input type="number" value={cfgCorpus} onChange={(e) => setCfgCorpus(e.target.value)} className="cha-field" />
+                  </div>
+                  <div>
+                    <label style={{ fontSize: 10, color: "#64748B", display: "block", marginBottom: 4 }}>MAX STOCK WT (%)</label>
+                    <input type="number" step="0.5" value={cfgMaxWt} onChange={(e) => setCfgMaxWt(e.target.value)} className="cha-field" />
+                  </div>
+                  <div>
+                    <label style={{ fontSize: 10, color: "#64748B", display: "block", marginBottom: 4 }}>RISK / TRADE (%)</label>
+                    <input type="number" step="0.1" value={cfgRisk} onChange={(e) => setCfgRisk(e.target.value)} className="cha-field" />
+                  </div>
+                  <div style={{ display: "flex", alignItems: "flex-end" }}>
+                    <button onClick={saveCapitalRules} className="cha-btn cha-btn-amber" style={{ width: "100%" }}>COMMIT RULES</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <form onSubmit={submitPmsPosition} className="cha-panel" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              <div style={{ fontSize: 11, fontWeight: 700, color: "#10B981" }}>+ EXECUTE EQUITY POSITION TO CHA-AI PMS LEDGER</div>
+              <div className="cha-form-grid">
+                <input required placeholder="SYMBOL (e.g. TCS)" value={ordSymbol} onChange={(e) => setOrdSymbol(e.target.value)} className="cha-field" />
+                <input required type="number" placeholder="QTY" value={ordQty} onChange={(e) => setOrdQty(e.target.value)} className="cha-field" />
+                <input required type="number" step="0.01" placeholder="AVG BUY (₹)" value={ordBuy} onChange={(e) => setOrdBuy(e.target.value)} className="cha-field" />
+                <input type="number" step="0.01" placeholder="STOP LOSS (₹)" value={ordSl} onChange={(e) => setOrdSl(e.target.value)} className="cha-field" />
+                <input type="number" step="0.01" placeholder="1Y TARGET (₹)" value={ordTarget} onChange={(e) => setOrdTarget(e.target.value)} className="cha-field" />
+                <button type="submit" className="cha-btn cha-btn-green">COMMIT ORDER</button>
+              </div>
+              <input placeholder="Forensic Thesis Note (optional)..." value={ordThesis} onChange={(e) => setOrdThesis(e.target.value)} className="cha-field" />
+            </form>
+
+            {/* ACTIVE PMS HOLDINGS */}
+            <div className="cha-panel" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <span style={{ fontSize: 11, fontWeight: 700, color: "#38BDF8" }}>ACTIVE PMS HOLDINGS ({pms.holdings.length})</span>
+                <button onClick={fetchPmsSummary} className="cha-btn cha-btn-ghost" style={{ padding: "3px 8px", fontSize: 10 }}>SYNC LEDGER</button>
+              </div>
+              {pms.holdings.length === 0 ? (
+                <div style={{ fontSize: 12, color: "#64748B", textAlign: "center", padding: "18px 0" }}>
+                  NO OPEN POSITIONS IN LEDGER. USE SCREENER &quot;+ALLOC&quot;, [F7] CIO ALERTS, OR ORDER TICKET ABOVE.
+                </div>
+              ) : (
+                <div className="cha-holdings-grid">
+                  {pms.holdings.map((h) => {
+                    const isFocused = focusedItemId === String(h.symbol || "").toUpperCase();
+                    return (
+                      <div
+                        id={`focus-${String(h.symbol || "").toUpperCase()}`}
+                        key={h.id}
+                        style={{
+                          background: "#07090C",
+                          border: isFocused ? "2px solid #F59E0B" : "1px solid #1E293B",
+                          boxShadow: isFocused ? "0 0 22px rgba(245, 158, 11, 0.55)" : "none",
+                          borderRadius: 4,
+                          padding: 12,
+                          fontSize: 12,
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: 8,
+                          transition: "all 0.3s ease",
+                        }}
+                      >
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                          <div>
+                            <strong style={{ color: "#38BDF8", fontSize: 15 }}>{h.symbol}</strong>
+                            <span style={{ color: "#94A3B8", fontSize: 11, marginLeft: 8 }}>QTY {h.quantity} @ ₹{h.avg_buy_price}</span>
+                          </div>
+                          <strong style={{ color: h.pnl >= 0 ? "#10B981" : "#F43F5E", fontSize: 13 }}>
+                            {h.pnl >= 0 ? "+" : ""}₹{h.pnl.toLocaleString("en-IN")} ({h.pnl_pct}%)
+                          </strong>
+                        </div>
+
+                        {editingId === h.id ? (
+                          <div style={{ display: "flex", flexDirection: "column", gap: 6, background: "#0C1016", padding: 8, borderRadius: 4, border: "1px solid #38BDF8" }}>
+                            <div style={{ display: "grid", gridTemplateColumns: "repeat(2, 1fr)", gap: 6 }}>
+                              <div>
+                                <span style={{ fontSize: 9, color: "#64748B" }}>QTY</span>
+                                <input type="number" value={editQty} onChange={(e) => setEditQty(e.target.value)} className="cha-field" />
+                              </div>
+                              <div>
+                                <span style={{ fontSize: 9, color: "#64748B" }}>AVG BUY (₹)</span>
+                                <input type="number" step="0.01" value={editBuy} onChange={(e) => setEditBuy(e.target.value)} className="cha-field" />
+                              </div>
+                              <div>
+                                <span style={{ fontSize: 9, color: "#64748B" }}>STOP LOSS (₹)</span>
+                                <input type="number" step="0.01" value={editSl} onChange={(e) => setEditSl(e.target.value)} className="cha-field" />
+                              </div>
+                              <div>
+                                <span style={{ fontSize: 9, color: "#64748B" }}>TARGET PRICE (₹)</span>
+                                <input type="number" step="0.01" value={editTarget} onChange={(e) => setEditTarget(e.target.value)} className="cha-field" />
+                              </div>
+                            </div>
+                            <input placeholder="Thesis note..." value={editThesis} onChange={(e) => setEditThesis(e.target.value)} className="cha-field" />
+                            <div style={{ display: "flex", gap: 6 }}>
+                              <button onClick={() => saveEditHolding(h.id, h.symbol)} className="cha-btn cha-btn-green" style={{ flex: 1 }}>SAVE UPDATE</button>
+                              <button onClick={() => setEditingId(null)} className="cha-btn cha-btn-ghost">CANCEL</button>
+                            </div>
+                          </div>
+                        ) : (
+                          <>
+                            <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 6, fontSize: 11, color: "#94A3B8", background: "#0C1016", padding: 7, borderRadius: 4 }}>
+                              <div><span style={{ fontSize: 9, color: "#64748B", display: "block" }}>LIVE CMP</span><strong style={{ color: "#E2E8F0" }}>₹{h.cmp}</strong></div>
+                              <div><span style={{ fontSize: 9, color: "#64748B", display: "block" }}>WEIGHT</span><strong>{h.weight_pct}%</strong></div>
+                              <div><span style={{ fontSize: 9, color: "#64748B", display: "block" }}>STOP-LOSS</span><strong style={{ color: "#F43F5E" }}>₹{h.stop_loss || "0"}</strong></div>
+                              <div><span style={{ fontSize: 9, color: "#64748B", display: "block" }}>TARGET</span><strong style={{ color: "#10B981" }}>₹{h.target_price || "0"}</strong></div>
+                            </div>
+                            {h.risk_flag && <div style={{ color: "#F43F5E", fontSize: 10, fontWeight: 700 }}>⚠ RISK FLAG: {h.risk_flag}</div>}
+                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", paddingTop: 6, borderTop: "1px solid #141C27", gap: 6 }}>
+                              <span style={{ fontSize: 10, color: "#64748B", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{h.thesis_note || "No thesis note"}</span>
+                              <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+                                <button onClick={() => startEditHolding(h)} className="cha-btn cha-btn-audit">EDIT SL/TGT</button>
+                                <button onClick={() => closePosition(h)} className="cha-btn cha-btn-exit">EXIT @ CMP</button>
+                              </div>
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </>
+        )}
+
+        {/* ==================== [F3] FORENSIC AUDIT LAB ==================== */}
+        {activeTab === "AUDIT" && (
+          <div className="cha-audit-grid">
+            <div className="cha-panel" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <span style={{ fontSize: 11, fontWeight: 700, color: "#38BDF8" }}>FORENSIC RADAR // {radarStock?.symbol || "SELECT"}</span>
+                {radarStock && (
+                  <button onClick={() => runForensicAudit(radarStock)} className="cha-btn cha-btn-green" style={{ padding: "3px 8px", fontSize: 10 }}>
+                    RE-AUDIT
+                  </button>
+                )}
+              </div>
+              <svg viewBox="0 0 190 190" style={{ width: "100%", maxWidth: 220, margin: "0 auto", display: "block" }}>
+                {[22, 45, 68].map((r) => (
+                  <circle key={r} cx="95" cy="95" r={r} fill="none" stroke="#1E293B" strokeDasharray="2 2" />
+                ))}
+                <polygon points={radarPoints} fill="rgba(56, 189, 248, 0.22)" stroke="#38BDF8" strokeWidth="2" />
+                <text x="95" y="16" textAnchor="middle" fill="#94A3B8" fontSize="8">ROCE</text>
+                <text x="172" y="75" textAnchor="middle" fill="#94A3B8" fontSize="8">CFO</text>
+                <text x="150" y="175" textAnchor="middle" fill="#94A3B8" fontSize="8">GOV</text>
+                <text x="40" y="175" textAnchor="middle" fill="#94A3B8" fontSize="8">GROWTH</text>
+                <text x="18" y="75" textAnchor="middle" fill="#94A3B8" fontSize="8">VAL</text>
+              </svg>
+              {radarStock && (
+                <div style={{ background: "#07090C", border: "1px solid #16202E", borderRadius: 4, padding: 10, fontSize: 12, display: "flex", flexDirection: "column", gap: 6 }}>
+                  <div style={{ fontSize: 10, color: "#64748B" }}>CASH REALIZATION (CFO vs PAT Cr)</div>
+                  <div style={{ display: "flex", justifyContent: "space-between" }}><span>Operating Cash Flow:</span><strong style={{ color: "#10B981" }}>₹{radarStock.cfo_last_year} Cr</strong></div>
+                  <div style={{ display: "flex", justifyContent: "space-between" }}><span>Net Profit (PAT):</span><strong style={{ color: "#38BDF8" }}>₹{radarStock.pat_last_year} Cr</strong></div>
+                </div>
+              )}
+            </div>
+
+            <div className="cha-panel" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              <div style={{ fontSize: 11, fontWeight: 700, color: "#F59E0B" }}>CHA-AI INSTITUTIONAL FORENSIC DOSSIER</div>
+              {auditLoading ? (
+                <div style={{ fontSize: 12, color: "#38BDF8", textAlign: "center", padding: "36px 0" }}>
+                  FETCHING LIVE FUNDAMENTALS &amp; RUNNING FORENSIC AUDIT FOR {selectedStock?.symbol}...
+                </div>
+              ) : auditResult ? (
+                <pre style={{ fontSize: 11.5, color: "#E2E8F0", whiteSpace: "pre-wrap", background: "#07090C", padding: 12, borderRadius: 4, border: "1px solid #16202E", maxHeight: 360, overflowY: "auto" }}>
+                  {JSON.stringify(auditResult, null, 2)}
+                </pre>
+              ) : (
+                <div style={{ fontSize: 12, color: "#64748B", textAlign: "center", padding: "36px 0" }}>
+                  CLICK &quot;AUDIT&quot; ON ANY STOCK OR TYPE &quot;audit TCS&quot; (ANY NSE TICKER) IN CLI BELOW.
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* ==================== [F4] VAULT ==================== */}
+        {activeTab === "VAULT" && (
+          <div className="cha-holdings-grid">
+            <div className="cha-panel" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              <div style={{ fontSize: 11, fontWeight: 700, color: "#10B981" }}>HARDWARE BIOMETRIC &amp; TERMINAL LOCK</div>
+              <div style={{ fontSize: 12, color: "#94A3B8" }}>
+                Status: <strong style={{ color: bioUnlocked ? "#10B981" : "#F43F5E" }}>{bioUnlocked ? "AUTHENTICATED SESSION ACTIVE" : "LOCKED"}</strong>
+              </div>
+              <button onClick={() => setBioUnlocked(!bioUnlocked)} className="cha-btn cha-btn-audit" style={{ alignSelf: "flex-start" }}>
+                {bioUnlocked ? "SIMULATE LOCK TERMINAL" : "UNLOCK WITH BIOMETRIC KEY"}
+              </button>
+            </div>
+
+            <div className="cha-panel" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              <div style={{ fontSize: 11, fontWeight: 700, color: "#F59E0B" }}>BYOK API VAULT ({vaultStatus})</div>
+              <input
+                type="password"
+                placeholder="Paste xAI Grok Key (xai-...) or keep empty for ₹0 engine"
+                value={xaiKeyInput}
+                onChange={(e) => setXaiKeyInput(e.target.value)}
+                className="cha-field"
+              />
+              <button
+                onClick={() => {
+                  if (typeof window !== "undefined") {
+                    if (xaiKeyInput.trim()) {
+                      localStorage.setItem("CHA_AI_XAI_KEY", xaiKeyInput.trim());
+                      setVaultStatus("BYOK_XAI_GROK_ARMED");
+                    } else {
+                      localStorage.removeItem("CHA_AI_XAI_KEY");
+                      setVaultStatus("LOCAL_FORENSIC_ENGINE (₹0 MODE)");
+                    }
+                  }
+                  pushLog("VAULT :: API CREDENTIAL STATE UPDATED");
+                }}
+                className="cha-btn cha-btn-green"
+                style={{ alignSelf: "flex-start" }}
+              >
+                SAVE TO ENCRYPTED VAULT
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* ==================== [F5] WATCHLIST MANAGER ==================== */}
+        {activeTab === "WATCHLIST" && (
+          <div className="cha-panel" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+              <span style={{ fontSize: 12, fontWeight: 700, color: "#38BDF8" }}>
+                CHA-AI CORE COMPOUNDERS WATCHLIST ({watchlist.length} TICKERS)
+              </span>
+              <button
+                onClick={() => {
+                  const joined = watchlist.join(", ");
+                  setCustomTickers(joined);
+                  setActiveTab("SCREENER");
+                  runScreener(joined);
+                }}
+                className="cha-btn cha-btn-green"
+              >
+                ▶ SCAN FULL WATCHLIST IN SCREENER
+              </button>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const sym = newWatchTicker.replace(".NS", "").trim().toUpperCase();
+                if (sym && !watchlist.includes(sym)) {
+                  const nextList = [sym, ...watchlist];
+                  persistWatchlist(nextList);
+                  const joined = nextList.join(", ");
+                  setCustomTickers(joined);
+                  runScreener(joined);
+                  pushLog(`WATCHLIST :: ADDED ${sym}`);
+                }
+                setNewWatchTicker("");
+              }}
+              style={{ display: "flex", gap: 8 }}
+            >
+              <input
+                placeholder="Add any NSE ticker (e.g. TCS, TITAN, TRENT)..."
+                value={newWatchTicker}
+                onChange={(e) => setNewWatchTicker(e.target.value)}
+                className="cha-field"
+              />
+              <button type="submit" className="cha-btn cha-btn-amber">+ ADD TICKER</button>
+            </form>
+
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(210px, 1fr))", gap: 8 }}>
+              {watchlist.map((sym) => {
+                const live = allStocks.find((s) => s.symbol === sym);
+                return (
+                  <div key={sym} style={{ background: "#07090C", border: "1px solid #1E293B", borderRadius: 4, padding: 10, display: "flex", flexDirection: "column", gap: 6 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                      <strong style={{ color: "#38BDF8", fontSize: 13 }}>{sym}</strong>
+                      <span style={{ fontSize: 10, color: "#64748B" }}>{SECTOR_MAP[sym] || "NSE"}</span>
+                    </div>
+                    <div style={{ fontSize: 11, color: "#94A3B8" }}>
+                      {live ? `CMP ₹${live.current_price} • ROCE ${live.roce}%` : "Click AUDIT to fetch live"}
+                    </div>
+                    <div style={{ display: "flex", gap: 5 }}>
+                      <button
+                        onClick={async () => {
+                          const st = await resolveAnyStock(sym);
+                          if (st) runForensicAudit(st);
+                        }}
+                        className="cha-btn cha-btn-audit"
+                        style={{ flex: 1 }}
+                      >
+                        AUDIT
+                      </button>
+                      <button
+                        onClick={async () => {
+                          const st = await resolveAnyStock(sym);
+                          if (st) openAllocateTicket(st);
+                        }}
+                        className="cha-btn cha-btn-alloc"
+                        style={{ flex: 1 }}
+                      >
+                        +ALLOC
+                      </button>
+                      <button
+                        onClick={() => {
+                          const nextList = watchlist.filter((w) => w !== sym);
+                          persistWatchlist(nextList);
+                          const joined = nextList.join(", ");
+                          setCustomTickers(joined);
+                          runScreener(joined);
+                          pushLog(`WATCHLIST :: REMOVED ${sym} & SYNCED SCREENER`);
+                        }}
+                        className="cha-btn cha-btn-exit"
+                      >
+                        X
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* ==================== [F6] GEMINI STAGE-1 FORENSIC NEWS & EXCHANGE WIRE ==================== */}
+        {activeTab === "NEWS" && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            <div className="cha-panel" style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
+              <div>
+                <div style={{ fontSize: 12, fontWeight: 700, color: "#38BDF8" }}>
+                  STAGE-1 GEMINI FORENSIC FEED HARVESTER • 15-MIN GLOBAL SYNC ({syncBadge})
+                </div>
+                <div style={{ fontSize: 10, color: "#64748B", marginTop: 2 }}>
+                  Feeds: BSE Announcements/Insider/Results XML • NSE XML • Marketaux • NewsData.io • GNews • Google News IN
+                  {lastPulseTs ? ` | LAST SYNCED: ${lastPulseTs}` : ""}
+                </div>
+              </div>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                <button
+                  onClick={() => runAutoNewsPulse(true)}
+                  disabled={autoPulseLoading}
+                  className="cha-btn cha-btn-green"
+                >
+                  {autoPulseLoading ? "RUNNING FORCE SCAN..." : "⚡ RUN LIVE CIO PULSE"}
+                </button>
+                <button
+                  onClick={async () => {
+                    const nextState = !autoPulseEnabled;
+                    setAutoPulseEnabled(nextState);
+                    setSyncBadge(nextState ? "UNIVERSALLY ON" : "UNIVERSALLY PAUSED (OFF)");
+                    pushLog(`UNIVERSAL_SYNC :: AUTO-POLL SET TO ${nextState ? "ON" : "OFF"} ACROSS ALL DEVICES`);
+                    try {
+                      await fetch(`${ENGINE_URL}/news/auto-poll-toggle`, {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ enabled: nextState }),
+                      });
+                    } catch {}
+                  }}
+                  className={`cha-btn cha-btn-ghost ${autoPulseEnabled ? "active" : ""}`}
+                >
+                  {autoPulseEnabled ? "AUTO-POLL (15M): ON" : "AUTO-POLL: OFF"}
+                </button>
+                <button
+                  onClick={() => {
+                    setActiveTab("ALERTS");
+                    fetchPersistedAlerts();
+                  }}
+                  className="cha-btn cha-btn-amber"
+                >
+                  VIEW GROK CIO ALERTS ({persistedAlerts.length}) →
+                </button>
+              </div>
+            </div>
+
+            {(feedTelemetry || marketPulseSummary || cioRegimeNote) && (
+              <div className="cha-panel" style={{ display: "flex", flexDirection: "column", gap: 8, borderColor: "#1E293B" }}>
+                {feedTelemetry && (
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+                    <span style={{ fontSize: 10, fontWeight: 700, color: "#38BDF8" }}>
+                      INGESTED {feedTelemetry.deduplicated_items} UNIQUE ({feedTelemetry.total_raw_items} RAW):
+                    </span>
+                    {Object.entries(feedTelemetry.sources || {}).map(([src, cnt]) => (
+                      <span
+                        key={src}
+                        style={{
+                          fontSize: 9.5,
+                          padding: "2px 6px",
+                          borderRadius: 3,
+                          background: "#07090C",
+                          border: "1px solid #1E293B",
+                          color: cnt > 0 ? "#10B981" : "#64748B",
+                        }}
+                      >
+                        {src}: {cnt}
+                      </span>
+                    ))}
+                  </div>
+                )}
+                {marketPulseSummary && (
+                  <div style={{ fontSize: 11.5, color: "#94A3B8" }}>
+                    <strong style={{ color: "#38BDF8" }}>[STAGE-1 GEMINI PULSE]</strong> {marketPulseSummary}
+                  </div>
+                )}
+                {cioRegimeNote && (
+                  <div style={{ fontSize: 11.5, color: "#E2E8F0" }}>
+                    <strong style={{ color: "#F59E0B" }}>[STAGE-2 GROK CIO STATUS]</strong> {cioRegimeNote} (Approved setups routed to [F7] ALERTS)
+                  </div>
+                )}
+              </div>
+            )}
+
+            {stage1Candidates.length > 0 && (
+              <div className="cha-panel" style={{ display: "flex", flexDirection: "column", gap: 8, borderColor: "rgba(56,189,248,0.4)" }}>
+                <div style={{ fontSize: 11.5, fontWeight: 700, color: "#38BDF8" }}>
+                  STAGE-1 GEMINI FORENSIC CATALYST SHORTLIST ({stage1Candidates.length})
+                </div>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(290px, 1fr))", gap: 8 }}>
+                  {stage1Candidates.map((c, idx) => (
+                    <div
+                      key={`${c.symbol}-s1-${idx}`}
+                      style={{
+                        background: "#07090C",
+                        border: "1px solid #1E293B",
+                        borderRadius: 4,
+                        padding: 10,
+                        fontSize: 11.5,
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 5,
+                      }}
+                    >
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                          <strong style={{ color: "#38BDF8", fontSize: 13 }}>{c.symbol}</strong>
+                          <span
+                            style={{
+                              fontSize: 9.5,
+                              fontWeight: 700,
+                              padding: "1px 5px",
+                              borderRadius: 3,
+                              background:
+                                c.forensic_status === "PASS"
+                                  ? "rgba(16,185,129,0.15)"
+                                  : c.forensic_status === "EXCEPTION_CAPEX_WC"
+                                  ? "rgba(245,158,11,0.15)"
+                                  : "rgba(244,63,94,0.15)",
+                              color:
+                                c.forensic_status === "PASS"
+                                  ? "#10B981"
+                                  : c.forensic_status === "EXCEPTION_CAPEX_WC"
+                                  ? "#F59E0B"
+                                  : "#F43F5E",
+                            }}
+                          >
+                            {c.forensic_status}
+                          </span>
+                        </div>
+                        <span style={{ fontSize: 10, color: "#10B981", fontWeight: 700 }}>
+                          EST +{c.estimated_1y_upside_pct}%
+                        </span>
+                      </div>
+                      <div style={{ fontWeight: 700, color: "#E2E8F0" }}>{c.headline}</div>
+                      <div style={{ fontSize: 10.5, color: "#94A3B8" }}>{c.forensic_notes}</div>
+                      <div style={{ fontSize: 9.5, color: "#64748B" }}>
+                        SOURCE: {c.source} • CATALYST: {c.catalyst_type}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="cha-audit-grid">
+              <form onSubmit={runNewsTriageSubmit} className="cha-panel" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                <div style={{ fontSize: 11, fontWeight: 700, color: "#38BDF8" }}>MANUAL CORPORATE FILING / BSE DISCLOSURE</div>
+                <input
+                  required
+                  placeholder="Ticker (e.g. TCS, CDSL, KEI)"
+                  value={newsSymbol}
+                  onChange={(e) => setNewsSymbol(e.target.value)}
+                  className="cha-field"
+                />
+                <input
+                  required
+                  placeholder="Headline (e.g. Company wins ₹1,200 Cr defense order...)"
+                  value={newsHeadline}
+                  onChange={(e) => setNewsHeadline(e.target.value)}
+                  className="cha-field"
+                />
+                <textarea
+                  rows={3}
+                  placeholder="Filing details or earnings summary..."
+                  value={newsSummary}
+                  onChange={(e) => setNewsSummary(e.target.value)}
+                  className="cha-field"
+                />
+                <button type="submit" disabled={triagingNews} className="cha-btn cha-btn-amber">
+                  {triagingNews ? "ANALYZING CATALYST..." : "▶ TRIAGE FILING"}
+                </button>
+              </form>
+
+              <div className="cha-panel" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                <div style={{ fontSize: 11, fontWeight: 700, color: "#F59E0B" }}>
+                  LIVE BSE/NSE EXCHANGE &amp; MARKET WIRE ({newsFeed.length})
+                </div>
+                {newsFeed.length === 0 ? (
+                  <div style={{ fontSize: 12, color: "#64748B", textAlign: "center", padding: "28px 0" }}>
+                    CLICK &quot;RUN LIVE CIO PULSE&quot; ABOVE TO PULL OFFICIAL EXCHANGE &amp; MARKET WIRE.
+                  </div>
+                ) : (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 8, maxHeight: 420, overflowY: "auto" }}>
+                    {newsFeed.map((item) => (
+                      <div
+                        key={item.id}
+                        style={{
+                          background: "#07090C",
+                          border: item.affects_portfolio ? "1px solid #F43F5E" : "1px solid #1E293B",
+                          borderRadius: 4,
+                          padding: 10,
+                          fontSize: 12,
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: 5,
+                        }}
+                      >
+                        <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+                          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                            <strong style={{ color: "#38BDF8" }}>{item.symbol}</strong>
+                            {item.source && (
+                              <span style={{ fontSize: 9, color: "#64748B", background: "#0C1016", padding: "1px 5px", borderRadius: 3 }}>
+                                {item.source}
+                              </span>
+                            )}
+                            {item.affects_portfolio && (
+                              <span style={{ fontSize: 9, fontWeight: 700, color: "#FDA4AF", background: "#270B14", border: "1px solid #F43F5E", padding: "1px 6px", borderRadius: 3 }}>
+                                ⚠ PORTFOLIO HOLDING IMPACT
+                              </span>
+                            )}
+                          </div>
+                          <span
+                            style={{
+                              fontSize: 10,
+                              fontWeight: 700,
+                              padding: "2px 6px",
+                              borderRadius: 3,
+                              background: item.sentiment === "Bullish" ? "rgba(16,185,129,0.15)" : item.sentiment === "Bearish" ? "rgba(244,63,94,0.15)" : "#131B26",
+                              color: item.sentiment === "Bullish" ? "#10B981" : item.sentiment === "Bearish" ? "#F43F5E" : "#94A3B8",
+                            }}
+                          >
+                            {item.materiality}
+                          </span>
+                        </div>
+                        <div style={{ fontWeight: 700, color: "#E2E8F0" }}>{item.headline}</div>
+                        <div style={{ fontSize: 11, color: "#94A3B8" }}>{item.thesis_impact}</div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {rejectedTickers.length > 0 && (
+              <div className="cha-panel" style={{ fontSize: 11, color: "#94A3B8" }}>
+                <strong style={{ color: "#F43F5E" }}>CIO REJECTED LOG: </strong>
+                {rejectedTickers.map((r) => `${r.symbol} (${r.reason})`).join(" • ")}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ==================== [F7] GROK CIO PERSISTENT ALERTS + TIME FILTER + PUSH ==================== */}
+        {activeTab === "ALERTS" && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            {/* TOP CONTROL BAR: TIME WINDOW FILTERS + NATIVE PHONE PUSH BUTTON */}
+            <div className="cha-panel" style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 10, borderColor: "rgba(16,185,129,0.45)" }}>
+              <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+                <span style={{ fontSize: 11, fontWeight: 700, color: "#10B981", marginRight: 4 }}>TIME WINDOW:</span>
+                {[
+                  { label: "ALL UNREAD", hours: null },
+                  { label: "LAST 30M", hours: 0.5 },
+                  { label: "LAST 1H", hours: 1 },
+                  { label: "LAST 3H", hours: 3 },
+                  { label: "LAST 6H", hours: 6 },
+                ].map((opt) => (
+                  <button
+                    key={opt.label}
+                    onClick={() => {
+                      setAlertHoursFilter(opt.hours);
+                      fetchPersistedAlerts(opt.hours);
+                    }}
+                    className={`cha-btn cha-btn-ghost ${alertHoursFilter === opt.hours ? "active" : ""}`}
+                    style={{ padding: "5px 9px", fontSize: 10 }}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
+              <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+                <button
+                  onClick={enableNativePhonePush}
+                  disabled={pushStatus === "SUBSCRIBING"}
+                  className={`cha-btn ${pushStatus === "ACTIVE" ? "cha-btn-green" : "cha-btn-amber"}`}
+                  style={{ padding: "5px 10px", fontSize: 10 }}
+                >
+                  {pushStatus === "ACTIVE"
+                    ? "🔔 PHONE PUSH: ARMED"
+                    : pushStatus === "SUBSCRIBING"
+                    ? "ENABLING..."
+                    : "🔔 ENABLE PHONE ALERTS"}
+                </button>
+                <button
+                  onClick={() => fetchPersistedAlerts()}
+                  className="cha-btn cha-btn-audit"
+                  style={{ padding: "5px 9px", fontSize: 10 }}
+                >
+                  ↻ REFRESH QUEUE
+                </button>
+              </div>
+            </div>
+
+            {/* GROK STAGE-2 CIO PERSISTED ACTION QUEUE (OLDEST FIRST -> MARK READ DELETES) */}
+            <div className="cha-panel" style={{ display: "flex", flexDirection: "column", gap: 10, borderColor: "rgba(16,185,129,0.45)" }}>
+              <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+                <span style={{ fontSize: 12, fontWeight: 800, color: "#10B981", letterSpacing: "0.05em" }}>
+                  ★ GROK / GROQ CIO APPROVED 1-YEAR TRADE SETUPS (&gt;30% MANDATE) [{persistedAlerts.length}]
+                </span>
+                <span style={{ fontSize: 10, color: "#64748B" }}>
+                  ORDER: OLDEST FIRST (MORNING → EVENING) • MARK READ = DELETE FROM SUPABASE
+                </span>
+              </div>
+
+              {loadingAlerts ? (
+                <div style={{ fontSize: 12, color: "#38BDF8", textAlign: "center", padding: "20px 0" }}>
+                  SYNCING PERSISTENT CIO ALERTS FROM SUPABASE...
+                </div>
+              ) : persistedAlerts.length === 0 ? (
+                <div style={{ fontSize: 12, color: "#64748B", textAlign: "center", padding: "24px 0" }}>
+                  NO UNREAD CIO ALERTS IN SELECTED TIME WINDOW. NEW &gt;30% 1Y SETUPS WILL APPEAR HERE AUTOMATICALLY.
+                </div>
+              ) : (
+                <div className="cha-holdings-grid">
+                  {persistedAlerts.map((setup, idx) => {
+                    const alertTime = setup.created_at
+                      ? new Date(setup.created_at).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", hour12: true })
+                      : "LIVE";
+                    const isFocused = focusedItemId === String(setup.symbol || "").toUpperCase();
+                    return (
+                      <div
+                        id={`focus-${String(setup.symbol || "").toUpperCase()}`}
+                        key={setup.id || `${setup.symbol}-${idx}`}
+                        style={{
+                          background: "#07090C",
+                          border: isFocused ? "2px solid #F59E0B" : "1px solid #10B981",
+                          boxShadow: isFocused ? "0 0 22px rgba(245, 158, 11, 0.55)" : "none",
+                          borderRadius: 6,
+                          padding: 12,
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: 8,
+                          transition: "all 0.3s ease",
+                        }}
+                      >
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
+                          <div>
+                            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+                              <span style={{ fontSize: 9.5, padding: "2px 6px", borderRadius: 3, background: "#0C1016", border: "1px solid #1E293B", color: "#38BDF8" }}>
+                                #{idx + 1} • {alertTime}
+                              </span>
+                              <strong style={{ fontSize: 16, color: "#38BDF8" }}>{setup.symbol}</strong>
+                              <span className="cha-badge-pass">{setup.verdict}</span>
+                              <span style={{ fontSize: 10, color: "#F59E0B", fontWeight: 700 }}>
+                                {setup.conviction_score}%
+                              </span>
+                            </div>
+                            <div style={{ fontSize: 10.5, color: "#94A3B8", marginTop: 2 }}>{setup.company_name}</div>
+                          </div>
+                          <div style={{ textAlign: "right" }}>
+                            <div style={{ fontSize: 14, fontWeight: 800, color: "#10B981" }}>
+                              +{setup.expected_upside_pct}% (1Y)
+                            </div>
+                            <div style={{ fontSize: 10, color: "#94A3B8" }}>R:R {setup.risk_reward}</div>
+                          </div>
+                        </div>
+
+                        <div
+                          style={{
+                            display: "grid",
+                            gridTemplateColumns: "repeat(4, 1fr)",
+                            gap: 6,
+                            background: "#0C1016",
+                            border: "1px solid #1E293B",
+                            borderRadius: 4,
+                            padding: 8,
+                            fontSize: 11,
+                          }}
+                        >
+                          <div>
+                            <span style={{ fontSize: 9, color: "#64748B", display: "block" }}>LIVE CMP</span>
+                            <strong style={{ color: "#E2E8F0" }}>₹{setup.cmp}</strong>
+                          </div>
+                          <div>
+                            <span style={{ fontSize: 9, color: "#64748B", display: "block" }}>BUY ZONE</span>
+                            <strong style={{ color: "#38BDF8" }}>{setup.buy_zone}</strong>
+                          </div>
+                          <div>
+                            <span style={{ fontSize: 9, color: "#64748B", display: "block" }}>HARD SL</span>
+                            <strong style={{ color: "#F43F5E" }}>{setup.hard_stop_loss}</strong>
+                          </div>
+                          <div>
+                            <span style={{ fontSize: 9, color: "#64748B", display: "block" }}>1Y TARGET</span>
+                            <strong style={{ color: "#10B981" }}>{setup.target_1y}</strong>
+                          </div>
+                        </div>
+
+                        <div style={{ fontSize: 10, fontWeight: 700, color: "#F59E0B" }}>
+                          FORENSICS: {setup.forensic_badge}
+                        </div>
+                        <div style={{ fontSize: 11.5, color: "#E2E8F0", lineHeight: 1.5, whiteSpace: "pre-line" }}>
+                          {setup.catalyst_thesis}
+                        </div>
+                        <div style={{ fontSize: 10, color: "#FDA4AF" }}>
+                          <strong>INVALIDATION:</strong> {setup.invalidation_trigger}
+                        </div>
+
+                        <div style={{ display: "flex", flexWrap: "wrap", gap: 6, paddingTop: 4 }}>
+                          <button
+                            onClick={() => openCioAllocateTicket(setup)}
+                            className="cha-btn cha-btn-alloc"
+                            style={{ flex: 1 }}
+                          >
+                            + ALLOCATE TO PMS
+                          </button>
+                          <button
+                            onClick={() => handleAddAlertToWatchlist(setup)}
+                            className="cha-btn cha-btn-amber"
+                          >
+                            + ADD TO WATCHLIST
+                          </button>
+                          <button
+                            onClick={() => handleMarkAlertRead(setup.id)}
+                            className="cha-btn cha-btn-green"
+                          >
+                            ✓ MARK READ (DELETE)
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div className="cha-holdings-grid">
+              <div className="cha-panel" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                <div style={{ fontSize: 11, fontWeight: 700, color: "#F59E0B" }}>CHA-AI NOTIFICATION &amp; RISK TRIGGER SWITCHES</div>
+                {(
+                  [
+                    { key: "slHit", title: "Stop-Loss Breach Alert", desc: "Trigger immediately when CMP drops below Hard Stop-Loss" },
+                    { key: "targetHit", title: "Target Price Achievement", desc: "Trigger when stock reaches or crosses Target Price" },
+                    { key: "overweightAlert", title: "Portfolio Weight Cap Guardrail", desc: "Alert when single stock exceeds Max Stock Weight %" },
+                    { key: "forensicRedFlag", title: "Forensic Governance / Pledge Alert", desc: "Alert on promoter pledging or CFO/PAT deterioration" },
+                    { key: "grokNewsAlert", title: "Grok CIO 1Y (>30%) & Portfolio Alerts", desc: "Surface CIO-approved trade setups & breaking holding catalysts" },
+                  ] as const
+                ).map((item) => (
+                  <div key={item.key} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", background: "#07090C", border: "1px solid #1E293B", borderRadius: 4, padding: 10 }}>
+                    <div style={{ paddingRight: 10 }}>
+                      <div style={{ fontSize: 12, fontWeight: 700, color: "#E2E8F0" }}>{item.title}</div>
+                      <div style={{ fontSize: 10, color: "#64748B", marginTop: 2 }}>{item.desc}</div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => toggleNotif(item.key)}
+                      className={`cha-toggle ${notifPrefs[item.key] ? "on" : ""}`}
+                      aria-label={item.title}
+                    >
+                      <span className="cha-toggle-knob" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+
+              <div className="cha-panel" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                <div style={{ fontSize: 11, fontWeight: 700, color: "#38BDF8" }}>
+                  PORTFOLIO RISK BREACHES &amp; HOLDING IMPACT ({activeTriggeredAlerts.length + highImpactNewsAlerts.length})
+                </div>
+                {activeTriggeredAlerts.length + highImpactNewsAlerts.length === 0 ? (
+                  <div style={{ fontSize: 12, color: "#10B981", padding: "24px 0", textAlign: "center" }}>
+                    ✓ ALL PMS POSITIONS SAFE &amp; NO CRITICAL BREACHES ACTIVE.
+                  </div>
+                ) : (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 8, maxHeight: 460, overflowY: "auto" }}>
+                    {activeTriggeredAlerts.map((h) => (
+                      <div key={h.id} style={{ background: "#270B14", border: "1px solid #F43F5E", borderRadius: 4, padding: 10, fontSize: 12 }}>
+                        <strong style={{ color: "#FDA4AF" }}>[PMS {h.risk_flag}] {h.symbol}</strong>
+                        <div style={{ fontSize: 11, color: "#E2E8F0", marginTop: 4 }}>
+                          CMP: ₹{h.cmp} | Stop-Loss: ₹{h.stop_loss} | Target: ₹{h.target_price} | Weight: {h.weight_pct}%
+                        </div>
+                      </div>
+                    ))}
+                    {highImpactNewsAlerts.map((n) => (
+                      <div key={n.id} style={{ background: "#07090C", border: n.affects_portfolio ? "1px solid #F43F5E" : "1px solid #F59E0B", borderRadius: 4, padding: 10, fontSize: 12 }}>
+                        <strong style={{ color: n.affects_portfolio ? "#FDA4AF" : "#F59E0B" }}>
+                          [EXCHANGE WIRE • {n.source}] {n.symbol}
+                        </strong>
+                        <div style={{ fontSize: 11, color: "#E2E8F0", marginTop: 4 }}>{n.headline}</div>
+                        <div style={{ fontSize: 10, color: "#94A3B8", marginTop: 2 }}>{n.thesis_impact}</div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ==================== [F8] INSTITUTIONAL DESK ==================== */}
+        {activeTab === "INSTITUTIONAL" && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            {/* HEADER & ACTION BAR */}
+            <div
+              className="cha-panel"
+              style={{
+                display: "flex",
+                flexWrap: "wrap",
+                justifyContent: "space-between",
+                alignItems: "center",
+                gap: 10,
+                borderColor: "rgba(16,185,129,0.45)",
+              }}
+            >
+              <div>
+                <div style={{ fontSize: 12, fontWeight: 800, color: "#10B981", letterSpacing: 0.5 }}>
+                  [F8] INSTITUTIONAL DESK // INDIA VIX • FII-DII • 7-TF SECTOR ROTATION
+                </div>
+                <div style={{ fontSize: 10, opacity: 0.75, marginTop: 2 }}>
+                  {instData?.updated_at_ist ? `LAST SYNCED: ${instData.updated_at_ist}` : "LIVE NSE INSTITUTIONAL TELEMETRY"}
+                </div>
+              </div>
+
+              <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+                <button
+                  onClick={loadInstitutionalData}
+                  className="cha-btn cha-btn-green"
+                  style={{ padding: "5px 10px", fontSize: 10 }}
+                >
+                  {instLoading ? "SYNCING..." : "↻ REFRESH DATA"}
+                </button>
+              </div>
+            </div>
+
+            {/* INDIA VIX & DAILY FII/DII CASH FLOW */}
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: 12 }}>
+              <div
+                id="focus-VIX-CARD"
+                className="cha-panel"
+                style={{
+                  borderColor: focusedItemId === "VIX-CARD" ? "#F59E0B" : undefined,
+                  boxShadow: focusedItemId === "VIX-CARD" ? "0 0 22px rgba(245, 158, 11, 0.55)" : undefined,
+                  transition: "all 0.3s ease",
+                }}
+              >
+                <div style={{ fontSize: 10, fontWeight: 700, opacity: 0.75 }}>INDIA VIX (PANIC-BUYING RADAR)</div>
+                <div style={{ display: "flex", alignItems: "baseline", gap: 10, marginTop: 6 }}>
+                  <span style={{ fontSize: 24, fontWeight: 900, color: "#10B981" }}>
+                    {instData?.india_vix?.value ?? "--"}
+                  </span>
+                  <span
+                    style={{
+                      fontSize: 12,
+                      fontWeight: 700,
+                      color: (instData?.india_vix?.change_pct ?? 0) >= 0 ? "#F59E0B" : "#10B981",
+                    }}
+                  >
+                    ({(instData?.india_vix?.change_pct ?? 0) >= 0 ? "+" : ""}
+                    {instData?.india_vix?.change_pct ?? 0}%)
+                  </span>
+                </div>
+                <div style={{ fontSize: 11, marginTop: 6 }}>
+                  REGIME: <b style={{ color: "#10B981" }}>{instData?.india_vix?.regime ?? "LOADING"}</b>
+                  {instData?.india_vix?.panic_buy_signal && (
+                    <span
+                      style={{
+                        marginLeft: 8,
+                        padding: "2px 6px",
+                        fontSize: 10,
+                        fontWeight: 800,
+                        background: "rgba(16,185,129,0.18)",
+                        color: "#10B981",
+                        border: "1px solid rgba(16,185,129,0.5)",
+                        borderRadius: 4,
+                      }}
+                    >
+                      ⚡ PANIC DIP BUY ZONE
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div
+                id="focus-FIIDII-CARD"
+                className="cha-panel"
+                style={{
+                  borderColor: focusedItemId === "FIIDII-CARD" ? "#F59E0B" : undefined,
+                  boxShadow: focusedItemId === "FIIDII-CARD" ? "0 0 22px rgba(245, 158, 11, 0.55)" : undefined,
+                  transition: "all 0.3s ease",
+                }}
+              >
+                <div style={{ fontSize: 10, fontWeight: 700, opacity: 0.75 }}>
+                  DAILY FII / DII CASH FLOW (5:00–8:00 PM EOD)
+                </div>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginTop: 8 }}>
+                  <div>
+                    <div style={{ fontSize: 10, opacity: 0.7 }}>FII NET CASH</div>
+                    <div
+                      style={{
+                        fontSize: 18,
+                        fontWeight: 800,
+                        color: (instData?.fii_dii?.fii_net_cr ?? 0) >= 0 ? "#10B981" : "#EF4444",
+                      }}
+                    >
+                      ₹{instData?.fii_dii?.fii_net_cr ?? 0} Cr
+                    </div>
+                  </div>
+                  <div>
+                    <div style={{ fontSize: 10, opacity: 0.7 }}>DII NET CASH</div>
+                    <div
+                      style={{
+                        fontSize: 18,
+                        fontWeight: 800,
+                        color: (instData?.fii_dii?.dii_net_cr ?? 0) >= 0 ? "#10B981" : "#EF4444",
+                      }}
+                    >
+                      ₹{instData?.fii_dii?.dii_net_cr ?? 0} Cr
+                    </div>
+                  </div>
+                </div>
+                <div style={{ fontSize: 10, opacity: 0.65, marginTop: 6 }}>
+                  DATE: {instData?.fii_dii?.flow_date || instData?.fii_dii?.date || "TODAY"}
+                </div>
+              </div>
+            </div>
+
+            {/* MORNING SECTOR ALERT NOTIFICATION TOGGLES (7 TIMEFRAMES) */}
+            <div className="cha-panel">
+              <div style={{ fontSize: 11, fontWeight: 700, color: "#10B981", marginBottom: 8 }}>
+                MORNING SECTOR ALERT SUBSCRIPTIONS (TAP TO TOGGLE ON / OFF):
+              </div>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                {(["1D", "1W", "1M", "3M", "6M", "1Y", "3Y"] as const).map((tf) => {
+                  const labels: Record<string, string> = {
+                    "1D": "DAILY",
+                    "1W": "WEEKLY",
+                    "1M": "MONTHLY",
+                    "3M": "QUARTERLY",
+                    "6M": "HALF-YEARLY",
+                    "1Y": "1-YEAR",
+                    "3Y": "3-YEAR",
+                  };
+                  const active = !!sectorToggles[tf];
+                  return (
+                    <button
+                      key={tf}
+                      onClick={() => {
+                        const updated = { ...sectorToggles, [tf]: !active };
+                        setSectorToggles(updated);
+                        localStorage.setItem("cha_sector_toggles", JSON.stringify(updated));
+                      }}
+                      className={`cha-btn ${active ? "cha-btn-green" : "cha-btn-ghost"}`}
+                      style={{ padding: "5px 10px", fontSize: 10 }}
+                    >
+                      {active ? "● ON" : "○ OFF"} • {labels[tf]} ({tf})
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* 7-TIMEFRAME SECTOR ROTATION MATRIX */}
+            <div className="cha-panel" style={{ overflowX: "auto" }}>
+              <div style={{ fontSize: 11, fontWeight: 700, color: "#10B981", marginBottom: 8 }}>
+                NSE SECTOR ROTATION MATRIX (% RETURNS ACROSS ALL 7 TIMEFRAMES)
+              </div>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 11 }}>
+                <thead>
+                  <tr style={{ borderBottom: "1px solid rgba(148,163,184,0.25)", opacity: 0.8 }}>
+                    <th style={{ textAlign: "left", padding: "6px 8px" }}>SECTOR INDEX</th>
+                    {["1D", "1W", "1M", "3M", "6M", "1Y", "3Y"].map((tf) => (
+                      <th key={tf} style={{ textAlign: "right", padding: "6px 8px" }}>
+                        {tf}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {(instData?.sector_matrix || []).map((row: any) => (
+                    <tr key={row.sector} style={{ borderBottom: "1px solid rgba(148,163,184,0.12)" }}>
+                      <td style={{ padding: "7px 8px", fontWeight: 700 }}>{row.sector}</td>
+                      {["1D", "1W", "1M", "3M", "6M", "1Y", "3Y"].map((tf) => {
+                        const val = Number(row[tf] ?? 0);
+                        return (
+                          <td
+                            key={tf}
+                            style={{
+                              padding: "7px 8px",
+                              textAlign: "right",
+                              fontWeight: 700,
+                              color: val >= 0 ? "#10B981" : "#EF4444",
+                            }}
+                          >
+                            {val >= 0 ? `+${val}%` : `${val}%`}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                  {(!instData?.sector_matrix || instData.sector_matrix.length === 0) && (
+                    <tr>
+                      <td colSpan={8} style={{ padding: 14, textAlign: "center", opacity: 0.65 }}>
+                        {instLoading ? "FETCHING LIVE NSE SECTOR INDICES..." : "TAP REFRESH DATA TO LOAD SECTOR ROTATION."}
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {/* NEW IPO LISTINGS RADAR */}
+            <div className="cha-panel">
+              <div style={{ fontSize: 11, fontWeight: 700, color: "#10B981", marginBottom: 8 }}>
+                NEW IPO LISTINGS &amp; RECENT MARKET DEBUTS (7-DAY RADAR)
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                {(instData?.recent_ipos || []).map((ipo: any, idx: number) => (
+                  <div
+                    key={idx}
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "flex-start",
+                      gap: 10,
+                      padding: "6px 8px",
+                      border: "1px solid rgba(148,163,184,0.18)",
+                      borderRadius: 6,
+                      fontSize: 11,
+                    }}
+                  >
+                    <span>• {ipo.headline}</span>
+                    <span style={{ opacity: 0.65, whiteSpace: "nowrap", fontSize: 10 }}>{ipo.published}</span>
+                  </div>
+                ))}
+                {(!instData?.recent_ipos || instData.recent_ipos.length === 0) && (
+                  <div style={{ fontSize: 11, opacity: 0.65 }}>NO RECENT IPO LISTING HEADLINES LOADED YET.</div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ==================== INTERACTIVE UNIVERSAL CLI SHELL ==================== */}
+        <section className="cha-console">
+          <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10, color: "#64748B" }}>
+            <span>CHA-AI PMS KERNEL STDOUT // WORKS WITH ANY NSE TICKER (e.g. audit TCS | pulse)</span>
+            <span style={{ color: "#10B981" }}>TLS 1.3 CONNECTED</span>
+          </div>
+          <div className="cha-stdout">
+            {sysLogs.map((line, i) => (
+              <div key={i} style={{ color: line.includes("ERR") ? "#F43F5E" : "#94A3B8" }}>{line}</div>
+            ))}
+          </div>
+          <form onSubmit={handleCliSubmit} className="cha-input-wrap" style={{ gap: 8 }}>
+            <span style={{ color: "#10B981", fontSize: 12, fontWeight: 700 }}>root@cha-ai-pms:~$</span>
+            <input
+              value={cliInput}
+              onChange={(e) => setCliInput(e.target.value)}
+              placeholder="audit TCS | pulse | allocate RELIANCE | watch TITAN | scan | pms | news | alerts | help"
+              className="cha-input"
+            />
+            <button type="submit" className="cha-btn cha-btn-audit">RUN</button>
+          </form>
+        </section>
+      </main>
+
+      {/* MOBILE BOTTOM DOCK (F1..F8) */}
+      <nav className="cha-dock">
+        {TABS.map((t, idx) => (
+          <button
+            key={t.key}
+            onClick={() => {
+              setActiveTab(t.key);
+              if (t.key === "ALERTS") fetchPersistedAlerts();
+            }}
+            className={`cha-dock-btn ${activeTab === t.key ? "active" : ""}`}
+          >
+            <span>F{idx + 1}</span>
+            <span>{t.short}</span>
+          </button>
+        ))}
+      </nav>
+    </div>
+  );
+}

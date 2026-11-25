@@ -1,0 +1,2013 @@
+import socket
+import urllib.request
+import urllib.parse
+import urllib.error
+import asyncio
+import re
+import hmac
+import hashlib
+import httpx
+import pyotp
+from bs4 import BeautifulSoup
+from fastapi import FastAPI, HTTPException, Header, BackgroundTasks, Request, Body, Form
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse
+from pydantic import BaseModel
+from typing import List, Optional, Dict, Any
+from datetime import datetime, timezone, timedelta
+import os
+import json
+import pandas as pd
+
+try:
+    from pywebpush import webpush, WebPushException
+except Exception:
+    webpush = None
+    WebPushException = Exception
+
+try:
+    import firebase_admin
+    from firebase_admin import credentials, messaging as fcm_messaging
+    _fb_json = os.getenv("FIREBASE_SERVICE_ACCOUNT_JSON", "").strip()
+    if _fb_json and not firebase_admin._apps:
+        firebase_admin.initialize_app(credentials.Certificate(json.loads(_fb_json)))
+except Exception:
+    firebase_admin = None
+    fcm_messaging = None
+
+from config import get_settings
+from forensic_screener import ScreenerParams, apply_master_forensic_screen, post_merger_turnaround_bucket
+from news_aggregator import aggregate_and_store
+from grok_research_bot import triage_news, deep_forensic_audit, store_dossier
+from auto_news_engine import execute_auto_news_pulse
+from notification_service import send_cha_alert, is_fcm_ready
+settings = get_settings()
+
+app = FastAPI(title="Cha-AI PMS Tech Engine", version="3.1.0")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+SYNC_TTL_SECONDS = 900  # Exact 15 Minutes Global Sync Window
+IST = timezone(timedelta(hours=5, minutes=30))
+_raw_totp = re.sub(r"[^A-Z2-7]", "", os.getenv("ADMIN_TOTP_SECRET", "CHAAIPMS2326DESKCHAAIPMS2326DESK").upper())
+ADMIN_TOTP_SECRET = _raw_totp if len(_raw_totp) >= 24 else "CHAAIPMS2326DESKCHAAIPMS2326DESK"
+# Full 21-Stock Core Compounder Watchlist
+NSE_UNIVERSE = [
+    "HSCL", "FINEORG", "FORCEMOT", "LUPIN", "BLSIN",
+    "KEI", "POLYCAB", "SUPREMEIND", "ASTRAL", "CAMS",
+    "CDSL", "DEEPAKNTR", "KPITTECH", "AFFLE", "KAYNES",
+    "TATATECH", "SOLARINDS", "PIIND", "ALKYLAMINE", "CLEAN", "ASTERDM"
+]
+
+SECTOR_INDICES = {
+    "NIFTY IT": "^CNXIT",
+    "NIFTY PHARMA": "^CNXPHARMA",
+    "NIFTY AUTO": "^CNXAUTO",
+    "NIFTY METAL": "^CNXMETAL",
+    "NIFTY FMCG": "^CNXFMCG",
+    "NIFTY ENERGY": "^CNXENERGY",
+    "NIFTY BANK": "^NSEBANK",
+    "NIFTY PSU BANK": "^CNXPSUBANK",
+    "NIFTY REALTY": "^CNXREALTY",
+}
+
+# In-memory Daily API Burn Telemetry (Visible only in /admin)
+API_BURN_STATS: Dict[str, Any] = {
+    "date": datetime.now(IST).strftime("%Y-%m-%d"),
+    "gemini_calls": 0,
+    "gemini_tokens_est": 0,
+    "grok_calls": 0,
+    "grok_tokens_est": 0,
+    "fcm_pushes": 0,
+    "scans_run": 0,
+    "last_scan_at": "Not yet run",
+}
+
+
+def track_api_burn(provider: str, tokens: int = 0):
+    today = datetime.now(IST).strftime("%Y-%m-%d")
+    if API_BURN_STATS["date"] != today:
+        API_BURN_STATS.update({
+            "date": today,
+            "gemini_calls": 0,
+            "gemini_tokens_est": 0,
+            "grok_calls": 0,
+            "grok_tokens_est": 0,
+            "fcm_pushes": 0,
+            "scans_run": 0,
+        })
+    if provider == "gemini":
+        API_BURN_STATS["gemini_calls"] += 1
+        API_BURN_STATS["gemini_tokens_est"] += tokens
+    elif provider == "grok":
+        API_BURN_STATS["grok_calls"] += 1
+        API_BURN_STATS["grok_tokens_est"] += tokens
+    elif provider == "fcm":
+        API_BURN_STATS["fcm_pushes"] += 1
+    elif provider == "scan":
+        API_BURN_STATS["scans_run"] += 1
+        API_BURN_STATS["last_scan_at"] = datetime.now(IST).strftime("%I:%M:%S %p IST")
+
+
+def _num(val: str, default: float = 0.0) -> float:
+    if not val:
+        return default
+    cleaned = re.sub(r"[^0-9.\-]", "", val.replace(",", ""))
+    try:
+        return float(cleaned)
+    except ValueError:
+        return default
+
+
+def _is_similar_thesis(existing_bullets_text: str, new_thesis: str) -> bool:
+    stop_words = {
+        "the", "and", "for", "with", "are", "driving", "from", "that", "this",
+        "into", "over", "will", "has", "have", "its", "multi", "quarter", "growth",
+        "company", "limited", "strong", "clear", "visibility", "support", "upgrade"
+    }
+
+    def _tokens(txt: str) -> set:
+        clean = re.sub(r"\[[^\]]+\]", " ", txt.lower())
+        words = re.findall(r"[a-z0-9]{3,}", clean)
+        return {w for w in words if w not in stop_words}
+
+    new_toks = _tokens(new_thesis)
+    if not new_toks:
+        return True
+
+    for line in existing_bullets_text.splitlines():
+        old_toks = _tokens(line)
+        if not old_toks:
+            continue
+        overlap = len(new_toks & old_toks) / max(1, min(len(new_toks), len(old_toks)))
+        if overlap >= 0.45:
+            return True
+    return False
+
+
+def _parse_top_ratios(soup: BeautifulSoup) -> Dict[str, float]:
+    ratios: Dict[str, float] = {}
+    for li in soup.select("#top-ratios li"):
+        name_el = li.select_one(".name")
+        val_el = li.select_one(".number")
+        if name_el and val_el:
+            raw_num = val_el.get_text(strip=True)
+            if raw_num:
+                ratios[name_el.get_text(strip=True)] = _num(raw_num)
+    return ratios
+
+
+def _sync_sb_request(
+    method: str,
+    path: str,
+    params: Optional[Dict[str, str]] = None,
+    json_body: Optional[Dict[str, Any]] = None,
+    prefer: str = "return=representation",
+) -> Any:
+    clean_url = (settings.SUPABASE_URL or "").strip().rstrip("/")
+    clean_key = (settings.SUPABASE_SERVICE_ROLE_KEY or "").strip()
+
+    base_url = f"{clean_url}/rest/v1/{path}"
+    if params:
+        base_url = f"{base_url}?{urllib.parse.urlencode(params)}"
+
+    headers = {
+        "apikey": clean_key,
+        "Authorization": f"Bearer {clean_key}",
+        "Content-Type": "application/json",
+        "Prefer": prefer,
+    }
+    body_bytes = json.dumps(json_body).encode("utf-8") if json_body is not None else None
+    req = urllib.request.Request(base_url, data=body_bytes, headers=headers, method=method)
+
+    orig_getaddrinfo = socket.getaddrinfo
+
+    def _ipv4_only(host, port, family=0, type=0, proto=0, flags=0):
+        return orig_getaddrinfo(host, port, socket.AF_INET, type, proto, flags)
+
+    socket.getaddrinfo = _ipv4_only
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            raw = resp.read().decode("utf-8")
+            return json.loads(raw) if raw else []
+    except urllib.error.HTTPError as e:
+        err_body = e.read().decode("utf-8", errors="ignore")
+        raise Exception(f"HTTP {e.code}: {err_body}")
+    except Exception as ex:
+        raise Exception(f"URL=[{clean_url}] ERR=[{repr(ex)}]")
+    finally:
+        socket.getaddrinfo = orig_getaddrinfo
+
+
+async def _sb_request(
+    method: str,
+    path: str,
+    params: Optional[Dict[str, str]] = None,
+    json_body: Optional[Dict[str, Any]] = None,
+    prefer: str = "return=representation",
+) -> Any:
+    return await asyncio.to_thread(_sync_sb_request, method, path, params, json_body, prefer)
+
+
+async def _broadcast_urgent_push(
+    alert_title: str,
+    alert_body: str,
+    tab: str = "F7",
+    focus_id: str = "",
+    error_log: Optional[List[str]] = None,
+) -> int:
+    return await send_cha_alert(
+        title=alert_title,
+        body=alert_body,
+        tab=tab,
+        focus_id=focus_id,
+        sb_async_fn=_sb_request,
+        sb_sync_fn=_sync_sb_request,
+        burn_tracker_fn=track_api_burn,
+        diagnostics=error_log,
+    )
+async def fetch_single_stock(client: httpx.AsyncClient, raw_sym: str) -> Optional[Dict[str, Any]]:
+    sym = raw_sym.replace(".NS", "").strip().upper()
+    try:
+        y_url = f"https://query1.finance.yahoo.com/v8/finance/chart/{sym}.NS?range=1y&interval=1d"
+        yr = await client.get(y_url)
+        if yr.status_code != 200:
+            return None
+        res = yr.json()["chart"]["result"][0]
+        closes = [c for c in res["indicators"]["quote"][0]["close"] if c is not None]
+        highs = [h for h in res["indicators"]["quote"][0]["high"] if h is not None]
+        if not closes:
+            return None
+
+        curr_price = float(closes[-1])
+        high_52w = float(max(highs)) if highs else curr_price
+        dma_200 = float(sum(closes[-200:]) / len(closes[-200:]))
+        dma_50 = float(sum(closes[-50:]) / len(closes[-50:]))
+
+        sr = await client.get(f"https://www.screener.in/company/{sym}/consolidated/")
+        soup = BeautifulSoup(sr.text, "html.parser") if sr.status_code == 200 else None
+        ratios = _parse_top_ratios(soup) if soup else {}
+
+        if ratios.get("Market Cap", 0.0) <= 0.0:
+            sr_standalone = await client.get(f"https://www.screener.in/company/{sym}/")
+            if sr_standalone.status_code == 200:
+                soup = BeautifulSoup(sr_standalone.text, "html.parser")
+                ratios = _parse_top_ratios(soup)
+
+        if not soup:
+            return None
+
+        mcap_cr = ratios.get("Market Cap", 0.0)
+        pe = ratios.get("Stock P/E", 0.0)
+        roce = ratios.get("ROCE", 0.0)
+        direct_peg = ratios.get("PEG Ratio", 0.0)
+        de_ratio = ratios.get("Debt to equity", 0.0)
+
+        sales_g, prof_g, opm, cfo, pat, other_inc, pbt, promoter_pct, pledge_pct = (
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+        )
+
+        for tbl in soup.select("table.ranges-table"):
+            heading = tbl.find("th").get_text(strip=True) if tbl.find("th") else ""
+            rows_map = {}
+            for tr in tbl.select("tr"):
+                tds = [td.get_text(strip=True) for td in tr.select("td")]
+                if len(tds) == 2:
+                    rows_map[tds[0].upper()] = _num(tds[1])
+            picked = next((v for k, v in rows_map.items() if "TTM" in k or "TRAILING" in k), None)
+            if picked is None:
+                picked = next((v for k, v in rows_map.items() if "3 YEAR" in k), 0.0)
+            if "Sales Growth" in heading:
+                sales_g = picked
+            elif "Profit Growth" in heading:
+                prof_g = picked
+        for sec_id, target in [("profit-loss", "pl"), ("cash-flow", "cf"), ("shareholding", "sh")]:
+            sec = soup.select_one(f"section#{sec_id} table")
+            if not sec:
+                continue
+            for tr in sec.select("tbody tr"):
+                cells = [c.get_text(strip=True) for c in tr.select("td")]
+                if len(cells) < 2:
+                    continue
+                label = cells[0].lower()
+                non_empty = [c for c in cells[1:] if c.strip()]
+                last_val = _num(non_empty[-1]) if non_empty else 0.0
+
+                if target == "pl":
+                    if "opm %" in label or "financing margin %" in label:
+                        opm = last_val
+                    elif "other income" in label:
+                        other_inc = last_val
+                    elif "profit before tax" in label:
+                        pbt = last_val
+                    elif "net profit" in label:
+                        pat = last_val
+                elif target == "cf" and "cash from operating activity" in label:
+                    cfo = last_val
+                elif target == "sh":
+                    if "promoters" in label:
+                        promoter_pct = last_val
+                    elif "pledged" in label:
+                        pledge_pct = last_val
+
+        peg = round(direct_peg, 2) if direct_peg > 0 else (round(pe / prof_g, 2) if (pe > 0 and prof_g > 0) else 9.9)
+
+        return {
+            "symbol": sym,
+            "market_cap_cr": mcap_cr,
+            "roce": roce,
+            "roce_3y_avg": roce,
+            "debt_to_equity": de_ratio,
+            "promoter_pledge_pct": pledge_pct,
+            "promoter_holding_pct": promoter_pct,
+            "yoy_sales_growth": sales_g,
+            "yoy_profit_growth": prof_g,
+            "opm": opm,
+            "cfo_last_year": cfo,
+            "pat_last_year": pat,
+            "other_income": other_inc,
+            "pbt": pbt if pbt != 0 else 1.0,
+            "pe": pe,
+            "peg": peg,
+            "current_price": round(curr_price, 2),
+            "high_52w": round(high_52w, 2),
+            "dma_200": round(dma_200, 2),
+            "dma_50": round(dma_50, 2),
+        }
+    except Exception:
+        return None
+
+
+async def fetch_live_nse_universe(symbols: List[str]) -> List[Dict[str, Any]]:
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0 Safari/537.36"}
+    async with httpx.AsyncClient(timeout=8.0, headers=headers, follow_redirects=True, http2=False) as client:
+        tasks = [fetch_single_stock(client, s) for s in symbols]
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        return [r for r in results if isinstance(r, dict)]
+
+
+async def _get_live_stock_snapshot(symbol: str) -> Dict[str, Any]:
+    try:
+        rows = await fetch_live_nse_universe([symbol])
+        if not rows:
+            return {}
+        stock = rows[0]
+        base_audit = evaluate_context_aware_stock(stock)
+        full_audit = await run_tier3_gemini_context_audit(stock, base_audit)
+        stock["context_audit"] = full_audit
+        stock["tier3_passed"] = full_audit.get("passed", False)
+        stock["tier3_score"] = full_audit.get("score", 0)
+        stock["tier3_reason"] = full_audit.get("tier3_reason") or "; ".join(full_audit.get("exceptions") or [])
+        return stock
+    except Exception:
+        return {}
+
+# ==========================================
+# PHASE 2: 3-TIER CONTEXT-AWARE SCORING ENGINE
+# ==========================================
+def evaluate_context_aware_stock(row: Dict[str, Any]) -> Dict[str, Any]:
+    mcap = float(row.get("market_cap_cr") or 0)
+    roce = float(row.get("roce") or 0)
+    de = float(row.get("debt_to_equity") or 0)
+    pledge = float(row.get("promoter_pledge_pct") or 0)
+    sales_g = float(row.get("yoy_sales_growth") or 0)
+    prof_g = float(row.get("yoy_profit_growth") or 0)
+    opm = float(row.get("opm") or 0)
+    cfo = float(row.get("cfo_last_year") or 0)
+    pat = float(row.get("pat_last_year") or 0)
+    pe = float(row.get("pe") or 0)
+    peg = float(row.get("peg") or 9.9)
+    cmp = float(row.get("current_price") or 0)
+    dma200 = float(row.get("dma_200") or 0)
+    dma50 = float(row.get("dma_50") or 0)
+
+    # Tier 1 Knockouts (Calibrated for Base-Building Compounders)
+    if mcap < 2000:
+        return {"passed": False, "score": 0, "reason": "Micro-cap < ₹2,000 Cr"}
+    if sales_g < 10 and prof_g < 10:
+        return {"passed": False, "score": 0, "reason": "Kinetic Momentum < 10%"}
+
+    above_200 = cmp >= dma200
+    turnaround_200 = (dma200 > 0) and (cmp >= dma200 * 0.85) and (cmp >= dma50 * 0.96)
+    if not (above_200 or turnaround_200):
+        return {"passed": False, "score": 0, "reason": "Deep Downtrend (>15% below 200-DMA)"}
+    # Tier 2 Weighted Scorecard (100 Points)
+    score = 0
+    exceptions: List[str] = []
+
+    # 1. Market Cap (Up to ₹1,00,000 Cr if high growth)
+    if 5000 <= mcap <= 35000:
+        score += 15
+    elif 35000 < mcap <= 100000 and prof_g >= 25:
+        score += 12
+        exceptions.append(f"Large-Compounder Exception (MCap ₹{int(mcap)} Cr backed by {prof_g}% PAT growth)")
+    elif 2500 <= mcap < 5000:
+        score += 10
+
+    # 2. ROCE & OPM (20 pts)
+    if roce >= 20 and opm >= 12:
+        score += 20
+    elif roce >= 16:
+        score += 12
+
+    # 3. Promoter Pledge (15 pts — Contextual flag if 0.1% - 15%)
+    if pledge == 0:
+        score += 15
+    elif 0 < pledge <= 15:
+        score += 6
+        exceptions.append(f"Promoter Pledge {pled}% — Requires Gemini Capex/Collateral Reason Audit")
+
+    # 4. Cash Conversion CFO/PAT (15 pts)
+    cfo_pat = (cfo / pat) if pat > 0 else 0
+    if cfo_pat >= 0.70:
+        score += 15
+    elif cfo_pat >= 0.45 and sales_g >= 20:
+        score += 7
+        exceptions.append(f"CFO/PAT {round(cfo_pat, 2)} — Working Capital Expansion on {sales_g}% Sales Growth")
+
+    # 5. Valuation P/E & PEG (20 pts)
+    if 0 < pe <= 38 and peg <= 1.5:
+        score += 20
+    elif peg <= 1.6:
+        score += 13
+    elif 0 < pe <= 45:
+        score += 8
+
+    # 6. Balance Sheet D/E (15 pts)
+    if de <= 0.5:
+        score += 15
+    elif de <= 0.9:
+        score += 8
+
+    if turnaround_200 and not above_200:
+        exceptions.append("50-DMA Turnaround Breakout within 7% of 200-DMA")
+
+    return {
+        "passed": score >= 60,
+        "score": score,
+        "exceptions": exceptions,
+        "cfo_pat_ratio": round(cfo_pat, 2),
+    }
+
+async def run_tier3_gemini_context_audit(row: Dict[str, Any], base_audit: Dict[str, Any]) -> Dict[str, Any]:
+    """Tier-3 AI Reason Audit: Evaluates Promoter Pledge & CFO/PAT exceptions via SambaNova / Groq."""
+    exceptions = base_audit.get("exceptions") or []
+    has_ai_key = bool((os.getenv("SAMBANOVA_API_KEY") or os.getenv("GROQ_API_KEY") or "").strip())
+    if not exceptions or not has_ai_key:
+        return {**base_audit, "tier3_verdict": "SKIPPED_CLEAN" if not exceptions else "NO_API_KEY"}
+    prompt = (
+        f"You are an Indian Equity Forensic Auditor. Stock: {row.get('symbol')}, "
+        f"MCap: ₹{row.get('market_cap_cr')} Cr, ROCE: {row.get('roce')}%, "
+        f"Sales Growth: {row.get('yoy_sales_growth')}%, Profit Growth: {row.get('yoy_profit_growth')}%, "
+        f"Pledge: {row.get('promoter_pledge_pct')}%, CFO/PAT: {base_audit.get('cfo_pat_ratio')}. "
+        f"Flagged Exceptions: {'; '.join(exceptions)}. "
+        "Decide if these exceptions are benign growth/working-capital/capex-backed (PASS) or forensic red flags (FAIL). "
+        'Reply ONLY in strict JSON: {"verdict":"PASS" or "FAIL","bonus_pts":0 to 10,"reason":"one crisp line"}'
+    )
+    try:
+        track_api_burn("gemini", 450)
+        res_obj = await triage_news(f"Forensic Audit: {row.get('symbol')}", prompt)
+        raw_txt = json.dumps(res_obj) if isinstance(res_obj, dict) else str(res_obj)
+        is_fail = "FAIL" in raw_txt.upper() and "PASS" not in raw_txt.upper()
+        verdict = "FAIL" if is_fail else "PASS"
+        bonus = -10 if is_fail else 6
+        new_score = max(0, min(100, base_audit["score"] + bonus))
+        reason_line = (res_obj.get("reason") or res_obj.get("summary") or res_obj.get("impact") or "Verified growth/working-capital context") if isinstance(res_obj, dict) else raw_txt[:120]
+        return {
+            **base_audit,
+            "score": new_score,
+            "passed": new_score >= 60 and verdict == "PASS",
+            "tier3_verdict": verdict,
+            "tier3_reason": str(reason_line)[:140],
+        }
+    except Exception as e:
+        return {**base_audit, "tier3_verdict": "FALLBACK", "tier3_reason": str(e)}
+
+
+# ==========================================
+# PHASE 3: INDIA VIX, FII/DII & SECTOR ROTATION ENGINE
+# ==========================================
+async def fetch_market_regime_and_sectors() -> Dict[str, Any]:
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0 Safari/537.36"}
+    vix_data = {"value": 0.0, "change_pct": 0.0, "regime": "NORMAL", "panic_buy_signal": False}
+    sector_matrix: List[Dict[str, Any]] = []
+
+    async with httpx.AsyncClient(timeout=8.0, headers=headers, follow_redirects=True, http2=False) as client:
+        # 1. India VIX
+        try:
+            vr = await client.get("https://query1.finance.yahoo.com/v8/finance/chart/%5EINDIAVIX?range=5d&interval=1d")
+            if vr.status_code == 200:
+                v_closes = [c for c in vr.json()["chart"]["result"][0]["indicators"]["quote"][0]["close"] if c is not None]
+                if len(v_closes) >= 2:
+                    curr_vix = float(v_closes[-1])
+                    prev_vix = float(v_closes[-2])
+                    chg = ((curr_vix - prev_vix) / prev_vix * 100.0) if prev_vix > 0 else 0.0
+                    is_panic = curr_vix >= 18.0 or chg >= 12.0
+                    vix_data = {
+                        "value": round(curr_vix, 2),
+                        "change_pct": round(chg, 2),
+                        "regime": "PANIC_OPPORTUNITY" if is_panic else ("ELEVATED" if curr_vix >= 15.0 else "CALM_TRENDING"),
+                        "panic_buy_signal": is_panic,
+                    }
+        except Exception:
+            pass
+
+        # 2. 7-Timeframe Sector Rotation Matrix (1D, 1W, 1M, 3M, 6M, 1Y, 3Y)
+        async def _fetch_sector(name: str, ticker: str):
+            try:
+                encoded = urllib.parse.quote(ticker)
+                sr = await client.get(f"https://query1.finance.yahoo.com/v8/finance/chart/{encoded}?range=3y&interval=1d")
+                if sr.status_code != 200:
+                    return None
+                closes = [c for c in sr.json()["chart"]["result"][0]["indicators"]["quote"][0]["close"] if c is not None]
+                if len(closes) < 10:
+                    return None
+                curr = float(closes[-1])
+
+                def _ret(days_back: int) -> float:
+                    idx = max(0, len(closes) - 1 - days_back)
+                    base = float(closes[idx])
+                    return round(((curr - base) / base * 100.0), 2) if base > 0 else 0.0
+
+                return {
+                    "sector": name,
+                    "cmp": round(curr, 2),
+                    "1D": _ret(1),
+                    "1W": _ret(5),
+                    "1M": _ret(21),
+                    "3M": _ret(63),
+                    "6M": _ret(126),
+                    "1Y": _ret(252),
+                    "3Y": _ret(750),
+                }
+            except Exception:
+                return None
+
+        sec_results = await asyncio.gather(*[_fetch_sector(k, v) for k, v in SECTOR_INDICES.items()])
+        sector_matrix = [s for s in sec_results if s is not None]
+
+    # Check latest stored FII/DII row from Supabase if available
+    # Auto-fetch live EOD FII/DII Cash Flow from NSE India API with Supabase cache fallback
+    fii_dii_latest = {"date": datetime.now(IST).strftime("%Y-%m-%d"), "fii_net_cr": 0.0, "dii_net_cr": 0.0, "source": "Awaiting NSE EOD"}
+    try:
+        nse_headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0 Safari/537.36",
+            "Accept": "application/json, text/plain, */*",
+            "Referer": "https://www.nseindia.com/reports/fii-dii",
+        }
+        async with httpx.AsyncClient(timeout=8.0, headers=nse_headers, follow_redirects=True) as nse_cli:
+            await nse_cli.get("https://www.nseindia.com")
+            fr = await nse_cli.get("https://www.nseindia.com/api/fiidiiTradeReact")
+            if fr.status_code == 200:
+                items = fr.json()
+                fii_val, dii_val, raw_date = 0.0, 0.0, ""
+                for row in items:
+                    cat = str(row.get("category") or "").upper()
+                    net = _num(str(row.get("netValue") or "0"))
+                    if not raw_date and row.get("date"):
+                        raw_date = str(row.get("date")).strip()
+                    if "FII" in cat or "FPI" in cat:
+                        fii_val = net
+                    elif "DII" in cat:
+                        dii_val = net
+                if fii_val != 0.0 or dii_val != 0.0:
+                    try:
+                        parsed_dt = datetime.strptime(raw_date, "%d-%b-%Y").strftime("%Y-%m-%d")
+                    except Exception:
+                        parsed_dt = datetime.now(IST).strftime("%Y-%m-%d")
+                    fii_dii_latest = {
+                        "flow_date": parsed_dt,
+                        "date": parsed_dt,
+                        "fii_net_cr": round(fii_val, 2),
+                        "dii_net_cr": round(dii_val, 2),
+                        "source": "NSE_LIVE_API",
+                    }
+                    await _sb_request(
+                        "POST",
+                        "institutional_flows",
+                        params={"on_conflict": "flow_date"},
+                        json_body={
+                            "flow_date": parsed_dt,
+                            "fii_net_cr": round(fii_val, 2),
+                            "dii_net_cr": round(dii_val, 2),
+                        },
+                        prefer="resolution=merge-duplicates,return=minimal",
+                    )
+    except Exception:
+        pass
+
+    if fii_dii_latest.get("fii_net_cr", 0.0) == 0.0 and fii_dii_latest.get("dii_net_cr", 0.0) == 0.0:
+        try:
+            rows = await _sb_request("GET", "institutional_flows", params={"select": "*", "order": "flow_date.desc", "limit": "1"})
+            if rows:
+                fii_dii_latest = rows[0]
+        except Exception:
+            pass
+
+    return {
+        "india_vix": vix_data,
+        "fii_dii": fii_dii_latest,
+        "sector_matrix": sector_matrix,
+        "updated_at_ist": datetime.now(IST).strftime("%d %b %Y, %I:%M %p IST"),
+    }
+
+
+# ==========================================
+# PHASE 1: GOOGLE AUTHENTICATOR (/admin) CONTROL PANEL
+# ==========================================
+def _make_session_token() -> str:
+    day_bucket = datetime.now(IST).strftime("%Y-%m-%d")
+    return hmac.new(ADMIN_TOTP_SECRET.encode(), day_bucket.encode(), hashlib.sha256).hexdigest()
+
+
+def _is_admin_authenticated(request: Request) -> bool:
+    cookie_val = request.cookies.get("cha_admin_session", "")
+    return hmac.compare_digest(cookie_val, _make_session_token())
+
+
+@app.get("/admin", response_class=HTMLResponse)
+@app.get("/api/admin", response_class=HTMLResponse)
+async def quant_admin_panel(request: Request, err: str = ""):
+    if not _is_admin_authenticated(request):
+        error_html = f'<div style="color:#f87171;margin-bottom:12px;font-size:13px;">⚠ {err}</div>' if err else ""
+        return f"""
+        <!DOCTYPE html>
+        <html>
+        <head>
+          <title>Cha-AI Quant Engine | Admin Lock</title>
+          <meta name="viewport" content="width=device-width, initial-scale=1" />
+        </head>
+        <body style="background:#05080f;color:#e2e8f0;font-family:monospace;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;">
+          <form method="post" action="/admin/auth" style="background:#0b1120;border:1px solid #1e293b;padding:28px;border-radius:12px;width:320px;box-shadow:0 10px 30px rgba(0,0,0,0.6);">
+            <div style="color:#10b981;font-weight:700;letter-spacing:1px;font-size:14px;">CHA-AI QUANT ENGINE</div>
+            <div style="color:#64748b;font-size:11px;margin-bottom:18px;">GOOGLE AUTHENTICATOR (TOTP) GATE</div>
+            {error_html}
+            <input type="text" name="code" inputmode="numeric" pattern="[0-9]{{6}}" maxlength="6" placeholder="000000" required autofocus
+              style="width:100%;box-sizing:border-box;padding:12px;font-size:22px;letter-spacing:8px;text-align:center;background:#05080f;border:1px solid #334155;color:#10b981;border-radius:8px;margin-bottom:14px;" />
+            <button type="submit" style="width:100%;padding:11px;background:#10b981;color:#05080f;font-weight:800;border:none;border-radius:8px;cursor:pointer;letter-spacing:1px;">
+              UNLOCK COMMAND CENTER
+            </button>
+          </form>
+        </body>
+        </html>
+        """
+
+    est_cost_inr = round((API_BURN_STATS["gemini_tokens_est"] * 0.000008) + (API_BURN_STATS["grok_tokens_est"] * 0.00004), 2)
+    fcm_count = 0
+    alerts_count = 0
+    portfolio_rows_html = "<tr><td colspan='4' style='color:#64748b;'>No open positions in pms_positions</td></tr>"
+
+    try:
+        tok_rows = await _sb_request("GET", "fcm_tokens", params={"select": "token"})
+        fcm_count = len(tok_rows or [])
+        al_rows = await _sb_request("GET", "cio_alerts", params={"select": "id"})
+        alerts_count = len(al_rows or [])
+        pf_rows = await _sb_request("GET", "pms_positions", params={"select": "*", "status": "eq.OPEN"})
+        if pf_rows:
+            portfolio_rows_html = "".join([
+                f"<tr><td><b>{r.get('symbol','-')}</b></td><td>{r.get('quantity','-')}</td><td>₹{r.get('avg_buy_price','-')}</td><td>SL: ₹{r.get('stop_loss','-')} | TGT: ₹{r.get('target_price','-')}</td></tr>"
+                for r in pf_rows
+            ])
+    except Exception as e:
+        portfolio_rows_html = f"<tr><td colspan='4' style='color:#f87171;'>DB Read Error: {str(e)}</td></tr>"
+
+    return f"""
+    <!DOCTYPE html>
+    <html>
+    <head>
+      <title>Cha-AI Quant Engine | Command Center</title>
+      <meta name="viewport" content="width=device-width, initial-scale=1" />
+      <style>
+        body {{ background:#05080f; color:#e2e8f0; font-family:monospace; margin:0; padding:16px; }}
+        .grid {{ display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:12px; margin-bottom:18px; }}
+        .card {{ background:#0b1120; border:1px solid #1e293b; border-radius:10px; padding:14px; }}
+        .label {{ color:#64748b; font-size:11px; text-transform:uppercase; }}
+        .val {{ color:#10b981; font-size:22px; font-weight:700; margin-top:4px; }}
+        table {{ width:100%; border-collapse:collapse; font-size:12px; }}
+        th, td {{ text-align:left; padding:8px; border-bottom:1px solid #1e293b; }}
+        th {{ color:#94a3b8; }}
+        .btn {{ background:#1e293b; color:#e2e8f0; border:1px solid #334155; padding:8px 12px; border-radius:6px; cursor:pointer; font-family:monospace; font-size:12px; }}
+        .btn-green {{ background:#10b981; color:#05080f; font-weight:700; border:none; }}
+      </style>
+    </head>
+    <body>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;flex-wrap:wrap;gap:10px;">
+        <div>
+          <div style="color:#10b981;font-size:16px;font-weight:800;">CHA-AI QUANT ENGINE // ADMIN TELEMETRY</div>
+          <div style="color:#64748b;font-size:11px;">PRIVATE DESK MONITOR • DATE: {API_BURN_STATS['date']} • LAST SCAN: {API_BURN_STATS['last_scan_at']}</div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn btn-green" onclick="triggerEndpoint('/admin/test-push/f7', 'POST')">🔔 TEST [F7] CIO ALERT</button>
+          <button class="btn btn-green" onclick="triggerEndpoint('/admin/test-push/f8-vix', 'POST')">🌅 TEST [F8] VIX/SECTOR</button>
+          <button class="btn btn-green" onclick="triggerEndpoint('/admin/test-push/f8-fiidii', 'POST')">📊 TEST [F8] FII/DII</button>
+          <button class="btn" onclick="triggerEndpoint('/news/auto-pulse?force=true', 'POST')">⚡ FORCE PULSE</button>
+          <button class="btn" onclick="location.reload()">↻ REFRESH</button>
+          <a href="/admin/logout" class="btn" style="text-decoration:none;">🔒 LOCK</a>
+        </div>
+      </div>
+
+      <div id="action-msg" style="color:#38bdf8;font-size:12px;margin-bottom:10px;"></div>
+
+      <div class="grid">
+        <div class="card">
+          <div class="label">SambaNova Stage-1 Calls</div>
+          <div class="val">{API_BURN_STATS['gemini_calls']} <span style="font-size:12px;color:#94a3b8;">({API_BURN_STATS['gemini_tokens_est']} tok)</span></div>
+        </div>
+        <div class="card">
+          <div class="label">Groq Stage-2 CIO Calls</div>
+          <div class="val">{API_BURN_STATS['grok_calls']} <span style="font-size:12px;color:#94a3b8;">({API_BURN_STATS['grok_tokens_est']} tok)</span></div>
+        </div>
+        <div class="card">
+          <div class="label">Est. Daily AI Burn</div>
+          <div class="val">₹{est_cost_inr}</div>
+        </div>
+        <div class="card">
+          <div class="label">FCM Push / Registered Devices</div>
+          <div class="val">{API_BURN_STATS['fcm_pushes']} <span style="font-size:12px;color:#94a3b8;">/ {fcm_count} dev</span></div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom:18px;">
+        <div class="label" style="margin-bottom:8px;">ALL CONNECTED APIs & INFRASTRUCTURE INVENTORY (11 SERVICES)</div>
+        <table>
+          <thead>
+            <tr>
+              <th>API / SERVICE</th>
+              <th>CATEGORY & ROLE</th>
+              <th>VERCEL ENV KEY</th>
+              <th>STATUS</th>
+              <th>DAILY LIMIT / TELEMETRY</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><b>SambaNova Llama-3.3-70B</b></td>
+              <td>AI • Stage-1 Forensic & News Triage</td>
+              <td><code>SAMBANOVA_API_KEY</code></td>
+              <td><span style="color:{'#10b981' if os.getenv('SAMBANOVA_API_KEY') else '#f87171'};">{'LOADED' if os.getenv('SAMBANOVA_API_KEY') else 'MISSING'}</span></td>
+              <td>{API_BURN_STATS['gemini_calls']} calls ({API_BURN_STATS['gemini_tokens_est']} tok)</td>
+            </tr>
+            <tr>
+              <td><b>Groq Cloud (Llama/CIO)</b></td>
+              <td>AI • Fast Stage-2 CIO Triage</td>
+              <td><code>GROQ_API_KEY</code></td>
+              <td><span style="color:{'#10b981' if os.getenv('GROQ_API_KEY') else '#f87171'};">{'LOADED' if os.getenv('GROQ_API_KEY') else 'MISSING'}</span></td>
+              <td>{API_BURN_STATS['grok_calls']} calls ({API_BURN_STATS['grok_tokens_est']} tok)</td>
+            </tr>
+            <tr>
+              <td><b>xAI Grok</b></td>
+              <td>AI • Deep Verdict & Target Sizing</td>
+              <td><code>XAI_API_KEY</code></td>
+              <td><span style="color:{'#10b981' if os.getenv('XAI_API_KEY') else '#f87171'};">{'LOADED' if os.getenv('XAI_API_KEY') else 'MISSING'}</span></td>
+              <td>Paired with CIO Engine</td>
+            </tr>
+            <tr>
+              <td><b>NewsData.io API</b></td>
+              <td>News • Live Indian Business Headlines</td>
+              <td><code>NEWSDATA_API_KEY</code></td>
+              <td><span style="color:{'#10b981' if os.getenv('NEWSDATA_API_KEY') else '#f87171'};">{'LOADED' if os.getenv('NEWSDATA_API_KEY') else 'MISSING'}</span></td>
+              <td>200 credits/day free tier • {API_BURN_STATS['scans_run']} pulses</td>
+            </tr>
+            <tr>
+              <td><b>GNews API</b></td>
+              <td>News • Global & NSE/BSE Feed</td>
+              <td><code>GNEWS_API_KEY</code></td>
+              <td><span style="color:{'#10b981' if (os.getenv('GNEWS_API_KEY') and len(os.getenv('GNEWS_API_KEY', '').strip()) >= 16) else '#f59e0b'};">{'LOADED' if (os.getenv('GNEWS_API_KEY') and len(os.getenv('GNEWS_API_KEY', '').strip()) >= 16) else 'CHECK KEY'}</span></td>
+              <td>100 req/day free tier • {API_BURN_STATS['scans_run']} pulses</td>
+            </tr>
+            <tr>
+              <td><b>Marketaux API</b></td>
+              <td>News • Entity & Sentiment Feed</td>
+              <td><code>MARKETAUX_API_KEY</code></td>
+              <td><span style="color:{'#10b981' if os.getenv('MARKETAUX_API_KEY') else '#f87171'};">{'LOADED' if os.getenv('MARKETAUX_API_KEY') else 'MISSING'}</span></td>
+              <td>100 req/day free tier • {API_BURN_STATS['scans_run']} pulses</td>
+            </tr>
+            <tr>
+              <td><b>Firebase FCM Admin</b></td>
+              <td>Push • Android Lock-Screen Urgent Alert</td>
+              <td><code>FIREBASE_SERVICE_ACCOUNT_JSON</code></td>
+              <td><span style="color:{'#10b981' if fcm_messaging else '#f87171'};">{'ARMED' if fcm_messaging else 'MISSING'}</span></td>
+              <td>Unlimited Free • {API_BURN_STATS['fcm_pushes']} sent ({fcm_count} dev)</td>
+            </tr>
+            <tr>
+              <td><b>Web Push (VAPID)</b></td>
+              <td>Push • Browser / PWA Notifications</td>
+              <td><code>VAPID_PUBLIC / PRIVATE_KEY</code></td>
+              <td><span style="color:{'#10b981' if os.getenv('VAPID_PUBLIC_KEY') else '#f87171'};">{'LOADED' if os.getenv('VAPID_PUBLIC_KEY') else 'MISSING'}</span></td>
+              <td>Unlimited Free • Synced</td>
+            </tr>
+            <tr>
+              <td><b>Supabase Database</b></td>
+              <td>DB • PMS Ledger, Alerts & Sync State</td>
+              <td><code>SUPABASE_URL & SERVICE_ROLE</code></td>
+              <td><span style="color:{'#10b981' if settings.SUPABASE_SERVICE_ROLE_KEY else '#f87171'};">{'CONNECTED' if settings.SUPABASE_SERVICE_ROLE_KEY else 'MISSING'}</span></td>
+              <td>{alerts_count} unread alerts</td>
+            </tr>
+            <tr>
+              <td><b>Yahoo Finance & Screener</b></td>
+              <td>Quant • Live CMP, 200-DMA, VIX, Sectors</td>
+              <td>Public Endpoints (No Key)</td>
+              <td><span style="color:#10b981;">ACTIVE (FREE)</span></td>
+              <td>Real-time on demand</td>
+            </tr>
+            <tr>
+              <td><b>Cron & TOTP Security</b></td>
+              <td>Security • Background Cron & 2FA Gate</td>
+              <td><code>CRON_SECRET / ADMIN_TOTP_SECRET</code></td>
+              <td><span style="color:{'#10b981' if os.getenv('CRON_SECRET') else '#f59e0b'};">{'SECURED' if os.getenv('CRON_SECRET') else 'PARTIAL'}</span></td>
+              <td>Last scan: {API_BURN_STATS['last_scan_at']}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="card">
+        <div class="label" style="margin-bottom:8px;">/portfolio — Active PMS Ledger</div>
+        <table>
+          <thead><tr><th>SYMBOL</th><th>QTY</th><th>AVG ENTRY</th><th>RISK LEVELS</th></tr></thead>
+          <tbody>{portfolio_rows_html}</tbody>
+        </table>
+      </div>
+
+      <script>
+        async function triggerEndpoint(path, method) {{
+          const box = document.getElementById('action-msg');
+          box.innerText = 'Executing ' + path + '...';
+          try {{
+            const res = await fetch(path, {{ method }});
+            const txt = await res.text();
+            box.innerText = 'Response (' + res.status + '): ' + txt.slice(0, 140);
+          }} catch (e) {{
+            box.innerText = 'Error: ' + e.message;
+          }}
+        }}
+      </script>
+    </body>
+    </html>
+    """
+
+
+@app.post("/admin/auth")
+@app.post("/api/admin/auth")
+async def quant_admin_auth(request: Request):
+    try:
+        raw_body = (await request.body()).decode("utf-8", errors="ignore")
+        parsed = urllib.parse.parse_qs(raw_body)
+        code = (parsed.get("code", [""])[0] or "").strip()
+        if not code and raw_body.startswith("{"):
+            code = str(json.loads(raw_body).get("code", "")).strip()
+
+        totp = pyotp.TOTP(ADMIN_TOTP_SECRET)
+        if code and totp.verify(code, valid_window=2):
+            resp = HTMLResponse(status_code=303, headers={"Location": "/admin"})
+            resp.set_cookie(
+                key="cha_admin_session",
+                value=_make_session_token(),
+                httponly=True,
+                secure=True,
+                samesite="lax",
+                max_age=43200,
+            )
+            return resp
+        return HTMLResponse(status_code=303, headers={"Location": "/admin?err=Invalid+or+expired+6-digit+code"})
+    except Exception as ex:
+        err_msg = urllib.parse.quote_plus(f"Auth Error: {str(ex)}")
+        return HTMLResponse(status_code=303, headers={"Location": f"/admin?err={err_msg}"})
+
+@app.get("/admin/logout")
+@app.get("/api/admin/logout")
+async def quant_admin_logout():
+    resp = HTMLResponse(status_code=303, headers={"Location": "/admin"})
+    resp.delete_cookie("cha_admin_session")
+    return resp
+
+
+@app.post("/push/test")
+@app.post("/api/push/test")
+@app.post("/admin/test-push/{mode}")
+@app.post("/api/admin/test-push/{mode}")
+async def fire_admin_test_push(mode: str = "f7"):
+    clean_mode = (mode or "f7").strip().lower()
+    errors: List[str] = []
+
+    if clean_mode == "f8-vix":
+        regime = await fetch_market_regime_and_sectors()
+        vix = regime.get("india_vix") or {}
+        flow = regime.get("fii_dii") or {}
+        fii_net = float(flow.get("fii_net_cr") or 0.0)
+        dii_net = float(flow.get("dii_net_cr") or 0.0)
+        title = f"Cha-AI Morning FII/DII & VIX Brief ({vix.get('value', 17.7)})"
+        body = (
+            f"FII: ₹{fii_net:,.0f} Cr | DII: ₹{dii_net:,.0f} Cr | "
+            f"VIX {vix.get('value', 17.7)} ({vix.get('regime', 'ELEVATED')}) • Tap for [F8]."
+        )
+        tab, focus_id = "F8", "FIIDII-CARD"
+    elif clean_mode == "f8-fiidii":
+        regime = await fetch_market_regime_and_sectors()
+        flow = regime.get("fii_dii") or {}
+        fii_net = float(flow.get("fii_net_cr") or 0.0)
+        dii_net = float(flow.get("dii_net_cr") or 0.0)
+        title = f"Cha-AI Evening FII/DII Flow ({flow.get('flow_date') or flow.get('date') or 'EOD'})"
+        body = f"FII Cash: ₹{fii_net:,.0f} Cr | DII Cash: ₹{dii_net:,.0f} Cr • Tap to open [F8]."
+        tab, focus_id = "F8", "FIIDII-CARD"
+    else:
+        target_sym = "CDSL"
+        try:
+            alerts = await _sb_request("GET", "cio_alerts", params={"select": "symbol", "order": "created_at.desc", "limit": "1"})
+            if alerts and alerts[0].get("symbol"):
+                target_sym = str(alerts[0]["symbol"]).upper()
+        except Exception:
+            pass
+        title = f"Cha-AI CIO Alert: {target_sym} (TEST)"
+        body = f"{target_sym} (STRONG BUY | >30% 1Y) • Tap to scroll directly to {target_sym} card in [F7]."
+        tab, focus_id = "F7", target_sym
+
+    sent = await _broadcast_urgent_push(
+        title,
+        body,
+        tab=tab,
+        focus_id=focus_id,
+        error_log=errors,
+    )
+    return {
+        "status": "sent" if sent > 0 else "failed",
+        "mode": clean_mode,
+        "devices_notified": sent,
+        "target_tab": tab,
+        "focus_id": focus_id,
+        "diagnostics": errors,
+    }
+# ==========================================
+# CORE ENDPOINTS (HEALTH, SCREENERS, RESEARCH, INSTITUTIONAL)
+# ==========================================
+class ScreenRequest(BaseModel):
+    params: Optional[Dict[str, Any]] = None
+    data: Optional[List[Dict[str, Any]]] = None
+    symbols: Optional[List[str]] = None
+
+
+class ResearchRequest(BaseModel):
+    symbol: str
+    financials: Dict[str, Any]
+    extra_context: Optional[str] = None
+    owner_id: str
+
+
+class NewsTriageRequest(BaseModel):
+    headline: str
+    summary: str
+
+
+class PositionCreateRequest(BaseModel):
+    owner_id: str = "00000000-0000-0000-0000-000000000001"
+    symbol: str
+    quantity: int
+    avg_buy_price: float
+    stop_loss: float = 0.0
+    target_price: float = 0.0
+    thesis_note: str = ""
+
+
+class PositionUpdateRequest(BaseModel):
+    quantity: Optional[int] = None
+    avg_buy_price: Optional[float] = None
+    stop_loss: Optional[float] = None
+    target_price: Optional[float] = None
+    thesis_note: Optional[str] = None
+
+
+class CorpusUpdateRequest(BaseModel):
+    owner_id: str = "00000000-0000-0000-0000-000000000001"
+    total_corpus_inr: float
+    max_stock_weight_pct: float = 10.0
+    risk_per_trade_pct: float = 1.5
+
+
+@app.get("/")
+@app.get("/health")
+@app.get("/api/health")
+async def health():
+    return {
+        "status": "ok",
+        "runtime": "vercel-python-async",
+        "version": "3.1.0",
+        "watchlist_count": len(NSE_UNIVERSE),
+        "ts": datetime.now(timezone.utc).isoformat()
+    }
+
+
+async def _fetch_recent_ipo_listings() -> List[Dict[str, Any]]:
+    ipos: List[Dict[str, Any]] = []
+    try:
+        headers = {"User-Agent": "Mozilla/5.0"}
+        async with httpx.AsyncClient(timeout=6.0, headers=headers, follow_redirects=True) as client:
+            rss = await client.get("https://news.google.com/rss/search?q=NSE+BSE+IPO+listing+gain+share+price+when:7d&hl=en-IN&gl=IN&ceid=IN:en")
+            if rss.status_code == 200:
+                soup = BeautifulSoup(rss.text, "xml")
+                for item in soup.select("item")[:6]:
+                    title = item.title.get_text(strip=True) if item.title else ""
+                    pub = item.pubDate.get_text(strip=True) if item.pubDate else ""
+                    if title:
+                        ipos.append({"headline": title, "published": pub[:16]})
+    except Exception:
+        pass
+    return ipos
+
+
+@app.get("/institutional/overview")
+@app.get("/api/institutional/overview")
+async def get_institutional_overview():
+    base = await fetch_market_regime_and_sectors()
+    base["recent_ipos"] = await _fetch_recent_ipo_listings()
+    return base
+
+
+@app.get("/institutional/morning-sector-push")
+@app.post("/institutional/morning-sector-push")
+@app.get("/api/institutional/morning-sector-push")
+@app.post("/api/institutional/morning-sector-push")
+async def push_morning_sector_alert(payload: Optional[dict] = Body(default=None)):
+    payload = payload or {}
+    enabled_tfs = payload.get("timeframes") or ["1D", "1W", "1M", "1Y"]
+    data = await fetch_market_regime_and_sectors()
+    matrix = data.get("sector_matrix") or []
+    vix = data.get("india_vix") or {}
+
+    lines = []
+    for tf in enabled_tfs:
+        valid = [s for s in matrix if tf in s]
+        if valid:
+            top = max(valid, key=lambda x: x[tf])
+            sign = "+" if top[tf] >= 0 else ""
+            lines.append(f"{tf}: {top['sector']} ({sign}{top[tf]}%)")
+
+    flow = data.get("fii_dii") or {}
+    fii_net = float(flow.get("fii_net_cr") or 0.0)
+    dii_net = float(flow.get("dii_net_cr") or 0.0)
+    f_sign = "+" if fii_net >= 0 else ""
+    d_sign = "+" if dii_net >= 0 else ""
+    vix_val = vix.get("value", 0)
+    vix_tag = f"VIX {vix_val} ({vix.get('regime', 'NORMAL')})"
+    sector_str = (" • ".join(lines[:3]) if lines else "NSE Sector Matrix Synced")
+    body = f"FII: {f_sign}₹{fii_net:,.0f} Cr | DII: {d_sign}₹{dii_net:,.0f} Cr | {vix_tag} | {sector_str}"
+
+    errors: List[str] = []
+    sent = await _broadcast_urgent_push(
+        f"Cha-AI Morning FII/DII & VIX Brief ({vix_val})",
+        body,
+        tab="F8",
+        focus_id="FIIDII-CARD",
+        error_log=errors,
+    )
+    return {"status": "sent" if sent > 0 else "failed", "devices": sent, "summary": body, "errors": errors[:2]}
+
+
+@app.post("/institutional/fii-dii")
+@app.post("/api/institutional/fii-dii")
+async def record_and_push_fii_dii(payload: dict = Body(...)):
+    fii_net = float(payload.get("fii_net_cr", 0.0))
+    dii_net = float(payload.get("dii_net_cr", 0.0))
+    flow_date = str(payload.get("flow_date") or datetime.now(IST).strftime("%Y-%m-%d"))
+    try:
+        await _sb_request(
+            "POST",
+            "institutional_flows",
+            params={"on_conflict": "flow_date"},
+            json_body={"flow_date": flow_date, "fii_net_cr": fii_net, "dii_net_cr": dii_net},
+            prefer="resolution=merge-duplicates,return=minimal",
+        )
+    except Exception:
+        pass
+    fii_sign = "+" if fii_net >= 0 else ""
+    dii_sign = "+" if dii_net >= 0 else ""
+    errors: List[str] = []
+    sent = await _broadcast_urgent_push(
+        f"Cha-AI Evening FII/DII Flow ({flow_date})",
+        f"FII Cash: {fii_sign}₹{fii_net:,.0f} Cr | DII Cash: {dii_sign}₹{dii_net:,.0f} Cr",
+        tab="F8",
+        focus_id="FIIDII-CARD",
+        error_log=errors,
+    )
+    return {"status": "ok", "devices_notified": sent, "flow_date": flow_date, "fii_net_cr": fii_net, "dii_net_cr": dii_net}
+@app.get("/stock/single/{symbol}")
+@app.get("/api/stock/single/{symbol}")
+async def fetch_any_nse_stock(symbol: str):
+    sym = symbol.replace(".NS", "").strip().upper()
+    rows = await fetch_live_nse_universe([sym])
+    if not rows:
+        raise HTTPException(status_code=404, detail=f"Unable to fetch live NSE data for {sym}")
+    base_audit = evaluate_context_aware_stock(rows[0])
+    rows[0]["context_audit"] = await run_tier3_gemini_context_audit(rows[0], base_audit)
+    return rows[0]
+
+
+@app.post("/screen/master")
+@app.post("/api/screen/master")
+async def run_master_screen(req: Optional[ScreenRequest] = None):
+    raw_data = req.data if (req and req.data) else await fetch_live_nse_universe(
+        (req.symbols if (req and req.symbols) else NSE_UNIVERSE)
+    )
+    if not raw_data:
+        return {"passed": [], "turnaround_bucket": [], "universe_scanned": [], "count": 0, "scanned_count": 0}
+
+    df = pd.DataFrame(raw_data)
+    params = ScreenerParams(**((req.params if req else None) or {}))
+    result = apply_master_forensic_screen(df.copy(), params)
+    turnaround = post_merger_turnaround_bucket(df.copy())
+
+    audits = await asyncio.gather(*[
+        run_tier3_gemini_context_audit(r, evaluate_context_aware_stock(r)) for r in raw_data
+    ])
+    context_passed = [{**r, **a} for r, a in zip(raw_data, audits) if a["passed"]]
+    return {
+        "passed": result.fillna(0).to_dict(orient="records"),
+        "context_passed": context_passed,
+        "turnaround_bucket": turnaround.fillna(0).to_dict(orient="records"),
+        "universe_scanned": df.fillna(0).to_dict(orient="records"),
+        "count": len(result),
+        "context_count": len(context_passed),
+        "scanned_count": len(df),
+        "timestamp": datetime.now(timezone.utc).isoformat()
+    }
+
+
+@app.post("/research/deep")
+@app.post("/api/research/deep")
+async def deep_research(req: ResearchRequest, background_tasks: BackgroundTasks):
+    track_api_burn("gemini", 1200)
+    dossier = await deep_forensic_audit(symbol=req.symbol, financials=req.financials, extra_context=req.extra_context or "")
+    background_tasks.add_task(store_dossier, req.owner_id, req.symbol, dossier, json.dumps(dossier))
+    return dossier
+
+
+@app.post("/news/triage")
+@app.post("/api/news/triage")
+async def news_triage(req: NewsTriageRequest):
+    track_api_burn("gemini", 650)
+    return await triage_news(req.headline, req.summary)
+
+
+@app.get("/pulse/auto")
+@app.get("/news/auto-pulse")
+@app.post("/news/auto-pulse")
+@app.get("/api/news/auto-pulse")
+@app.post("/api/news/auto-pulse")
+async def run_auto_news_pulse(request: Request, force: bool = False):
+    now_utc = datetime.now(timezone.utc)
+    global_auto_poll = True
+    try:
+        cached_rows = []
+        try:
+            cached_rows = await _sb_request(
+                "GET",
+                "pulse_sync_state",
+                params={"select": "*", "id": "eq.1"},
+            )
+            if cached_rows and cached_rows[0].get("auto_poll_enabled") is not None:
+                global_auto_poll = bool(cached_rows[0]["auto_poll_enabled"])
+        except Exception:
+            pass
+
+        if not force:
+            if not global_auto_poll:
+                cached_payload = (cached_rows[0]["payload"] if cached_rows else {}) or {}
+                last_str = cached_rows[0]["last_scanned_at"] if cached_rows else now_utc.isoformat()
+                cached_payload["sync_meta"] = {
+                    "source": "AUTO_POLL_PAUSED_UNIVERSALLY",
+                    "last_scanned_at": last_str,
+                    "next_scan_in_seconds": 0,
+                    "auto_poll_enabled": False,
+                }
+                return cached_payload
+
+            if cached_rows:
+                last_str = cached_rows[0]["last_scanned_at"]
+                last_dt = datetime.fromisoformat(last_str.replace("Z", "+00:00"))
+                elapsed = (now_utc - last_dt).total_seconds()
+                if elapsed < SYNC_TTL_SECONDS:
+                    cached_payload = cached_rows[0]["payload"]
+                    cached_payload["sync_meta"] = {
+                        "source": "SYNCED_CACHE",
+                        "last_scanned_at": last_str,
+                        "next_scan_in_seconds": int(SYNC_TTL_SECONDS - elapsed),
+                        "auto_poll_enabled": global_auto_poll,
+                    }
+                    return cached_payload
+
+        open_syms: List[str] = []
+        try:
+            rows = await _sb_request("GET", "pms_positions", params={"select": "symbol", "status": "eq.OPEN"})
+            open_syms = list({r["symbol"] for r in rows if r.get("symbol")})
+        except Exception:
+            pass
+
+        track_api_burn("scan", 0)
+        result = await execute_auto_news_pulse(fundamentals_fetcher=_get_live_stock_snapshot)
+        s1_count = len(result.get("stage1_candidates") or [])
+        s2_count = len(result.get("approved_setups") or [])
+        if s1_count > 0:
+            track_api_burn("gemini", s1_count * 750)
+        if s2_count > 0:
+            track_api_burn("grok", s2_count * 650)
+
+        result["open_portfolio_symbols"] = open_syms
+        scanned_iso = now_utc.isoformat()
+        result["sync_meta"] = {
+            "source": "FRESH_LIVE_SCAN",
+            "last_scanned_at": scanned_iso,
+            "next_scan_in_seconds": SYNC_TTL_SECONDS,
+            "auto_poll_enabled": global_auto_poll,
+        }
+
+        try:
+            await _sb_request(
+                "POST",
+                "pulse_sync_state",
+                params={"on_conflict": "id"},
+                json_body={
+                    "id": 1,
+                    "last_scanned_at": scanned_iso,
+                    "payload": result,
+                    "auto_poll_enabled": global_auto_poll,
+                },
+                prefer="resolution=merge-duplicates,return=minimal",
+            )
+        except Exception:
+            pass
+
+        approved = list(result.get("approved_setups", []))
+        approved_syms = {str(x.get("symbol", "")).strip().upper() for x in approved}
+        watchlist_set = set(NSE_UNIVERSE)
+        market_wide_audit_log: List[Dict[str, Any]] = []
+
+        # Extract up to 6 non-watchlist NSE stocks directly from raw_headlines via Gemini
+        # Extract up to 8 non-watchlist NSE stocks across ALL news feeds (NewsData, GNews, Marketaux, Google, NSE, BSE)
+        # Extract up to 6 non-watchlist NSE stocks directly from raw_headlines via fast parallel Yahoo NSE lookup
+        extra_news_candidates: List[Dict[str, Any]] = []
+        raw_items = result.get("raw_headlines") or []
+        if raw_items:
+            priority_sources = ("NSE_ANNOUNCEMENTS", "NEWSDATA", "GNEWS", "MARKETAUX", "GOOGLE_NEWS_IN")
+            mixed_feed = (
+                [h for h in raw_items if h.get("source") in priority_sources][:20]
+                + [h for h in raw_items if h.get("source") not in priority_sources][:20]
+            )
+            seen_names = set()
+            queries_to_resolve = []
+            for h in mixed_feed:
+                raw_title = str(h.get("title") or "").split("(")[0].split(" - ")[0].strip()
+                clean_name = re.sub(r"\b(Limited|Ltd|Pvt|Private|India)\b\.?", "", raw_title, flags=re.I).strip(" -.$")
+                full_news_blob = f"{h.get('title', '').strip()} — {str(h.get('summary', '')).strip()}".strip(" —")
+                if len(clean_name) >= 4 and clean_name.lower() not in seen_names:
+                    seen_names.add(clean_name.lower())
+                    queries_to_resolve.append((clean_name, full_news_blob))
+                if len(queries_to_resolve) >= 14:
+                    break
+
+            async def _resolve_ns(client: httpx.AsyncClient, q_name: str, h_line: str):
+                try:
+                    r = await client.get(
+                        "https://query2.finance.yahoo.com/v1/finance/search",
+                        params={"q": q_name, "quotesCount": 2, "newsCount": 0},
+                        headers={"User-Agent": "Mozilla/5.0"},
+                    )
+                    if r.status_code == 200:
+                        for q in r.json().get("quotes", []):
+                            s = str(q.get("symbol") or "")
+                            if s.endswith(".NS"):
+                                return {"symbol": s.replace(".NS", "").upper(), "headline": h_line[:450]}
+                except Exception:
+                    pass
+                return None
+            async with httpx.AsyncClient(timeout=6.0) as y_cli:
+                resolved_list = await asyncio.gather(*[_resolve_ns(y_cli, qn, hl) for qn, hl in queries_to_resolve])
+
+            seen_ext_syms = set()
+            for item in resolved_list:
+                if item and item["symbol"] not in watchlist_set and item["symbol"] not in seen_ext_syms:
+                    seen_ext_syms.add(item["symbol"])
+                    extra_news_candidates.append(item)
+                if len(extra_news_candidates) >= 6:
+                    break
+        all_candidates = list(result.get("stage1_candidates") or []) + extra_news_candidates
+
+        # Market-wide 3-Tier Bridge: Any NSE stock in news passing 3-Tier enters Alerts Tab
+        NOISE_KEYWORDS = (
+            "machine readable", "in machine-readable", "newspaper publication",
+            "trading window", "corrigendum", "postal ballot", "scrutinizer",
+            "intimation of board meeting", "loss of share certificate", "schedule of analyst",
+            "regulation 57", "reg. 57", "interest payment", "record date for payment of interest"
+        )
+        # Market-wide 3-Tier Bridge: Any NSE stock in news passing 3-Tier enters Alerts Tab
+        for cand in all_candidates:
+            c_sym = str(cand.get("symbol") or cand.get("ticker") or "").replace(".NS", "").strip().upper()
+            if not c_sym:
+                continue
+            cand_text = f"{cand.get('headline', '')} {cand.get('catalyst', '')}".lower()
+            if any(k in cand_text for k in NOISE_KEYWORDS):
+                continue
+            is_outside_watchlist = c_sym not in watchlist_set
+            snap = await _get_live_stock_snapshot(c_sym)
+            audit_obj = (snap or {}).get("context_audit") or {}
+            if is_outside_watchlist:
+                market_wide_audit_log.append({
+                    "symbol": c_sym,
+                    "source": "OUTSIDE_WATCHLIST_NEWS",
+                    "headline": str(cand.get("headline") or cand.get("catalyst") or "")[:100],
+                    "tier3_passed": bool((snap or {}).get("tier3_passed")),
+                    "score": audit_obj.get("score", 0),
+                    "reason": "Ticker not found on NSE/Screener" if not snap else (audit_obj.get("reason") or audit_obj.get("tier3_reason") or "Evaluated"),
+                })
+            if c_sym not in approved_syms and snap and snap.get("tier3_passed"):
+                cmp_val = float(snap.get("current_price") or 0)
+                t3_score = int(snap.get("tier3_score") or 75)
+                t3_note = snap.get("tier3_reason") or "Passed 3-Tier Context & Forensic Audit"
+                headline_txt = str(cand.get("headline") or cand.get("catalyst") or "Breaking Catalyst Detected")
+                ai_news_summary = headline_txt
+                try:
+                    triage_res = await triage_news(
+                        f"{c_sym} Catalyst Summary",
+                        f"Summarize the exact business impact of this news for {c_sym} in 1-2 crisp sentences (no cutoffs): {headline_txt}",
+                    )
+                    if isinstance(triage_res, dict):
+                        ai_news_summary = str(
+                            triage_res.get("summary")
+                            or triage_res.get("catalyst")
+                            or triage_res.get("impact")
+                            or headline_txt
+                        ).strip()
+                except Exception:
+                    pass
+                approved.append({
+                    "symbol": c_sym,
+                    "company_name": str(cand.get("company_name") or c_sym),
+                    "verdict": "STRONG BUY (3-TIER)",
+                    "conviction_score": max(82, t3_score),
+                    "cmp": cmp_val,
+                    "buy_zone": f"₹{round(cmp_val * 0.98, 1)} - ₹{round(cmp_val * 1.02, 1)}",
+                    "hard_stop_loss": f"₹{round(cmp_val * 0.88, 1)} (-12%)",
+                    "target_1y": f"₹{round(cmp_val * 1.35, 1)} (+35%)",
+                    "expected_upside_pct": 35.0,
+                    "risk_reward": "1 : 2.9",
+                    "forensic_badge": f"3-TIER PASS ({t3_score}/100)",
+                    "catalyst_thesis": f"[MARKET-WIDE NEWS] {ai_news_summary} | Raw: {headline_txt[:220]} | Audit: {t3_note}",
+                    "invalidation_trigger": f"Close below ₹{round(cmp_val * 0.88, 1)} or thesis breakdown",
+                })
+                approved_syms.add(c_sym)
+        # Load user's live self-calibrated feedback memory (no daily cap, purely quality-adaptive)
+        rejected_patterns: List[str] = []
+        try:
+            fb_rows = await _sb_request(
+                "GET",
+                "cio_feedback_memory",
+                params={"select": "symbol,catalyst_summary,action", "order": "created_at.desc", "limit": "30"},
+            ) or []
+            rejected_patterns = [
+                str(r.get("catalyst_summary") or "").strip()
+                for r in fb_rows
+                if r.get("action") == "REJECTED" and r.get("catalyst_summary")
+            ]
+        except Exception:
+            pass
+
+        newly_inserted_msgs: List[str] = []
+        ist_now = now_utc + timedelta(hours=5, minutes=30)
+        time_tag = ist_now.strftime("%I:%M %p")
+        for item in approved:
+            sym = str(item.get("symbol", "")).strip().upper()
+            raw_thesis = str(item.get("catalyst_thesis", "")).strip()
+            if not sym or not raw_thesis:
+                continue
+            if any(k in raw_thesis.lower() for k in NOISE_KEYWORDS):
+                continue
+            if any(_is_similar_thesis(rej, raw_thesis) for rej in rejected_patterns):
+                continue
+            try:
+                existing = await _sb_request(
+                    "GET",
+                    "cio_alerts",
+                    params={"select": "*", "symbol": f"eq.{sym}"},
+                )
+                if not existing:
+                    bullet_thesis = f"• [{time_tag}] {raw_thesis}"
+                    await _sb_request(
+                        "POST",
+                        "cio_alerts",
+                        json_body={
+                            "dedupe_key": sym,
+                            "symbol": sym,
+                            "company_name": str(item.get("company_name", sym)),
+                            "verdict": str(item.get("verdict", "STRONG BUY")),
+                            "conviction_score": int(item.get("conviction_score", 88)),
+                            "cmp": float(item.get("cmp") or 0),
+                            "buy_zone": str(item.get("buy_zone", "")),
+                            "hard_stop_loss": str(item.get("hard_stop_loss", "")),
+                            "target_1y": str(item.get("target_1y", "")),
+                            "expected_upside_pct": float(item.get("expected_upside_pct") or 32.0),
+                            "risk_reward": str(item.get("risk_reward", "1 : 3.0")),
+                            "forensic_badge": str(item.get("forensic_badge", "PASS")),
+                            "catalyst_thesis": bullet_thesis,
+                            "invalidation_trigger": str(item.get("invalidation_trigger", "")),
+                        },
+                        prefer="return=minimal",
+                    )
+                    newly_inserted_msgs.append(
+                        f"{sym} ({item.get('verdict', 'BUY')} | +{item.get('expected_upside_pct', 30)}% 1Y)"
+                    )
+                else:
+                    old_row = existing[0]
+                    old_thesis = str(old_row.get("catalyst_thesis", "")).strip()
+                    if old_thesis and not old_thesis.startswith("•"):
+                        old_thesis = f"• {old_thesis}"
+
+                    is_similar = _is_similar_thesis(old_thesis, raw_thesis)
+                    updated_thesis = (
+                        old_thesis
+                        if is_similar
+                        else f"{old_thesis}\n• [{time_tag}] {raw_thesis}"
+                    )
+
+                    await _sb_request(
+                        "PATCH",
+                        "cio_alerts",
+                        params={"id": f"eq.{old_row['id']}"},
+                        json_body={
+                            "verdict": str(item.get("verdict", old_row.get("verdict", "STRONG BUY"))),
+                            "conviction_score": max(
+                                int(old_row.get("conviction_score") or 85),
+                                int(item.get("conviction_score") or 85),
+                            ),
+                            "cmp": float(item.get("cmp") or old_row.get("cmp") or 0),
+                            "buy_zone": str(item.get("buy_zone") or old_row.get("buy_zone", "")),
+                            "hard_stop_loss": str(item.get("hard_stop_loss") or old_row.get("hard_stop_loss", "")),
+                            "target_1y": str(item.get("target_1y") or old_row.get("target_1y", "")),
+                            "expected_upside_pct": float(
+                                item.get("expected_upside_pct") or old_row.get("expected_upside_pct") or 32.0
+                            ),
+                            "risk_reward": str(item.get("risk_reward") or old_row.get("risk_reward", "1 : 3.0")),
+                            "forensic_badge": str(item.get("forensic_badge") or old_row.get("forensic_badge", "PASS")),
+                            "catalyst_thesis": updated_thesis,
+                        },
+                        prefer="return=minimal",
+                    )
+                    if not is_similar:
+                        newly_inserted_msgs.append(f"{sym} [NEW UPDATE @ {time_tag}]")
+            except Exception:
+                pass
+
+        # SCENARIO 2: [F7] Alerts Push with Deep-Link to exact symbol card
+        if newly_inserted_msgs:
+            for item_msg in newly_inserted_msgs[:5]:
+                sym_clean = item_msg.split()[0].strip().upper()
+                await _broadcast_urgent_push(
+                    f"Cha-AI CIO Alert: {sym_clean}",
+                    f"{item_msg} • Tap to scroll directly to {sym_clean} card in [F7].",
+                    tab="F7",
+                    focus_id=sym_clean,
+                )
+        elif approved:
+            for setup_item in approved[:3]:
+                sym_clean = str(setup_item.get("symbol", "")).strip().upper()
+                if not sym_clean:
+                    continue
+                verdict_txt = setup_item.get("verdict", "STRONG BUY")
+                cmp_txt = setup_item.get("cmp", "")
+                upside_txt = setup_item.get("expected_upside_pct", ">30")
+                await _broadcast_urgent_push(
+                    f"Cha-AI CIO Alert: {sym_clean}",
+                    f"{sym_clean} ({verdict_txt} @ ₹{cmp_txt} | +{upside_txt}% 1Y) • Tap to open in [F7].",
+                    tab="F7",
+                    focus_id=sym_clean,
+                )
+        # SCENARIO 1: PMS Open Positions Target / Stop-Loss Breach Monitor
+        try:
+            pf_summary = await get_pms_summary()
+            for h in pf_summary.get("holdings") or []:
+                flag = h.get("risk_flag")
+                sym = str(h.get("symbol", "")).upper()
+                cmp_v = h.get("cmp", 0)
+                if flag == "TARGET_HIT":
+                    await _broadcast_urgent_push(
+                        f"🎯 PMS TARGET HIT: {sym} @ ₹{cmp_v}",
+                        f"{sym} crossed target ₹{h.get('target_price')} (Unrealized P&L: +{h.get('pnl_pct')}%). Tap to review position.",
+                        tab="PMS",
+                        focus_id=sym,
+                    )
+                elif flag == "SL_BREACHED":
+                    await _broadcast_urgent_push(
+                        f"🚨 PMS STOP-LOSS BREACHED: {sym} @ ₹{cmp_v}",
+                        f"{sym} broke SL ₹{h.get('stop_loss')} (P&L: {h.get('pnl_pct')}%). Tap for immediate risk action.",
+                        tab="PMS",
+                        focus_id=sym,
+                    )
+        except Exception:
+            pass
+
+        # SCENARIO 3: [F8] India VIX Morning 9:00 AM / Sudden Spike & Evening FII/DII Check
+        # SCENARIO 3: [F8] Unified Morning FII/DII + VIX Brief & Evening EOD FII/DII Check
+        try:
+            regime = await fetch_market_regime_and_sectors()
+            vix = regime.get("india_vix") or {}
+            vix_val = float(vix.get("value") or 0.0)
+            vix_chg = float(vix.get("change_pct") or 0.0)
+            vix_regime = vix.get("regime", "NORMAL")
+
+            fii_dii = regime.get("fii_dii") or {}
+            today_str = ist_now.strftime("%Y-%m-%d")
+            flow_date = fii_dii.get("flow_date") or fii_dii.get("date") or "PREV SESSION"
+            fii_net = float(fii_dii.get("fii_net_cr") or 0.0)
+            dii_net = float(fii_dii.get("dii_net_cr") or 0.0)
+            f_sign = "+" if fii_net >= 0 else ""
+            d_sign = "+" if dii_net >= 0 else ""
+            ist_hm = ist_now.strftime("%H:%M")
+
+            # Morning 08:55-09:15 IST Unified FII/DII + India VIX Brief (with daily dedupe) OR Sudden VIX Spike (>= 6%)
+            is_morning_window = "08:55" <= ist_hm <= "09:15"
+            is_vix_spike = vix_val > 0 and abs(vix_chg) >= 6.0
+            if vix_val > 0 and (is_morning_window or is_vix_spike):
+                should_send_morning = True
+                if is_morning_window and not is_vix_spike:
+                    morn_dedupe = await _sb_request(
+                        "GET",
+                        "cio_alerts",
+                        params={"select": "id", "dedupe_key": f"eq.MORNING_BRIEF_{today_str}"},
+                    )
+                    if morn_dedupe:
+                        should_send_morning = False
+                    else:
+                        await _sb_request(
+                            "POST",
+                            "cio_alerts",
+                            json_body={
+                                "dedupe_key": f"MORNING_BRIEF_{today_str}",
+                                "symbol": "FII-VIX",
+                                "company_name": "Morning Institutional & VIX Brief",
+                                "verdict": vix_regime,
+                                "conviction_score": 90,
+                                "cmp": vix_val,
+                                "catalyst_thesis": f"FII ({flow_date}): {f_sign}₹{fii_net:,.0f} Cr | DII: {d_sign}₹{dii_net:,.0f} Cr | VIX: {vix_val}",
+                            },
+                            prefer="return=minimal",
+                        )
+
+                if should_send_morning:
+                    v_sign = "+" if vix_chg >= 0 else ""
+                    prefix = "Cha-AI VIX Spike & FII/DII" if is_vix_spike else "Cha-AI Morning FII/DII & VIX Brief"
+                    await _broadcast_urgent_push(
+                        f"{prefix} ({vix_val})",
+                        f"FII: {f_sign}₹{fii_net:,.0f} Cr | DII: {d_sign}₹{dii_net:,.0f} Cr | VIX {vix_val} ({v_sign}{vix_chg}%) • Tap for [F8].",
+                        tab="F8",
+                        focus_id="FIIDII-CARD",
+                    )
+
+            # Evening EOD FII/DII Auto-Broadcast (after 18:15 IST once NSE publishes today's data)
+            if fii_dii.get("date") == today_str and (fii_net != 0.0 or dii_net != 0.0) and ist_hm >= "18:15":
+                dedupe_flow = await _sb_request(
+                    "GET",
+                    "cio_alerts",
+                    params={"select": "id", "dedupe_key": f"eq.FIIDII_{today_str}"},
+                )
+                if not dedupe_flow:
+                    await _sb_request(
+                        "POST",
+                        "cio_alerts",
+                        json_body={
+                            "dedupe_key": f"FIIDII_{today_str}",
+                            "symbol": "FII-DII",
+                            "company_name": "NSE Institutional Cash Flow",
+                            "verdict": "EOD FLOW",
+                            "conviction_score": 90,
+                            "cmp": fii_net,
+                            "catalyst_thesis": f"FII Net: {f_sign}₹{fii_net:,.0f} Cr | DII Net: {d_sign}₹{dii_net:,.0f} Cr",
+                        },
+                        prefer="return=minimal",
+                    )
+                    await _broadcast_urgent_push(
+                        f"Cha-AI Evening FII/DII Flow ({today_str})",
+                        f"FII Cash: {f_sign}₹{fii_net:,.0f} Cr | DII Cash: {d_sign}₹{dii_net:,.0f} Cr • Tap to open [F8].",
+                        tab="F8",
+                        focus_id="FIIDII-CARD",
+                    )
+        except Exception:
+            pass
+
+        result["market_wide_3tier_audit"] = market_wide_audit_log
+        return result
+    except Exception as e:
+        return {
+            "status": "ERROR_CAUGHT",
+            "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+            "feed_telemetry": {"total_raw_items": 0, "deduplicated_items": 0, "sources": {}},
+            "market_pulse_summary": f"Backend Runtime Warning: {repr(e)}",
+            "cio_regime_note": "",
+            "approved_setups": [],
+            "stage1_candidates": [],
+            "rejected_tickers": [],
+            "raw_headlines": [],
+            "diagnostics": {"stage1_error": repr(e), "stage2_error": None},
+        }
+
+
+@app.get("/news/sync-status")
+@app.get("/api/news/sync-status")
+async def get_lightweight_sync_status():
+    now_utc = datetime.now(timezone.utc)
+    auto_enabled = True
+    last_scanned_at = None
+    next_scan_in = SYNC_TTL_SECONDS
+    unread_alerts = 0
+    try:
+        rows = await _sb_request("GET", "pulse_sync_state", params={"select": "last_scanned_at,auto_poll_enabled", "id": "eq.1"})
+        if rows:
+            if rows[0].get("auto_poll_enabled") is not None:
+                auto_enabled = bool(rows[0]["auto_poll_enabled"])
+            last_scanned_at = rows[0].get("last_scanned_at")
+            if last_scanned_at:
+                last_dt = datetime.fromisoformat(last_scanned_at.replace("Z", "+00:00"))
+                elapsed = (now_utc - last_dt).total_seconds()
+                next_scan_in = max(0, int(SYNC_TTL_SECONDS - elapsed))
+        alert_rows = await _sb_request("GET", "cio_alerts", params={"select": "id"})
+        unread_alerts = len(alert_rows or [])
+    except Exception:
+        pass
+    return {
+        "auto_poll_enabled": auto_enabled,
+        "last_scanned_at": last_scanned_at,
+        "next_scan_in_seconds": next_scan_in,
+        "unread_alerts_count": unread_alerts,
+    }
+
+
+@app.post("/push/fcm-register")
+@app.post("/api/push/fcm-register")
+async def register_android_fcm_token(payload: dict = Body(...)):
+    token = str(payload.get("token", "")).strip()
+    if not token:
+        raise HTTPException(status_code=400, detail="Missing FCM token")
+    await _sb_request(
+        "POST",
+        "fcm_tokens",
+        params={"on_conflict": "token"},
+        json_body={"token": token, "platform": "android"},
+        prefer="resolution=merge-duplicates,return=minimal",
+    )
+    return {"status": "fcm_registered"}
+
+
+@app.post("/news/auto-poll-toggle")
+@app.post("/api/news/auto-poll-toggle")
+async def toggle_universal_auto_poll(payload: dict = Body(...)):
+    enabled = bool(payload.get("enabled", True))
+    now_iso = datetime.now(timezone.utc).isoformat()
+    try:
+        existing = await _sb_request("GET", "pulse_sync_state", params={"select": "id", "id": "eq.1"})
+        if existing:
+            await _sb_request(
+                "PATCH",
+                "pulse_sync_state",
+                params={"id": "eq.1"},
+                json_body={"auto_poll_enabled": enabled},
+                prefer="return=minimal",
+            )
+        else:
+            await _sb_request(
+                "POST",
+                "pulse_sync_state",
+                json_body={"id": 1, "last_scanned_at": now_iso, "payload": {}, "auto_poll_enabled": enabled},
+                prefer="return=minimal",
+            )
+        return {"status": "ok", "auto_poll_enabled": enabled}
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Universal Toggle Error: {str(e)}")
+
+
+@app.get("/alerts")
+@app.get("/api/alerts")
+async def get_cio_alerts(hours: Optional[float] = None):
+    try:
+        params: Dict[str, str] = {
+            "select": "*",
+            "order": "created_at.asc",
+        }
+        if hours is not None and hours > 0:
+            cutoff = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
+            params["created_at"] = f"gte.{cutoff}"
+        rows = await _sb_request("GET", "cio_alerts", params=params)
+        return {"alerts": rows or []}
+    except Exception as e:
+        return {"alerts": [], "error": str(e)}
+
+
+@app.delete("/alerts/{alert_id}")
+@app.delete("/api/alerts/{alert_id}")
+async def mark_alert_read_and_delete(alert_id: str):
+    try:
+        await _sb_request(
+            "DELETE",
+            "cio_alerts",
+            params={"id": f"eq.{alert_id}"},
+            prefer="return=minimal",
+        )
+        return {"status": "deleted", "id": alert_id}
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Delete Alert Error: {str(e)}")
+
+
+@app.post("/alerts/feedback")
+@app.post("/api/alerts/feedback")
+async def save_cio_feedback(payload: dict):
+    try:
+        await _sb_request(
+            "POST",
+            "cio_feedback_memory",
+            json_body={
+                "symbol": str(payload.get("symbol", "")).upper(),
+                "catalyst_summary": str(payload.get("catalyst_summary", ""))[:200],
+                "action": payload.get("action", "REJECTED"),
+            },
+            prefer="return=minimal",
+        )
+        return {"status": "calibrated"}
+    except Exception as e:
+        return {"status": "ignored", "detail": str(e)}
+
+
+async def get_live_cio_calibration_memory() -> str:
+    try:
+        rows = await _sb_request(
+            "GET",
+            "cio_feedback_memory",
+            params={
+                "select": "symbol,catalyst_summary,action",
+                "order": "created_at.desc",
+                "limit": "20",
+            },
+        )
+        if not rows or not isinstance(rows, list):
+            return ""
+        accepted = [f"{r['symbol']} ({str(r.get('catalyst_summary', ''))[:70]})" for r in rows if r.get("action") == "ACCEPTED"][:8]
+        rejected = [f"{r['symbol']} ({str(r.get('catalyst_summary', ''))[:70]})" for r in rows if r.get("action") == "REJECTED"][:8]
+        return (
+            "\n\nSELF-CALIBRATED USER PREFERENCE MEMORY (Learn from user's past decisions — no daily quota cap, judge strictly on quality):\n"
+            f"- RECENTLY ACCEPTED HIGH-CONVICTION SETUPS: {', '.join(accepted) if accepted else 'None yet'}\n"
+            f"- RECENTLY REJECTED / DISMISSED SETUPS: {', '.join(rejected) if rejected else 'None yet'}\n"
+            "INSTRUCTION: Approve ALL setups that match the quality and concrete earnings/order-win catalyst depth of ACCEPTED setups (whether 0 or 10 today). Reject setups resembling REJECTED noise.\n"
+        )
+    except Exception:
+        return ""
+
+@app.get("/push/vapid-public-key")
+@app.get("/api/push/vapid-public-key")
+async def get_vapid_public_key():
+    return {"publicKey": os.getenv("VAPID_PUBLIC_KEY", "").strip()}
+
+
+@app.post("/push/subscribe")
+@app.post("/api/push/subscribe")
+async def save_push_subscription(sub: dict = Body(...)):
+    keys = sub.get("keys", {})
+    if sub.get("endpoint") and keys.get("p256dh") and keys.get("auth"):
+        try:
+            await _sb_request(
+                "POST",
+                "push_subscriptions",
+                params={"on_conflict": "endpoint"},
+                json_body={
+                    "endpoint": sub["endpoint"],
+                    "p256dh": keys["p256dh"],
+                    "auth": keys["auth"],
+                },
+                prefer="resolution=merge-duplicates,return=minimal",
+            )
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=f"Push Subscribe Error: {str(e)}")
+    return {"status": "subscribed"}
+
+
+@app.post("/portfolio/config")
+@app.post("/api/portfolio/config")
+async def update_pms_config(req: CorpusUpdateRequest):
+    try:
+        data = await _sb_request(
+            "POST",
+            "pms_capital_config",
+            params={"on_conflict": "owner_id"},
+            json_body={
+                "owner_id": req.owner_id,
+                "total_corpus_inr": req.total_corpus_inr,
+                "max_stock_weight_pct": req.max_stock_weight_pct,
+                "risk_per_trade_pct": req.risk_per_trade_pct,
+                "updated_at": datetime.now(timezone.utc).isoformat()
+            },
+            prefer="resolution=merge-duplicates,return=representation"
+        )
+        return {"status": "ok", "config": data[0] if data else {}}
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Supabase Config Error: {str(e)}")
+
+
+@app.post("/portfolio/add")
+@app.post("/api/portfolio/add")
+async def add_pms_position(req: PositionCreateRequest):
+    try:
+        sym = req.symbol.replace(".NS", "").strip().upper()
+        data = await _sb_request(
+            "POST",
+            "pms_positions",
+            json_body={
+                "owner_id": req.owner_id,
+                "symbol": sym,
+                "quantity": req.quantity,
+                "avg_buy_price": req.avg_buy_price,
+                "stop_loss": req.stop_loss,
+                "target_price": req.target_price,
+                "thesis_note": req.thesis_note,
+                "status": "OPEN"
+            }
+        )
+        return {"status": "ok", "position": data[0] if data else {}}
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Supabase Insert Error: {str(e)}")
+
+
+@app.patch("/portfolio/update/{position_id}")
+@app.patch("/api/portfolio/update/{position_id}")
+async def update_pms_position(position_id: str, req: PositionUpdateRequest):
+    payload: Dict[str, Any] = {}
+    if req.quantity is not None:
+        payload["quantity"] = req.quantity
+    if req.avg_buy_price is not None:
+        payload["avg_buy_price"] = req.avg_buy_price
+    if req.stop_loss is not None:
+        payload["stop_loss"] = req.stop_loss
+    if req.target_price is not None:
+        payload["target_price"] = req.target_price
+    if req.thesis_note is not None:
+        payload["thesis_note"] = req.thesis_note
+
+    if not payload:
+        return {"status": "no_changes"}
+
+    try:
+        data = await _sb_request(
+            "PATCH",
+            "pms_positions",
+            params={"id": f"eq.{position_id}"},
+            json_body=payload
+        )
+        return {"status": "ok", "position": data[0] if data else {}}
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Supabase Update Error: {str(e)}")
+
+
+@app.delete("/portfolio/close/{position_id}")
+@app.delete("/api/portfolio/close/{position_id}")
+async def close_pms_position(position_id: str, exit_price: float = 0.0):
+    try:
+        data = await _sb_request(
+            "PATCH",
+            "pms_positions",
+            params={"id": f"eq.{position_id}"},
+            json_body={
+                "status": "CLOSED",
+                "exit_price": exit_price,
+                "closed_at": datetime.now(timezone.utc).isoformat()
+            }
+        )
+        return {"status": "ok", "closed": data[0] if data else {}}
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Supabase Close Error: {str(e)}")
+
+
+@app.get("/portfolio/summary")
+@app.get("/api/portfolio/summary")
+async def get_pms_summary(owner_id: str = "00000000-0000-0000-0000-000000000001"):
+    try:
+        cfg_rows = await _sb_request(
+            "GET",
+            "pms_capital_config",
+            params={"select": "*", "owner_id": f"eq.{owner_id}"}
+        )
+        cfg = cfg_rows[0] if cfg_rows else {
+            "total_corpus_inr": 1000000.0,
+            "max_stock_weight_pct": 10.0,
+            "risk_per_trade_pct": 1.5
+        }
+        positions = await _sb_request(
+            "GET",
+            "pms_positions",
+            params={
+                "select": "*",
+                "owner_id": f"eq.{owner_id}",
+                "status": "eq.OPEN",
+                "order": "opened_at.desc"
+            }
+        )
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Supabase Summary Error: {str(e)}")
+
+    if not positions:
+        return {
+            "config": cfg,
+            "summary": {
+                "total_corpus": float(cfg["total_corpus_inr"]),
+                "invested_value": 0.0,
+                "current_value": 0.0,
+                "cash_available": float(cfg["total_corpus_inr"]),
+                "unrealized_pnl": 0.0,
+                "unrealized_pnl_pct": 0.0,
+                "open_positions": 0
+            },
+            "holdings": []
+        }
+
+    unique_syms = list({p["symbol"] for p in positions})
+    headers = {"User-Agent": "Mozilla/5.0"}
+    live_prices: Dict[str, float] = {}
+
+    async def _fetch_cmp(client: httpx.AsyncClient, s: str):
+        try:
+            r = await client.get(f"https://query1.finance.yahoo.com/v8/finance/chart/{s}.NS?range=5d&interval=1d")
+            if r.status_code == 200:
+                closes = [c for c in r.json()["chart"]["result"][0]["indicators"]["quote"][0]["close"] if c is not None]
+                if closes:
+                    live_prices[s] = float(closes[-1])
+        except Exception:
+            pass
+
+    async with httpx.AsyncClient(timeout=5.0, headers=headers, http2=False) as client:
+        await asyncio.gather(*[_fetch_cmp(client, s) for s in unique_syms])
+
+    total_corpus = float(cfg["total_corpus_inr"])
+    max_wt = float(cfg["max_stock_weight_pct"])
+    total_invested = 0.0
+    total_current = 0.0
+    enriched_holdings = []
+
+    for p in positions:
+        sym = p["symbol"]
+        qty = int(p["quantity"])
+        buy = float(p["avg_buy_price"])
+        sl = float(p.get("stop_loss") or 0.0)
+        tgt = float(p.get("target_price") or 0.0)
+        cmp = live_prices.get(sym, buy)
+
+        invested = qty * buy
+        current = qty * cmp
+        pnl = current - invested
+        pnl_pct = ((cmp - buy) / buy * 100.0) if buy > 0 else 0.0
+        weight_pct = (current / total_corpus * 100.0) if total_corpus > 0 else 0.0
+        sl_dist_pct = ((cmp - sl) / cmp * 100.0) if (sl > 0 and cmp > 0) else None
+
+        risk_flag = None
+        if sl > 0 and cmp <= sl:
+            risk_flag = "SL_BREACHED"
+        elif weight_pct > max_wt:
+            risk_flag = "OVERWEIGHT"
+        elif tgt > 0 and cmp >= tgt:
+            risk_flag = "TARGET_HIT"
+
+        total_invested += invested
+        total_current += current
+
+        enriched_holdings.append({
+            **p,
+            "cmp": round(cmp, 2),
+            "invested_value": round(invested, 2),
+            "current_value": round(current, 2),
+            "pnl": round(pnl, 2),
+            "pnl_pct": round(pnl_pct, 2),
+            "weight_pct": round(weight_pct, 2),
+            "sl_dist_pct": round(sl_dist_pct, 2) if sl_dist_pct is not None else None,
+            "risk_flag": risk_flag
+        })
+
+    total_pnl = total_current - total_invested
+    total_pnl_pct = (total_pnl / total_invested * 100.0) if total_invested > 0 else 0.0
+
+    return {
+        "config": cfg,
+        "summary": {
+            "total_corpus": round(total_corpus, 2),
+            "invested_value": round(total_invested, 2),
+            "current_value": round(total_current, 2),
+            "cash_available": round(total_corpus - total_invested, 2),
+            "unrealized_pnl": round(total_pnl, 2),
+            "unrealized_pnl_pct": round(total_pnl_pct, 2),
+            "open_positions": len(enriched_holdings)
+        },
+        "holdings": enriched_holdings
+    }
+
+
+@app.post("/api/cron/run-scan")
+async def run_cron_scan(authorization: Optional[str] = Header(None)):
+    cron_secret = os.getenv("CRON_SECRET")
+    if not cron_secret or authorization != f"Bearer {cron_secret}":
+        raise HTTPException(status_code=401, detail="Invalid or missing CRON_SECRET")
+    inserted = await aggregate_and_store(settings.OWNER_UUID, NSE_UNIVERSE[:8])
+    return {"status": "ok", "news_inserted": inserted, "timestamp": datetime.now(timezone.utc).isoformat()}
