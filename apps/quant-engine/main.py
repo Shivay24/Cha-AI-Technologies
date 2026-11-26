@@ -1445,55 +1445,15 @@ async def run_auto_news_pulse(request: Request, force: bool = False):
                     saved_to_alerts = bool(upd_resp is not None)
 
                 if saved_to_alerts:
+                    newly_inserted_msgs.append(
+                        f"{sym} ({item.get('verdict', 'BUY')} | +{item.get('expected_upside_pct', 30)}% 1Y)"
+                    )
                     await _broadcast_urgent_push(
                         alert_title=f"Cha-AI CIO Alert: {sym} ({item.get('verdict', 'BUY')})",
                         alert_body=f"CMP ₹{item.get('cmp')} | Buy {item.get('buy_zone')} | SL {item.get('hard_stop_loss')} | Target {item.get('target_1y')} (+{item.get('expected_upside_pct')}%)",
                         tab="F7",
                         focus_id=sym,
                     )
-                        prefer="return=minimal",
-                    )
-                    newly_inserted_msgs.append(
-                        f"{sym} ({item.get('verdict', 'BUY')} | +{item.get('expected_upside_pct', 30)}% 1Y)"
-                    )
-                else:
-                    old_row = existing[0]
-                    old_thesis = str(old_row.get("catalyst_thesis", "")).strip()
-                    if old_thesis and not old_thesis.startswith("•"):
-                        old_thesis = f"• {old_thesis}"
-
-                    is_similar = _is_similar_thesis(old_thesis, raw_thesis)
-                    updated_thesis = (
-                        old_thesis
-                        if is_similar
-                        else f"{old_thesis}\n• [{time_tag}] {raw_thesis}"
-                    )
-
-                    await _sb_request(
-                        "PATCH",
-                        "cio_alerts",
-                        params={"id": f"eq.{old_row['id']}"},
-                        json_body={
-                            "verdict": str(item.get("verdict", old_row.get("verdict", "STRONG BUY"))),
-                            "conviction_score": max(
-                                int(old_row.get("conviction_score") or 85),
-                                int(item.get("conviction_score") or 85),
-                            ),
-                            "cmp": float(item.get("cmp") or old_row.get("cmp") or 0),
-                            "buy_zone": str(item.get("buy_zone") or old_row.get("buy_zone", "")),
-                            "hard_stop_loss": str(item.get("hard_stop_loss") or old_row.get("hard_stop_loss", "")),
-                            "target_1y": str(item.get("target_1y") or old_row.get("target_1y", "")),
-                            "expected_upside_pct": float(
-                                item.get("expected_upside_pct") or old_row.get("expected_upside_pct") or 32.0
-                            ),
-                            "risk_reward": str(item.get("risk_reward") or old_row.get("risk_reward", "1 : 3.0")),
-                            "forensic_badge": str(item.get("forensic_badge") or old_row.get("forensic_badge", "PASS")),
-                            "catalyst_thesis": updated_thesis,
-                        },
-                        prefer="return=minimal",
-                    )
-                    if not is_similar:
-                        newly_inserted_msgs.append(f"{sym} [NEW UPDATE @ {time_tag}]")
             except Exception:
                 pass
 
