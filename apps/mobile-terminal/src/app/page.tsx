@@ -216,123 +216,195 @@ const TERMINAL_CSS = `
     padding-bottom: 86px;
   }
   body:has(.cha-app.theme-light) {
-    background: #EEF2F6 !important;
-    color: #090D16 !important;
-  }
-  .cha-app.theme-light {
-    background-color: #EEF2F6 !important;
-    background-image: radial-gradient(rgba(15, 23, 42, 0.07) 1px, transparent 0) !important;
-    background-size: 22px 22px !important;
-    color: #090D16 !important;
-  }
-  .cha-app.theme-light div,
-  .cha-app.theme-light section,
-  .cha-app.theme-light header,
-  .cha-app.theme-light nav,
-  .cha-app.theme-light table,
-  .cha-app.theme-light thead,
-  .cha-app.theme-light tbody,
-  .cha-app.theme-light tr,
-  .cha-app.theme-light th,
-  .cha-app.theme-light td,
-  .cha-app.theme-light input,
-  .cha-app.theme-light textarea,
-  .cha-app.theme-light select {
-    border-color: #CBD5E1 !important;
-  }
-  .cha-app.theme-light [class*="card"],
-  .cha-app.theme-light [class*="panel"],
-  .cha-app.theme-light [class*="box"],
-  .cha-app.theme-light [class*="grid"] > div,
-  .cha-app.theme-light [class*="modal"],
-  .cha-app.theme-light [class*="console"],
-  .cha-app.theme-light [class*="terminal"],
-  .cha-app.theme-light [class*="stdout"],
-  .cha-app.theme-light table,
-  .cha-app.theme-light pre,
-  .cha-app.theme-light [style*="background"],
-  .cha-app.theme-light [style*="rgba(11"],
-  .cha-app.theme-light [style*="rgba(15"],
-  .cha-app.theme-light [style*="rgba(17"],
-  .cha-app.theme-light [style*="rgba(6"],
-  .cha-app.theme-light [style*="rgba(7"],
-  .cha-app.theme-light [style*="rgba(0"] {
-    background: #FFFFFF !important;
-    background-color: #FFFFFF !important;
-    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.04) !important;
-  }
-  .cha-app.theme-light [class*="row"],
-  .cha-app.theme-light [class*="wrap"],
-  .cha-app.theme-light [class*="bar"] {
-    background: transparent !important;
-    background-color: transparent !important;
-    box-shadow: none !important;
-  }
-  .cha-app.theme-light header {
-    background: #FFFFFF !important;
-    background-color: #FFFFFF !important;
-    border-bottom: 1px solid #CBD5E1 !important;
-    box-shadow: 0 1px 4px rgba(15, 23, 42, 0.05) !important;
-  }
-  .cha-app.theme-light input,
-  .cha-app.theme-light textarea,
-  .cha-app.theme-light select {
-    background: #FFFFFF !important;
-    background-color: #FFFFFF !important;
-    color: #090D16 !important;
-    border: 1px solid #94A3B8 !important;
-  }
-  .cha-app.theme-light textarea::placeholder,
-  .cha-app.theme-light input::placeholder {
-    color: #64748B !important;
-  }
-  .cha-app.theme-light thead,
-  .cha-app.theme-light thead tr,
-  .cha-app.theme-light thead th {
-    background: #E2E8F0 !important;
-    background-color: #E2E8F0 !important;
-    color: #0F172A !important;
-    font-weight: 700 !important;
-  }
-  .cha-app.theme-light tbody tr:nth-child(even) {
-    background: #F8FAFC !important;
-  }
-  .cha-app.theme-light tbody tr:hover {
-    background: #EFF6FF !important;
-  }
-  .cha-app.theme-light td span,
-  .cha-app.theme-light header span[style*="background"],
-  .cha-app.theme-light [class*="badge"],
-  .cha-app.theme-light [class*="pill"] {
-    background: #E0E7FF !important;
-    background-color: #E0E7FF !important;
-    color: #1E3A8A !important;
-    border: 1px solid #C7D2FE !important;
-    font-weight: 700 !important;
-  }
-  .cha-app.theme-light svg {
-    background: #FFFFFF !important;
-    border: 1px solid #CBD5E1 !important;
-    border-radius: 6px !important;
-  }
-  .cha-app.theme-light svg rect[fill*="#0"],
-  .cha-app.theme-light svg rect[fill*="#1"],
-  .cha-app.theme-light svg rect[fill*="black"],
-  .cha-app.theme-light svg rect[fill*="rgb(6"],
-  .cha-app.theme-light svg rect[fill*="rgb(7"],
-  .cha-app.theme-light svg rect[fill*="rgb(11"] {
-    fill: #F8FAFC !important;
-  }
-  .cha-app.theme-light svg rect[fill*="16, 185, 129"],
-  .cha-app.theme-light svg rect[fill*="0, 230, 118"],
-  .cha-app.theme-light svg rect[fill*="emerald"] {
-    fill: rgba(5, 150, 105, 0.14) !important;
-    stroke: #047857 !important;
-  }
-  .cha-app.theme-light svg text {
-    fill: #090D16 !important;
-    font-weight: 600 !important;
-  }
+  background: #E6ECF2 !important;
+  color: #1E293B !important;
+}
+.cha-app.theme-light {
+  background-color: #E6ECF2 !important;
+  background-image: radial-gradient(rgba(30, 41, 59, 0.08) 1px, transparent 0) !important;
+  background-size: 22px 22px !important;
+  color: #1E293B !important;
+}
+
+/* 1. Outer Cards & Panels -> Soft Porcelain (#F8FAFC) with crisp border */
+.cha-app.theme-light .cha-panel,
+.cha-app.theme-light .cha-console,
+.cha-app.theme-light table {
+  background: #F8FAFC !important;
+  background-color: #F8FAFC !important;
+  border: 1px solid #CBD5E1 !important;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06) !important;
+}
+
+/* 2. Inner Sub-Cards, Price Grids, CLI Stdout & Alert Boxes -> Tinted Ice-Slate (#EDF2F7) */
+.cha-app.theme-light .cha-panel > div[style*="background"],
+.cha-app.theme-light .cha-panel div[style*="#07090C"],
+.cha-app.theme-light .cha-panel div[style*="#0C1016"],
+.cha-app.theme-light .cha-panel div[style*="#070B14"],
+.cha-app.theme-light .cha-holdings-grid > div,
+.cha-app.theme-light .cha-mobile-cards > div,
+.cha-app.theme-light .cha-stdout,
+.cha-app.theme-light pre,
+.cha-app.theme-light .cha-sector-btn {
+  background: #EDF2F7 !important;
+  background-color: #EDF2F7 !important;
+  border-color: #CBD5E1 !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8) !important;
+}
+
+/* 3. Nested 4-Box Price Grid inside Cards -> Subtle Blue-Grey (#E2E8F0) for visual contrast */
+.cha-app.theme-light .cha-holdings-grid > div > div[style*="grid"],
+.cha-app.theme-light .cha-mobile-cards > div > div[style*="grid"] {
+  background: #E2E8F0 !important;
+  background-color: #E2E8F0 !important;
+  border: 1px solid #CBD5E1 !important;
+}
+
+/* 4. Sticky Header & Bottom Dock */
+.cha-app.theme-light header,
+.cha-app.theme-light .cha-dock {
+  background: rgba(248, 250, 252, 0.96) !important;
+  background-color: rgba(248, 250, 252, 0.96) !important;
+  border-color: #CBD5E1 !important;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.06) !important;
+}
+
+/* 5. Inputs & Form Fields */
+.cha-app.theme-light input,
+.cha-app.theme-light textarea,
+.cha-app.theme-light select,
+.cha-app.theme-light .cha-input-wrap,
+.cha-app.theme-light .cha-field {
+  background: #FFFFFF !important;
+  background-color: #FFFFFF !important;
+  color: #1E293B !important;
+  border-color: #94A3B8 !important;
+}
+.cha-app.theme-light input::placeholder,
+.cha-app.theme-light textarea::placeholder {
+  color: #475569 !important;
+}
+
+/* 6. Tables */
+.cha-app.theme-light thead,
+.cha-app.theme-light thead tr,
+.cha-app.theme-light thead th {
+  background: #DCE4EE !important;
+  background-color: #DCE4EE !important;
+  color: #1E293B !important;
+  font-weight: 800 !important;
+}
+.cha-app.theme-light tbody tr:nth-child(even) {
+  background: #F1F5F9 !important;
+}
+.cha-app.theme-light tbody tr:hover {
+  background: #E0ECFF !important;
+}
+
+/* 7. Eliminate ALL Faint Grey Text & Low Opacity (Deep Slate #1E293B & Steel-Blue #3B4D63) */
+.cha-app.theme-light,
+.cha-app.theme-light div,
+.cha-app.theme-light p,
+.cha-app.theme-light li,
+.cha-app.theme-light td,
+.cha-app.theme-light strong {
+  color: #1E293B;
+  opacity: 1 !important;
+}
+.cha-app.theme-light span,
+.cha-app.theme-light label,
+.cha-app.theme-light .cha-subtitle,
+.cha-app.theme-light .cha-kpi-label,
+.cha-app.theme-light .cha-kpi-sub,
+.cha-app.theme-light .cha-tab,
+.cha-app.theme-light .cha-dock-btn,
+.cha-app.theme-light .cha-stdout div {
+  color: #3B4D63 !important;
+  opacity: 1 !important;
+  font-weight: 600 !important;
+}
+.cha-app.theme-light .cha-title {
+  background: linear-gradient(90deg, #0369A1, #047857, #B45309) !important;
+  -webkit-background-clip: text !important;
+  -webkit-text-fill-color: transparent !important;
+}
+
+/* 8. Semantic Accent Colours Tuned for Daylight Readability */
+.cha-app.theme-light [style*="#38BDF8"],
+.cha-app.theme-light [style*="#38bdf8"],
+.cha-app.theme-light [style*="rgb(56, 189, 248)"],
+.cha-app.theme-light tbody td:first-child {
+  color: #0369A1 !important;
+  font-weight: 800 !important;
+}
+.cha-app.theme-light [style*="#10B981"],
+.cha-app.theme-light [style*="#10b981"],
+.cha-app.theme-light [style*="rgb(16, 185, 129)"] {
+  color: #047857 !important;
+  font-weight: 800 !important;
+}
+.cha-app.theme-light [style*="#F59E0B"],
+.cha-app.theme-light [style*="#f59e0b"],
+.cha-app.theme-light [style*="rgb(245, 158, 11)"] {
+  color: #B45309 !important;
+  font-weight: 800 !important;
+}
+.cha-app.theme-light [style*="#F43F5E"],
+.cha-app.theme-light [style*="#EF4444"],
+.cha-app.theme-light [style*="rgb(244, 63, 94)"],
+.cha-app.theme-light [style*="rgb(239, 68, 68)"] {
+  color: #BE123C !important;
+  font-weight: 800 !important;
+}
+
+/* 9. Badges & Buttons */
+.cha-app.theme-light .cha-badge-pass {
+  background: #D1FAE5 !important;
+  color: #065F46 !important;
+  border: 1px solid #6EE7B7 !important;
+}
+.cha-app.theme-light .cha-badge-scan {
+  background: #DCE4EE !important;
+  color: #334155 !important;
+}
+.cha-app.theme-light button {
+  background: #FFFFFF !important;
+  color: #1E293B !important;
+  border: 1px solid #94A3B8 !important;
+  font-weight: 700 !important;
+}
+.cha-app.theme-light button.cha-btn-green {
+  background: #047857 !important;
+  color: #FFFFFF !important;
+  border-color: #065F46 !important;
+}
+.cha-app.theme-light button.cha-btn-amber,
+.cha-app.theme-light button.cha-btn-alloc {
+  background: #FEF3C7 !important;
+  color: #92400E !important;
+  border-color: #F59E0B !important;
+}
+.cha-app.theme-light button.cha-btn-audit,
+.cha-app.theme-light button.active,
+.cha-app.theme-light .cha-tab.active {
+  background: #E0F2FE !important;
+  color: #0369A1 !important;
+  border-color: #0284C7 !important;
+}
+.cha-app.theme-light button.cha-btn-exit {
+  background: #FFE4E6 !important;
+  color: #BE123C !important;
+  border-color: #FDA4AF !important;
+}
+.cha-app.theme-light svg {
+  background: #F8FAFC !important;
+  border: 1px solid #CBD5E1 !important;
+  border-radius: 6px !important;
+}
+.cha-app.theme-light svg text {
+  fill: #1E293B !important;
+  font-weight: 700 !important;
+}
   .cha-app.theme-light svg line {
     stroke: #94A3B8 !important;
   }
