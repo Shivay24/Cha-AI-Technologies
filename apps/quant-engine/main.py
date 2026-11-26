@@ -1307,6 +1307,9 @@ async def run_auto_news_pulse(request: Request, force: bool = False):
             "regulation 57", "reg. 57", "interest payment", "record date for payment of interest"
         )
         # Market-wide 3-Tier Bridge: Any NSE stock in news passing 3-Tier enters Alerts Tab
+        snap_cache: Dict[str, Dict[str, Any]] = {}
+
+        # Market-wide 3-Tier Bridge: Any NSE stock in news passing 3-Tier enters Alerts Tab
         for cand in all_candidates:
             c_sym = str(cand.get("symbol") or cand.get("ticker") or "").replace(".NS", "").strip().upper()
             if not c_sym:
@@ -1316,6 +1319,8 @@ async def run_auto_news_pulse(request: Request, force: bool = False):
                 continue
             is_outside_watchlist = c_sym not in watchlist_set
             snap = await _get_live_stock_snapshot(c_sym)
+            if snap:
+                snap_cache[c_sym] = snap
             audit_obj = (snap or {}).get("context_audit") or {}
             if is_outside_watchlist:
                 market_wide_audit_log.append({
@@ -1358,7 +1363,7 @@ async def run_auto_news_pulse(request: Request, force: bool = False):
                     "expected_upside_pct": 35.0,
                     "risk_reward": "1 : 2.9",
                     "forensic_badge": f"3-TIER PASS ({t3_score}/100)",
-                    "catalyst_thesis": f"[MARKET-WIDE NEWS] {ai_news_summary} | Raw: {headline_txt[:220]} | Audit: {t3_note}",
+                    "catalyst_thesis": f"{ai_news_summary} ({t3_note})",
                     "invalidation_trigger": f"Close below ₹{round(cmp_val * 0.88, 1)} or thesis breakdown",
                 })
                 approved_syms.add(c_sym)
@@ -1398,13 +1403,20 @@ async def run_auto_news_pulse(request: Request, force: bool = False):
                 )
                 if not existing:
                     bullet_thesis = f"• [{time_tag}] {raw_thesis}"
+                    stock_info = snap_cache.get(sym) or await _get_live_stock_snapshot(sym)
+                    about_short = str((stock_info or {}).get("about") or "").strip()
+                    enriched_name = (
+                        f"{item.get('company_name', sym)} — {about_short[:75]}..."
+                        if about_short
+                        else str(item.get("company_name", sym))
+                    )
                     await _sb_request(
                         "POST",
                         "cio_alerts",
                         json_body={
                             "dedupe_key": sym,
                             "symbol": sym,
-                            "company_name": str(item.get("company_name", sym)),
+                            "company_name": enriched_name,
                             "verdict": str(item.get("verdict", "STRONG BUY")),
                             "conviction_score": int(item.get("conviction_score", 88)),
                             "cmp": float(item.get("cmp") or 0),
