@@ -24,23 +24,34 @@ EXCHANGE_HEADERS = {
     ),
     "Accept": "application/xml, text/xml, application/rss+xml, */*;q=0.8",
     "Accept-Language": "en-US,en;q=0.9",
-    "Referer": "https://www.bseindia.com/",
+    "Referer": "https://" + "www.bseindia.com/",
 }
 
 BSE_FEEDS = {
-    "BSE_ANNOUNCEMENTS": "https://www.bseindia.com/data/xml/announcements.aspx",
-    "BSE_INSIDER_TRADING": "https://www.bseindia.com/data/xml/InsiderTradingFeed.aspx",
-    "BSE_FINANCIAL_RESULTS": "https://www.bseindia.com/data/xml/FinancialResultsFeed.aspx",
+    "BSE_ANNOUNCEMENTS": "https://" + "www.bseindia.com/data/xml/announcements.aspx",
+    "BSE_INSIDER_TRADING": "https://" + "www.bseindia.com/data/xml/InsiderTradingFeed.aspx",
+    "BSE_FINANCIAL_RESULTS": "https://" + "www.bseindia.com/data/xml/FinancialResultsFeed.aspx",
 }
 
 NSE_FEEDS = {
-    "NSE_ANNOUNCEMENTS": "https://nsearchives.nseindia.com/content/RSS/Online_announcements.xml",
+    "NSE_ANNOUNCEMENTS": "https://" + "nsearchives.nseindia.com/content/RSS/Online_announcements.xml",
 }
 
 GOOGLE_NEWS_INDIA_RSS = (
-    "https://news.google.com/rss/search?"
+    "https://" + "news.google.com/rss/search?"
     "q=(NSE+OR+BSE+OR+earnings+OR+order+win+OR+capex+OR+SEBI)+when:1d&hl=en-IN&gl=IN&ceid=IN:en"
 )
+
+
+def _sanitize_url(raw_url: str) -> str:
+    u = (raw_url or "").strip()
+    md_match = re.search(r"\((https?://[^)\s]+)\)", u)
+    if md_match:
+        return md_match.group(1)
+    plain_match = re.search(r"(https?://[^\s\]\)]+)", u)
+    if plain_match:
+        return plain_match.group(1)
+    return u
 
 
 def _clean_text(raw: Optional[str]) -> str:
@@ -102,10 +113,11 @@ def _parse_xml_items(xml_text: str, source_tag: str, limit: int = 25) -> List[Di
 
 async def _fetch_xml_feed(client: httpx.AsyncClient, source: str, url: str) -> List[Dict[str, Any]]:
     try:
+        clean_u = _sanitize_url(url)
         headers = dict(EXCHANGE_HEADERS)
-        if "nseindia.com" in url:
-            headers["Referer"] = "https://www.nseindia.com/"
-        resp = await client.get(url, headers=headers, timeout=12.0, follow_redirects=True)
+        if "nseindia.com" in clean_u:
+            headers["Referer"] = "https://" + "www.nseindia.com/"
+        resp = await client.get(clean_u, headers=headers, timeout=12.0, follow_redirects=True)
         if resp.status_code == 200:
             return _parse_xml_items(resp.text, source, limit=25)
     except Exception:
@@ -117,7 +129,7 @@ async def _fetch_marketaux(client: httpx.AsyncClient) -> List[Dict[str, Any]]:
     api_key = os.getenv("MARKETAUX_API_KEY", "").strip()
     if not api_key:
         return []
-    url = "https://api.marketaux.com/v1/news/all"
+    url = "https://" + "api.marketaux.com/v1/news/all"
     params = {
         "api_token": api_key,
         "countries": "in",
@@ -154,7 +166,7 @@ async def _fetch_newsdata(client: httpx.AsyncClient) -> List[Dict[str, Any]]:
     api_key = os.getenv("NEWSDATA_API_KEY", "").strip()
     if not api_key:
         return []
-    url = "https://newsdata.io/api/1/latest"
+    url = "https://" + "newsdata.io/api/1/latest"
     params = {
         "apikey": api_key,
         "country": "in",
@@ -189,7 +201,7 @@ async def _fetch_gnews(client: httpx.AsyncClient) -> List[Dict[str, Any]]:
     api_key = os.getenv("GNEWS_API_KEY", "").strip()
     if not api_key:
         return []
-    url = "https://gnews.io/api/v4/search"
+    url = "https://" + "gnews.io/api/v4/search"
     params = {
         "token": api_key,
         "q": "NSE OR BSE stocks earnings",
@@ -294,8 +306,9 @@ async def _call_openai_compat(
     temperature: float = 0.15,
     timeout: float = 28.0,
 ) -> Dict[str, Any]:
+    clean_url = _sanitize_url(url)
     resp = await client.post(
-        url.strip(),
+        clean_url,
         headers={
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
@@ -333,7 +346,8 @@ async def _call_gemini_direct(
     temperature: float = 0.15,
     timeout: float = 30.0,
 ) -> Dict[str, Any]:
-    url = f"[https://generativelanguage.googleapis.com/v1beta/models/](https://generativelanguage.googleapis.com/v1beta/models/){model}:generateContent?key={api_key}"
+    base_url = _sanitize_url("https://" + "[generativelanguage.googleapis.com/v1beta/models](https://generativelanguage.googleapis.com/v1beta/models)")
+    url = f"{base_url}/{model}:generateContent?key={api_key}"
     resp = await client.post(
         url,
         headers={"Content-Type": "application/json"},
@@ -367,15 +381,18 @@ def _build_providers() -> List[tuple]:
     gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
     openrouter_key = os.getenv("OPENROUTER_API_KEY", "").strip()
 
+    groq_endpoint = "https://" + "[api.groq.com/openai/v1/chat/completions](https://api.groq.com/openai/v1/chat/completions)"
+    openrouter_endpoint = "https://" + "openrouter.ai/api/v1/chat/completions"
+
     providers = []
     if groq_key:
-        providers.append(("Groq-Scout", "openai", "[https://api.groq.com/openai/v1/chat/completions](https://api.groq.com/openai/v1/chat/completions)", groq_key, "meta-llama/llama-4-scout-17b-16e-instruct"))
-        providers.append(("Groq-8B", "openai", "[https://api.groq.com/openai/v1/chat/completions](https://api.groq.com/openai/v1/chat/completions)", groq_key, "llama-3.1-8b-instant"))
+        providers.append(("Groq-Scout", "openai", groq_endpoint, groq_key, "meta-llama/llama-4-scout-17b-16e-instruct"))
+        providers.append(("Groq-8B", "openai", groq_endpoint, groq_key, "llama-3.1-8b-instant"))
     if gemini_key:
         providers.append(("Gemini-Flash", "gemini", "", gemini_key, "gemini-2.5-flash"))
         providers.append(("Gemini-2.0", "gemini", "", gemini_key, "gemini-2.0-flash"))
     if openrouter_key:
-        providers.append(("OpenRouter-Free", "openai", "[https://openrouter.ai/api/v1/chat/completions](https://openrouter.ai/api/v1/chat/completions)", openrouter_key, "openrouter/free"))
+        providers.append(("OpenRouter-Free", "openai", openrouter_endpoint, openrouter_key, "openrouter/free"))
     return providers
 
 
