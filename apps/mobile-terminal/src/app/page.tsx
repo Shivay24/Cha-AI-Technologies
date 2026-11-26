@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 
 const ENGINE_URL = "https://quant-engine-final.vercel.app";
 const DEFAULT_OWNER_ID = "00000000-0000-0000-0000-000000000001";
@@ -67,6 +67,7 @@ interface PmsData {
   };
   holdings: HoldingRow[];
 }
+
 interface CioApprovedSetup {
   id?: string;
   symbol: string;
@@ -153,56 +154,6 @@ function urlBase64ToUint8Array(base64String: string) {
   }
   return outputArray;
 }
-function playTerminalChime() {
-  if (typeof window === "undefined") return;
-  try {
-    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = "triangle";
-    osc.frequency.setValueAtTime(880, ctx.currentTime);
-    osc.frequency.setValueAtTime(1174.66, ctx.currentTime + 0.12);
-    gain.gain.setValueAtTime(0.25, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.35);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start();
-    osc.stop(ctx.currentTime + 0.35);
-  } catch {}
-}
-
-function ChaAiPmsEmblem({ size = 34 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 64 64" fill="none" style={{ flexShrink: 0 }}>
-      <defs>
-        <linearGradient id="chaShieldGrad" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#38BDF8" />
-          <stop offset="55%" stopColor="#10B981" />
-          <stop offset="100%" stopColor="#F59E0B" />
-        </linearGradient>
-        <linearGradient id="chaCoreFill" x1="10" y1="8" x2="54" y2="56" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#0D1622" />
-          <stop offset="100%" stopColor="#070A0F" />
-        </linearGradient>
-      </defs>
-      <polygon points="32,3 57,17.5 57,46.5 32,61 7,46.5 7,17.5" fill="url(#chaCoreFill)" stroke="url(#chaShieldGrad)" strokeWidth="2.4" />
-      <polygon points="32,8.5 52,20 52,44 32,55.5 12,44 12,20" fill="none" stroke="#1E293B" strokeWidth="1" strokeDasharray="3 2" />
-      <line x1="20" y1="26" x2="20" y2="45" stroke="#38BDF8" strokeWidth="1.6" strokeLinecap="round" />
-      <rect x="17.5" y="31" width="5" height="9" rx="1" fill="#38BDF8" />
-      <line x1="32" y1="19" x2="32" y2="42" stroke="#10B981" strokeWidth="1.8" strokeLinecap="round" />
-      <rect x="29.5" y="24" width="5" height="12" rx="1" fill="#10B981" />
-      <line x1="44" y1="14" x2="44" y2="36" stroke="#F59E0B" strokeWidth="1.8" strokeLinecap="round" />
-      <rect x="41.5" y="18" width="5" height="11" rx="1" fill="#F59E0B" />
-      <path d="M16 42 L26 33 L36 27 L48 16" stroke="#E2E8F0" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-      <circle cx="16" cy="42" r="2.2" fill="#38BDF8" />
-      <circle cx="26" cy="33" r="2.2" fill="#10B981" />
-      <circle cx="36" cy="27" r="2.2" fill="#10B981" />
-      <circle cx="48" cy="16" r="2.6" fill="#F59E0B" />
-    </svg>
-  );
-}
 
 const TERMINAL_CSS = `
   * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -216,346 +167,200 @@ const TERMINAL_CSS = `
     padding-bottom: 86px;
   }
   body:has(.cha-app.theme-light) {
-  background: #E6ECF2 !important;
-  color: #1E293B !important;
-}
-.cha-app.theme-light {
-  background-color: #E6ECF2 !important;
-  background-image: radial-gradient(rgba(30, 41, 59, 0.08) 1px, transparent 0) !important;
-  background-size: 22px 22px !important;
-  color: #1E293B !important;
-}
-
-/* 1. Outer Cards & Panels -> Soft Porcelain (#F8FAFC) */
-.cha-app.theme-light .cha-panel,
-.cha-app.theme-light .cha-console,
-.cha-app.theme-light table {
-  background: #F8FAFC !important;
-  background-color: #F8FAFC !important;
-  border: 1px solid #CBD5E1 !important;
-  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06) !important;
-}
-
-/* 2. Inner Sub-Cards, News Cards, Switch Rows, CLI Stdout -> Tinted Ice-Slate (#EDF2F7) */
-.cha-app.theme-light .cha-panel > div[style*="background"],
-.cha-app.theme-light .cha-panel div[style*="#07090C"],
-.cha-app.theme-light .cha-panel div[style*="#0C1016"],
-.cha-app.theme-light .cha-panel div[style*="#070B14"],
-.cha-app.theme-light .cha-panel div[style*="rgb(7, 9, 12)"],
-.cha-app.theme-light .cha-panel div[style*="rgb(12, 16, 22)"],
-.cha-app.theme-light .cha-holdings-grid > div,
-.cha-app.theme-light .cha-mobile-cards > div,
-.cha-app.theme-light .cha-stdout,
-.cha-app.theme-light pre,
-.cha-app.theme-light .cha-sector-btn {
-  background: #EDF2F7 !important;
-  background-color: #EDF2F7 !important;
-  border-color: #CBD5E1 !important;
-}
-
-/* 3. Nested 4-Box Price Grid inside Cards -> Cool Slate (#E2E8F0) */
-.cha-app.theme-light .cha-holdings-grid > div > div[style*="grid"],
-.cha-app.theme-light .cha-mobile-cards > div > div[style*="grid"] {
-  background: #E2E8F0 !important;
-  background-color: #E2E8F0 !important;
-  border: 1px solid #CBD5E1 !important;
-}
-
-/* 4. Sticky Header, Bottom Dock & Header Clock Pill */
-.cha-app.theme-light header,
-.cha-app.theme-light .cha-dock {
-  background: rgba(248, 250, 252, 0.97) !important;
-  background-color: rgba(248, 250, 252, 0.97) !important;
-  border-color: #CBD5E1 !important;
-  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.06) !important;
-}
-.cha-app.theme-light .cha-clock {
-  background: #E0F2FE !important;
-  background-color: #E0F2FE !important;
-  border: 1px solid #7DD3FC !important;
-  color: #0369A1 !important;
-  font-weight: 800 !important;
-}
-
-/* 5. Inputs & Form Fields */
-.cha-app.theme-light input,
-.cha-app.theme-light textarea,
-.cha-app.theme-light select,
-.cha-app.theme-light .cha-input-wrap,
-.cha-app.theme-light .cha-field {
-  background: #FFFFFF !important;
-  background-color: #FFFFFF !important;
-  color: #1E293B !important;
-  border-color: #94A3B8 !important;
-}
-.cha-app.theme-light input::placeholder,
-.cha-app.theme-light textarea::placeholder {
-  color: #475569 !important;
-}
-
-/* 6. Tables */
-.cha-app.theme-light thead,
-.cha-app.theme-light thead tr,
-.cha-app.theme-light thead th {
-  background: #DCE4EE !important;
-  background-color: #DCE4EE !important;
-  color: #1E293B !important;
-  font-weight: 800 !important;
-}
-.cha-app.theme-light tbody tr:nth-child(even) {
-  background: #F1F5F9 !important;
-}
-.cha-app.theme-light tbody tr:hover {
-  background: #E0ECFF !important;
-}
-
-/* 7. Force ALL Light-Grey / Off-White Inline Colours (#E2E8F0, #CBD5E1, #94A3B8, #64748B) to Crisp Slate */
-.cha-app.theme-light,
-.cha-app.theme-light div,
-.cha-app.theme-light p,
-.cha-app.theme-light li,
-.cha-app.theme-light td,
-.cha-app.theme-light strong,
-.cha-app.theme-light [style*="#E2E8F0"],
-.cha-app.theme-light [style*="#e2e8f0"],
-.cha-app.theme-light [style*="rgb(226, 232, 240)"],
-.cha-app.theme-light [style*="#CBD5E1"],
-.cha-app.theme-light [style*="#cbd5e1"],
-.cha-app.theme-light [style*="rgb(203, 213, 225)"] {
-  color: #1E293B !important;
-  opacity: 1 !important;
-}
-.cha-app.theme-light span,
-.cha-app.theme-light label,
-.cha-app.theme-light .cha-subtitle,
-.cha-app.theme-light .cha-kpi-label,
-.cha-app.theme-light .cha-kpi-sub,
-.cha-app.theme-light .cha-tab,
-.cha-app.theme-light .cha-dock-btn,
-.cha-app.theme-light .cha-stdout div,
-.cha-app.theme-light [style*="#94A3B8"],
-.cha-app.theme-light [style*="#94a3b8"],
-.cha-app.theme-light [style*="rgb(148, 163, 184)"],
-.cha-app.theme-light [style*="#64748B"],
-.cha-app.theme-light [style*="#64748b"],
-.cha-app.theme-light [style*="rgb(100, 116, 139)"] {
-  color: #334155 !important;
-  opacity: 1 !important;
-  font-weight: 600 !important;
-}
-.cha-app.theme-light .cha-title {
-  background: linear-gradient(90deg, #0369A1, #047857, #B45309) !important;
-  -webkit-background-clip: text !important;
-  -webkit-text-fill-color: transparent !important;
-}
-
-/* 8. Semantic Accent Colours Tuned for Daylight Readability */
-.cha-app.theme-light [style*="#38BDF8"],
-.cha-app.theme-light [style*="#38bdf8"],
-.cha-app.theme-light [style*="rgb(56, 189, 248)"],
-.cha-app.theme-light tbody td:first-child {
-  color: #0369A1 !important;
-  font-weight: 800 !important;
-}
-.cha-app.theme-light [style*="#10B981"],
-.cha-app.theme-light [style*="#10b981"],
-.cha-app.theme-light [style*="rgb(16, 185, 129)"] {
-  color: #047857 !important;
-  font-weight: 800 !important;
-}
-.cha-app.theme-light [style*="#F59E0B"],
-.cha-app.theme-light [style*="#f59e0b"],
-.cha-app.theme-light [style*="rgb(245, 158, 11)"] {
-  color: #B45309 !important;
-  font-weight: 800 !important;
-}
-.cha-app.theme-light [style*="#F43F5E"],
-.cha-app.theme-light [style*="#EF4444"],
-.cha-app.theme-light [style*="rgb(244, 63, 94)"],
-.cha-app.theme-light [style*="rgb(239, 68, 68)"] {
-  color: #BE123C !important;
-  font-weight: 800 !important;
-}
-
-/* 9. Badges & Buttons */
-.cha-app.theme-light .cha-badge-pass {
-  background: #D1FAE5 !important;
-  color: #065F46 !important;
-  border: 1px solid #6EE7B7 !important;
-}
-.cha-app.theme-light .cha-badge-scan {
-  background: #DCE4EE !important;
-  color: #334155 !important;
-}
-.cha-app.theme-light button {
-  background: #FFFFFF !important;
-  color: #1E293B !important;
-  border: 1px solid #94A3B8 !important;
-  font-weight: 700 !important;
-}
-.cha-app.theme-light button.cha-btn-green {
-  background: #047857 !important;
-  color: #FFFFFF !important;
-  border-color: #065F46 !important;
-}
-.cha-app.theme-light button.cha-btn-amber,
-.cha-app.theme-light button.cha-btn-alloc {
-  background: #FEF3C7 !important;
-  color: #92400E !important;
-  border-color: #F59E0B !important;
-}
-.cha-app.theme-light button.cha-btn-audit,
-.cha-app.theme-light button.active,
-.cha-app.theme-light .cha-tab.active,
-.cha-app.theme-light .cha-dock-btn.active {
-  background: #E0F2FE !important;
-  color: #0369A1 !important;
-  border-color: #0284C7 !important;
-}
-.cha-app.theme-light button.cha-btn-exit {
-  background: #FFE4E6 !important;
-  color: #BE123C !important;
-  border-color: #FDA4AF !important;
-}
-.cha-app.theme-light svg {
-  background: #F8FAFC !important;
-  border: 1px solid #CBD5E1 !important;
-  border-radius: 6px !important;
-}
-.cha-app.theme-light svg text {
-  fill: #1E293B !important;
-  font-weight: 700 !important;
-}
-  .cha-app.theme-light svg line {
-    stroke: #94A3B8 !important;
+    background: #E6ECF2 !important;
+    color: #1E293B !important;
   }
-  .cha-app.theme-light * {
-    -webkit-text-fill-color: currentColor !important;
+  .cha-app.theme-light {
+    background-color: #E6ECF2 !important;
+    background-image: radial-gradient(rgba(30, 41, 59, 0.08) 1px, transparent 0) !important;
+    background-size: 22px 22px !important;
+    color: #1E293B !important;
   }
-  .cha-app.theme-light .text-transparent,
-  .cha-app.theme-light [class*="bg-clip-text"],
-  .cha-app.theme-light [style*="clip"],
-  .cha-app.theme-light header h1 {
-    background: transparent !important;
-    -webkit-text-fill-color: #090D16 !important;
-    color: #090D16 !important;
+  .cha-app.theme-light .cha-panel,
+  .cha-app.theme-light .cha-console,
+  .cha-app.theme-light table {
+    background: #F8FAFC !important;
+    background-color: #F8FAFC !important;
+    border: 1px solid #CBD5E1 !important;
+    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06) !important;
+  }
+  .cha-app.theme-light .cha-panel > div[style*="background"],
+  .cha-app.theme-light .cha-panel div[style*="#07090C"],
+  .cha-app.theme-light .cha-panel div[style*="#0C1016"],
+  .cha-app.theme-light .cha-panel div[style*="#070B14"],
+  .cha-app.theme-light .cha-panel div[style*="rgb(7, 9, 12)"],
+  .cha-app.theme-light .cha-panel div[style*="rgb(12, 16, 22)"],
+  .cha-app.theme-light .cha-holdings-grid > div,
+  .cha-app.theme-light .cha-mobile-cards > div,
+  .cha-app.theme-light .cha-stdout,
+  .cha-app.theme-light pre,
+  .cha-app.theme-light .cha-sector-btn {
+    background: #EDF2F7 !important;
+    background-color: #EDF2F7 !important;
+    border-color: #CBD5E1 !important;
+  }
+  .cha-app.theme-light .cha-holdings-grid > div > div[style*="grid"],
+  .cha-app.theme-light .cha-mobile-cards > div > div[style*="grid"] {
+    background: #E2E8F0 !important;
+    background-color: #E2E8F0 !important;
+    border: 1px solid #CBD5E1 !important;
+  }
+  .cha-app.theme-light header,
+  .cha-app.theme-light .cha-dock {
+    background: rgba(248, 250, 252, 0.97) !important;
+    background-color: rgba(248, 250, 252, 0.97) !important;
+    border-color: #CBD5E1 !important;
+    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.06) !important;
+  }
+  .cha-app.theme-light .cha-clock {
+    background: #E0F2FE !important;
+    background-color: #E0F2FE !important;
+    border: 1px solid #7DD3FC !important;
+    color: #0369A1 !important;
     font-weight: 800 !important;
   }
-  .cha-app.theme-light tbody td:first-child,
-  .cha-app.theme-light tbody td:first-child *,
-  .cha-app.theme-light [class*="sky"],
-  .cha-app.theme-light [class*="cyan"],
-  .cha-app.theme-light [class*="blue"],
+  .cha-app.theme-light input,
+  .cha-app.theme-light textarea,
+  .cha-app.theme-light select,
+  .cha-app.theme-light .cha-input-wrap,
+  .cha-app.theme-light .cha-field {
+    background: #FFFFFF !important;
+    background-color: #FFFFFF !important;
+    color: #1E293B !important;
+    border-color: #94A3B8 !important;
+  }
+  .cha-app.theme-light input::placeholder,
+  .cha-app.theme-light textarea::placeholder {
+    color: #475569 !important;
+  }
+  .cha-app.theme-light thead,
+  .cha-app.theme-light thead tr,
+  .cha-app.theme-light thead th {
+    background: #DCE4EE !important;
+    background-color: #DCE4EE !important;
+    color: #1E293B !important;
+    font-weight: 800 !important;
+  }
+  .cha-app.theme-light tbody tr:nth-child(even) {
+    background: #F1F5F9 !important;
+  }
+  .cha-app.theme-light tbody tr:hover {
+    background: #E0ECFF !important;
+  }
+  .cha-app.theme-light,
+  .cha-app.theme-light div,
+  .cha-app.theme-light p,
+  .cha-app.theme-light li,
+  .cha-app.theme-light td,
+  .cha-app.theme-light strong,
+  .cha-app.theme-light [style*="#E2E8F0"],
+  .cha-app.theme-light [style*="#e2e8f0"],
+  .cha-app.theme-light [style*="rgb(226, 232, 240)"],
+  .cha-app.theme-light [style*="#CBD5E1"],
+  .cha-app.theme-light [style*="#cbd5e1"],
+  .cha-app.theme-light [style*="rgb(203, 213, 225)"] {
+    color: #1E293B !important;
+    opacity: 1 !important;
+  }
+  .cha-app.theme-light span,
+  .cha-app.theme-light label,
+  .cha-app.theme-light .cha-subtitle,
+  .cha-app.theme-light .cha-kpi-label,
+  .cha-app.theme-light .cha-kpi-sub,
+  .cha-app.theme-light .cha-tab,
+  .cha-app.theme-light .cha-dock-btn,
+  .cha-app.theme-light .cha-stdout div,
+  .cha-app.theme-light [style*="#94A3B8"],
+  .cha-app.theme-light [style*="#94a3b8"],
+  .cha-app.theme-light [style*="rgb(148, 163, 184)"],
+  .cha-app.theme-light [style*="#64748B"],
+  .cha-app.theme-light [style*="#64748b"],
+  .cha-app.theme-light [style*="rgb(100, 116, 139)"] {
+    color: #334155 !important;
+    opacity: 1 !important;
+    font-weight: 600 !important;
+  }
+  .cha-app.theme-light .cha-title {
+    background: linear-gradient(90deg, #0369A1, #047857, #B45309) !important;
+    -webkit-background-clip: text !important;
+    -webkit-text-fill-color: transparent !important;
+  }
   .cha-app.theme-light [style*="#38BDF8"],
   .cha-app.theme-light [style*="#38bdf8"],
-  .cha-app.theme-light [style*="#60A5FA"],
-  .cha-app.theme-light [style*="#0ea5e9"] {
-    color: #1D4ED8 !important;
-    font-weight: 700 !important;
+  .cha-app.theme-light [style*="rgb(56, 189, 248)"],
+  .cha-app.theme-light tbody td:first-child {
+    color: #0369A1 !important;
+    font-weight: 800 !important;
   }
-  .cha-app.theme-light tbody td:nth-child(6),
-  .cha-app.theme-light tbody td:nth-child(10),
-  .cha-app.theme-light [class*="emerald"],
-  .cha-app.theme-light [class*="green"],
-  .cha-app.theme-light [style*="#00E676"],
-  .cha-app.theme-light [style*="#00e676"],
   .cha-app.theme-light [style*="#10B981"],
   .cha-app.theme-light [style*="#10b981"],
-  .cha-app.theme-light [style*="#34D399"],
-  .cha-app.theme-light [style*="#22c55e"] {
+  .cha-app.theme-light [style*="rgb(16, 185, 129)"] {
     color: #047857 !important;
-    font-weight: 700 !important;
+    font-weight: 800 !important;
   }
-  .cha-app.theme-light tbody td:nth-child(9),
-  .cha-app.theme-light [class*="amber"],
-  .cha-app.theme-light [class*="yellow"],
-  .cha-app.theme-light [class*="orange"],
-  .cha-app.theme-light [style*="#FF9900"],
-  .cha-app.theme-light [style*="#ff9900"],
   .cha-app.theme-light [style*="#F59E0B"],
-  .cha-app.theme-light [style*="#eab308"] {
+  .cha-app.theme-light [style*="#f59e0b"],
+  .cha-app.theme-light [style*="rgb(245, 158, 11)"] {
     color: #B45309 !important;
-    font-weight: 700 !important;
+    font-weight: 800 !important;
   }
-  .cha-app.theme-light [class*="rose"],
-  .cha-app.theme-light [class*="red"],
-  .cha-app.theme-light [class*="crimson"],
-  .cha-app.theme-light [style*="#FF3B5C"],
-  .cha-app.theme-light [style*="#ff3b5c"],
   .cha-app.theme-light [style*="#F43F5E"],
-  .cha-app.theme-light [style*="#ef4444"] {
+  .cha-app.theme-light [style*="#EF4444"],
+  .cha-app.theme-light [style*="rgb(244, 63, 94)"],
+  .cha-app.theme-light [style*="rgb(239, 68, 68)"] {
     color: #BE123C !important;
-    font-weight: 700 !important;
+    font-weight: 800 !important;
   }
-  .cha-app.theme-light tbody td:nth-child(4),
-  .cha-app.theme-light tbody td:nth-child(12),
-  .cha-app.theme-light tbody td:nth-child(13),
-  .cha-app.theme-light [class*="purple"],
-  .cha-app.theme-light [class*="violet"],
-  .cha-app.theme-light [class*="indigo"],
-  .cha-app.theme-light [style*="#A855F7"],
-  .cha-app.theme-light [style*="#a855f7"],
-  .cha-app.theme-light [style*="#C084FC"],
-  .cha-app.theme-light [style*="#8B5CF6"] {
-    color: #6D28D9 !important;
-    font-weight: 700 !important;
+  .cha-app.theme-light .cha-badge-pass {
+    background: #D1FAE5 !important;
+    color: #065F46 !important;
+    border: 1px solid #6EE7B7 !important;
   }
-  .cha-app.theme-light tbody td:nth-child(5),
-  .cha-app.theme-light tbody td:nth-child(7),
-  .cha-app.theme-light tbody td:nth-child(8) {
-    color: #0F766E !important;
-    font-weight: 600 !important;
+  .cha-app.theme-light .cha-badge-scan {
+    background: #DCE4EE !important;
+    color: #334155 !important;
   }
-  .cha-app.theme-light p,
-.cha-app.theme-light li,
-.cha-app.theme-light label,
-.cha-app.theme-light span,
-.cha-app.theme-light .cha-subtitle,
-.cha-app.theme-light .cha-kpi-label,
-.cha-app.theme-light .cha-kpi-sub,
-.cha-app.theme-light .cha-tab,
-.cha-app.theme-light .cha-dock-btn,
-.cha-app.theme-light .cha-stdout div,
-.cha-app.theme-light [style*="#E2E8F0"],
-.cha-app.theme-light [style*="#e2e8f0"],
-.cha-app.theme-light [style*="#CBD5E1"],
-.cha-app.theme-light [style*="#cbd5e1"],
-.cha-app.theme-light [style*="#94A3B8"],
-.cha-app.theme-light [style*="#94a3b8"],
-.cha-app.theme-light [style*="#64748B"],
-.cha-app.theme-light [style*="#64748b"] {
-color: #334155 !important;
-opacity: 1 !important;
-font-weight: 600 !important;
-}
   .cha-app.theme-light button {
     background: #FFFFFF !important;
-    color: #0F172A !important;
-    border: 1px solid #CBD5E1 !important;
-    font-weight: 600 !important;
+    color: #1E293B !important;
+    border: 1px solid #94A3B8 !important;
+    font-weight: 700 !important;
   }
-  .cha-app.theme-light button[style*="10B981"],
-  .cha-app.theme-light button[style*="00E676"],
-  .cha-app.theme-light button[style*="16a34a"],
-  .cha-app.theme-light button[style*="059669"] {
+  .cha-app.theme-light button.cha-btn-green {
     background: #047857 !important;
     color: #FFFFFF !important;
     border-color: #065F46 !important;
   }
-  .cha-app.theme-light button[style*="FF9900"],
-  .cha-app.theme-light button[style*="F59E0B"],
-  .cha-app.theme-light button[style*="D97706"] {
-    background: #B45309 !important;
-    color: #FFFFFF !important;
-    border-color: #92400E !important;
+  .cha-app.theme-light button.cha-btn-amber,
+  .cha-app.theme-light button.cha-btn-alloc {
+    background: #FEF3C7 !important;
+    color: #92400E !important;
+    border-color: #F59E0B !important;
   }
-  .cha-app.theme-light button[style*="38BDF8"],
-  .cha-app.theme-light button[style*="0284c7"],
-  .cha-app.theme-light button[style*="1D4ED8"],
-  .cha-app.theme-light button.active {
-    background: #1D4ED8 !important;
-    color: #FFFFFF !important;
-    border-color: #1E40AF !important;
+  .cha-app.theme-light button.cha-btn-audit,
+  .cha-app.theme-light button.active,
+  .cha-app.theme-light .cha-tab.active,
+  .cha-app.theme-light .cha-dock-btn.active {
+    background: #E0F2FE !important;
+    color: #0369A1 !important;
+    border-color: #0284C7 !important;
+  }
+  .cha-app.theme-light button.cha-btn-exit {
+    background: #FFE4E6 !important;
+    color: #BE123C !important;
+    border-color: #FDA4AF !important;
+  }
+  .cha-app.theme-light svg {
+    background: #F8FAFC !important;
+    border: 1px solid #CBD5E1 !important;
+    border-radius: 6px !important;
+  }
+  .cha-app.theme-light svg text {
+    fill: #1E293B !important;
+    font-weight: 700 !important;
+  }
+  .cha-app.theme-light svg line {
+    stroke: #94A3B8 !important;
   }
   .cha-header {
     position: sticky; top: 0; z-index: 30;
@@ -674,7 +479,7 @@ export default function ChaAiPmsTechWorkstation() {
   const [inspectCleanSummary, setInspectCleanSummary] = useState<string>("");
   const [inspectLoading, setInspectLoading] = useState(false);
 
-  const openAlertDossier = async (setup: CioApprovedSetup) => {
+  const openAlertDossier = useCallback(async (setup: CioApprovedSetup) => {
     setInspectAlert(setup);
     setInspectProfile(null);
     setInspectCleanSummary("");
@@ -714,7 +519,8 @@ export default function ChaAiPmsTechWorkstation() {
       }
     } catch {}
     setInspectLoading(false);
-  };
+  }, []);
+
   const [customTickers, setCustomTickers] = useState(
     "HSCL, FINEORG, FORCEMOT, LUPIN, BLSIN, KEI, POLYCAB, SUPREMEIND, ASTRAL, CAMS, CDSL, DEEPAKNTR, KPITTECH, AFFLE, KAYNES, TATATECH, SOLARINDS, PIIND, ALKYLAMINE, CLEAN, ASTERDM"
   );
@@ -781,6 +587,54 @@ export default function ChaAiPmsTechWorkstation() {
   const [loadingAlerts, setLoadingAlerts] = useState(false);
   const [pushStatus, setPushStatus] = useState<"IDLE" | "SUBSCRIBING" | "ACTIVE" | "UNSUPPORTED">("IDLE");
 
+  const pendingDossierSymbolRef = useRef<string>("");
+
+  const routeToAlertDossier = useCallback(
+    (rawSym: string, autoOpen: boolean = true) => {
+      const sym = String(rawSym || "").replace(".NS", "").trim().toUpperCase();
+      setActiveTab("ALERTS");
+      if (!sym || sym === "FII-DII" || sym === "FII-VIX") return;
+
+      setFocusedItemId(sym);
+      if (autoOpen) {
+        pendingDossierSymbolRef.current = sym;
+      }
+
+      const match = persistedAlerts.find(
+        (a) => String(a.symbol || "").replace(".NS", "").trim().toUpperCase() === sym
+      );
+      if (match && autoOpen) {
+        pendingDossierSymbolRef.current = "";
+        openAlertDossier(match);
+      }
+
+      setTimeout(() => {
+        const el = document.getElementById(`focus-${sym}`);
+        if (el) {
+          el.scrollIntoView({ behavior: "smooth", block: "center" });
+        }
+      }, 400);
+    },
+    [persistedAlerts, openAlertDossier]
+  );
+
+  useEffect(() => {
+    const targetSym = pendingDossierSymbolRef.current;
+    if (!targetSym || persistedAlerts.length === 0) return;
+    const match = persistedAlerts.find(
+      (a) => String(a.symbol || "").replace(".NS", "").trim().toUpperCase() === targetSym
+    );
+    if (match) {
+      pendingDossierSymbolRef.current = "";
+      setActiveTab("ALERTS");
+      setFocusedItemId(targetSym);
+      openAlertDossier(match);
+      setTimeout(() => {
+        document.getElementById(`focus-${targetSym}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+      }, 300);
+    }
+  }, [persistedAlerts, openAlertDossier]);
+
   const [notifPrefs, setNotifPrefs] = useState({
     slHit: true,
     targetHit: true,
@@ -802,6 +656,8 @@ export default function ChaAiPmsTechWorkstation() {
       cash_available: 1000000,
       unrealized_pnl: 0,
       unrealized_pnl_pct: 0,
+      day_pnl: 0,
+      day_pnl_pct: 0,
       open_positions: 0,
     },
     holdings: [],
@@ -844,7 +700,6 @@ export default function ChaAiPmsTechWorkstation() {
     setSysLogs((prev) => [...prev.slice(-22), `[${ts}] ${msg}`]);
   }, []);
 
-  // FETCH PERSISTED GROQ CIO ALERTS FROM SUPABASE (OLDEST FIRST + TIME WINDOW)
   const fetchPersistedAlerts = useCallback(
     async (hours: number | null = alertHoursFilter) => {
       setLoadingAlerts(true);
@@ -901,10 +756,11 @@ export default function ChaAiPmsTechWorkstation() {
         setPushStatus("ACTIVE");
       }
 
-      // 1. Check URL query params (?tab=F7&focus=CDSL) on launch
+      // 1. Check URL query params (?tab=F7&symbol=CDSL&open_dossier=1) on launch
       const sp = new URLSearchParams(window.location.search);
       const qTab = (sp.get("tab") || "").toUpperCase();
-      const qFocus = (sp.get("focus") || "").toUpperCase();
+      const qFocus = (sp.get("symbol") || sp.get("focus") || "").toUpperCase();
+      const qOpenDossier = sp.get("open_dossier") !== "0";
       const mapTab: Record<string, TabKey> = {
         F1: "SCREENER", SCREENER: "SCREENER",
         F2: "PMS", PMS: "PMS",
@@ -914,7 +770,13 @@ export default function ChaAiPmsTechWorkstation() {
       };
       if (qTab && mapTab[qTab]) {
         setActiveTab(mapTab[qTab]);
-        if (qFocus) setFocusedItemId(qFocus);
+      }
+      if (qFocus) {
+        if ((mapTab[qTab] || "ALERTS") === "ALERTS") {
+          routeToAlertDossier(qFocus, qOpenDossier);
+        } else {
+          setFocusedItemId(qFocus);
+        }
       }
 
       // 2. Auto-arm High-Importance Channel & Deep-Link Tap Listener on Android APK
@@ -923,19 +785,19 @@ export default function ChaAiPmsTechWorkstation() {
         import("@capacitor/push-notifications").then(async ({ PushNotifications }) => {
           try {
             await PushNotifications.createChannel({
-            id: "cha_ai_max_sound_v2",
-            name: "Cha-AI Urgent PMS Alerts",
-            description: "Lock-screen wake-up & sound alerts for F7, F8 & PMS",
-            importance: 5,
-            visibility: 1,
-            sound: "default",
-            vibration: true,
-            lights: true,
-          });
+              id: "cha_ai_max_sound_v2",
+              name: "Cha-AI Urgent PMS Alerts",
+              description: "Lock-screen wake-up & sound alerts for F7, F8 & PMS",
+              importance: 5,
+              visibility: 1,
+              sound: "default",
+              vibration: true,
+              lights: true,
+            });
             await PushNotifications.addListener("pushNotificationActionPerformed", (event: any) => {
               const data = event?.notification?.data || {};
               const rawTab = String(data.tab || "").toUpperCase();
-              const rawFocus = String(data.focus_id || "").toUpperCase();
+              const rawSym = String(data.symbol || data.focus_id || "").toUpperCase();
               const tabLookup: Record<string, TabKey> = {
                 F1: "SCREENER", SCREENER: "SCREENER",
                 F2: "PMS", PMS: "PMS",
@@ -944,8 +806,12 @@ export default function ChaAiPmsTechWorkstation() {
                 F8: "INSTITUTIONAL", INSTITUTIONAL: "INSTITUTIONAL",
               };
               const targetTab = tabLookup[rawTab] || "ALERTS";
-              setActiveTab(targetTab);
-              if (rawFocus) setFocusedItemId(rawFocus);
+              if (targetTab === "ALERTS" && rawSym) {
+                routeToAlertDossier(rawSym, true);
+              } else {
+                setActiveTab(targetTab);
+                if (rawSym) setFocusedItemId(rawSym);
+              }
             });
           } catch {}
         });
@@ -958,7 +824,6 @@ export default function ChaAiPmsTechWorkstation() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // 3. Auto-scroll & glow highlight when focusedItemId is set (even if item is #27 down the list)
   useEffect(() => {
     if (!focusedItemId) return;
     if (activeTab === "ALERTS" && persistedAlerts.length === 0) {
@@ -996,7 +861,6 @@ export default function ChaAiPmsTechWorkstation() {
     }
   };
 
-  // MARK ALERT AS READ = INSTANT DELETE FROM UI & SUPABASE
   const recordCioFeedback = async (setup: any, action: "ACCEPTED" | "REJECTED") => {
     if (!setup?.symbol) return;
     try {
@@ -1043,7 +907,6 @@ export default function ChaAiPmsTechWorkstation() {
     }
   };
 
-  // ENABLE NATIVE PHONE BACKGROUND PUSH NOTIFICATIONS (CAPACITOR ANDROID APK + WEB PUSH)
   const enableNativePhonePush = async () => {
     if (typeof window !== "undefined") {
       try {
@@ -1077,7 +940,7 @@ export default function ChaAiPmsTechWorkstation() {
           await PushNotifications.addListener("pushNotificationActionPerformed", (event: any) => {
             const data = event?.notification?.data || {};
             const rawTab = String(data.tab || "").toUpperCase();
-            const rawFocus = String(data.focus_id || "").toUpperCase();
+            const rawSym = String(data.symbol || data.focus_id || "").toUpperCase();
             const tabLookup: Record<string, TabKey> = {
               F1: "SCREENER", SCREENER: "SCREENER",
               F2: "PMS", PMS: "PMS",
@@ -1085,8 +948,13 @@ export default function ChaAiPmsTechWorkstation() {
               F7: "ALERTS", ALERTS: "ALERTS",
               F8: "INSTITUTIONAL", INSTITUTIONAL: "INSTITUTIONAL",
             };
-            setActiveTab(tabLookup[rawTab] || "ALERTS");
-            if (rawFocus) setFocusedItemId(rawFocus);
+            const targetTab = tabLookup[rawTab] || "ALERTS";
+            if (targetTab === "ALERTS" && rawSym) {
+              routeToAlertDossier(rawSym, true);
+            } else {
+              setActiveTab(targetTab);
+              if (rawSym) setFocusedItemId(rawSym);
+            }
           });
 
           await new Promise<void>((resolve, reject) => {
@@ -1258,7 +1126,6 @@ export default function ChaAiPmsTechWorkstation() {
     [customTickers, pushLog]
   );
 
-  // GLOBAL 15-MIN SYNCED PULSE (force=false on load/poll, force=true on manual button click)
   const runAutoNewsPulse = useCallback(
     async (forceScan: boolean = false) => {
       setAutoPulseLoading(true);
@@ -2182,19 +2049,19 @@ export default function ChaAiPmsTechWorkstation() {
                         }}
                       >
                         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
-                            <div>
-                              <strong style={{ color: "#38BDF8", fontSize: 15 }}>{h.symbol}</strong>
-                              <span style={{ color: "#94A3B8", fontSize: 11, marginLeft: 8 }}>QTY {h.quantity} @ ₹{h.avg_buy_price}</span>
+                          <div>
+                            <strong style={{ color: "#38BDF8", fontSize: 15 }}>{h.symbol}</strong>
+                            <span style={{ color: "#94A3B8", fontSize: 11, marginLeft: 8 }}>QTY {h.quantity} @ ₹{h.avg_buy_price}</span>
+                          </div>
+                          <div style={{ textAlign: "right" }}>
+                            <div style={{ color: h.pnl >= 0 ? "#10B981" : "#F43F5E", fontSize: 13, fontWeight: 700 }}>
+                              Total: {h.pnl >= 0 ? "+" : ""}₹{h.pnl.toLocaleString("en-IN")} ({h.pnl_pct}%)
                             </div>
-                            <div style={{ textAlign: "right" }}>
-                              <div style={{ color: h.pnl >= 0 ? "#10B981" : "#F43F5E", fontSize: 13, fontWeight: 700 }}>
-                                Total: {h.pnl >= 0 ? "+" : ""}₹{h.pnl.toLocaleString("en-IN")} ({h.pnl_pct}%)
-                              </div>
-                              <div style={{ color: (h.day_pnl ?? 0) >= 0 ? "#10B981" : "#F43F5E", fontSize: 11, fontWeight: 700 }}>
-                                Today: {(h.day_pnl ?? 0) >= 0 ? "+" : ""}₹{(h.day_pnl ?? 0).toLocaleString("en-IN")} ({h.day_pnl_pct ?? 0}%)
-                              </div>
+                            <div style={{ color: (h.day_pnl ?? 0) >= 0 ? "#10B981" : "#F43F5E", fontSize: 11, fontWeight: 700 }}>
+                              Today: {(h.day_pnl ?? 0) >= 0 ? "+" : ""}₹{(h.day_pnl ?? 0).toLocaleString("en-IN")} ({h.day_pnl_pct ?? 0}%)
                             </div>
                           </div>
+                        </div>
 
                         {editingId === h.id ? (
                           <div style={{ display: "flex", flexDirection: "column", gap: 6, background: "#0C1016", padding: 8, borderRadius: 4, border: "1px solid #38BDF8" }}>
@@ -2693,7 +2560,6 @@ export default function ChaAiPmsTechWorkstation() {
         {/* ==================== [F7] GROK CIO PERSISTENT ALERTS + TIME FILTER + PUSH ==================== */}
         {activeTab === "ALERTS" && (
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-            {/* TOP CONTROL BAR: TIME WINDOW FILTERS + NATIVE PHONE PUSH BUTTON */}
             <div className="cha-panel" style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 10, borderColor: "rgba(16,185,129,0.45)" }}>
               <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
                 <span style={{ fontSize: 11, fontWeight: 700, color: "#10B981", marginRight: 4 }}>TIME WINDOW:</span>
@@ -2741,14 +2607,13 @@ export default function ChaAiPmsTechWorkstation() {
               </div>
             </div>
 
-            {/* GROK STAGE-2 CIO PERSISTED ACTION QUEUE (OLDEST FIRST -> MARK READ DELETES) */}
             <div className="cha-panel" style={{ display: "flex", flexDirection: "column", gap: 10, borderColor: "rgba(16,185,129,0.45)" }}>
               <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
                 <span style={{ fontSize: 12, fontWeight: 800, color: "#10B981", letterSpacing: "0.05em" }}>
                   ★ GROK / GROQ CIO APPROVED 1-YEAR TRADE SETUPS (&gt;30% MANDATE) [{persistedAlerts.length}]
                 </span>
                 <span style={{ fontSize: 10, color: "#64748B" }}>
-                  ORDER: OLDEST FIRST (MORNING → EVENING) • MARK READ = DELETE FROM SUPABASE
+                  TAP CARD FOR DOSSIER • MARK READ = DELETE FROM SUPABASE
                 </span>
               </div>
 
@@ -2769,105 +2634,102 @@ export default function ChaAiPmsTechWorkstation() {
                     const isFocused = focusedItemId === String(setup.symbol || "").toUpperCase();
                     return (
                       <div
-                      id={`focus-${String(setup.symbol || "").toUpperCase()}`}
-                      key={setup.id || `${setup.symbol}-${idx}`}
-                      onClick={() => openAlertDossier(setup)}
-                      style={{
-                        background: "#07090C",
-                        border: isFocused ? "2px solid #F59E0B" : "1px solid #10B981",
-                        boxShadow: isFocused ? "0 0 22px rgba(245, 158, 11, 0.55)" : "none",
-                        borderRadius: 6,
-                        padding: 12,
-                        display: "flex",
-                        flexDirection: "column",
-                        gap: 9,
-                        cursor: "pointer",
-                        transition: "all 0.3s ease",
-                      }}
-                    >
-                      {/* Top Row: Symbol, Action Verdict & Expected Profit */}
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
-                        <div>
-                          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
-                            <span style={{ fontSize: 9.5, padding: "2px 6px", borderRadius: 3, background: "#0C1016", border: "1px solid #1E293B", color: "#38BDF8" }}>
-                              #{idx + 1} • {alertTime}
-                            </span>
-                            <strong style={{ fontSize: 16, color: "#38BDF8" }}>{setup.symbol}</strong>
-                            <span className="cha-badge-pass">{setup.verdict}</span>
-                          </div>
-                          <div style={{ fontSize: 11.5, color: "#CBD5E1", marginTop: 4, fontFamily: "system-ui, -apple-system, sans-serif" }}>
-                            {setup.company_name} • <span style={{ color: "#94A3B8" }}>{SECTOR_MAP[String(setup.symbol || "").toUpperCase()] || "NSE Listed Enterprise"}</span>
-                          </div>
-                        </div>
-
-                        <div style={{ textAlign: "right", flexShrink: 0 }}>
-                          <div style={{ fontSize: 14, fontWeight: 800, color: "#10B981" }}>
-                            +{setup.expected_upside_pct}% PROFIT
-                          </div>
-                          <div style={{ fontSize: 10, color: "#94A3B8" }}>1Y ESTIMATE</div>
-                        </div>
-                      </div>
-
-                      {/* 4-Box Price Execution Grid: CMP, Buy Zone, Hard SL, Target */}
-                      <div
+                        id={`focus-${String(setup.symbol || "").toUpperCase()}`}
+                        key={setup.id || `${setup.symbol}-${idx}`}
+                        onClick={() => openAlertDossier(setup)}
                         style={{
-                          display: "grid",
-                          gridTemplateColumns: "repeat(4, 1fr)",
-                          gap: 6,
-                          background: "#0C1016",
-                          border: "1px solid #1E293B",
-                          borderRadius: 4,
-                          padding: 8,
-                          fontSize: 11,
+                          background: "#07090C",
+                          border: isFocused ? "2px solid #F59E0B" : "1px solid #10B981",
+                          boxShadow: isFocused ? "0 0 22px rgba(245, 158, 11, 0.55)" : "none",
+                          borderRadius: 6,
+                          padding: 12,
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: 9,
+                          cursor: "pointer",
+                          transition: "all 0.3s ease",
                         }}
                       >
-                        <div>
-                          <span style={{ fontSize: 9, color: "#64748B", display: "block" }}>LIVE CMP</span>
-                          <strong style={{ color: "#E2E8F0" }}>₹{setup.cmp}</strong>
-                        </div>
-                        <div>
-                          <span style={{ fontSize: 9, color: "#64748B", display: "block" }}>BUY ZONE</span>
-                          <strong style={{ color: "#38BDF8" }}>{setup.buy_zone}</strong>
-                        </div>
-                        <div>
-                          <span style={{ fontSize: 9, color: "#64748B", display: "block" }}>HARD SL</span>
-                          <strong style={{ color: "#F43F5E" }}>{setup.hard_stop_loss}</strong>
-                        </div>
-                        <div>
-                          <span style={{ fontSize: 9, color: "#64748B", display: "block" }}>1Y TARGET</span>
-                          <strong style={{ color: "#10B981" }}>{setup.target_1y}</strong>
-                        </div>
-                      </div>
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
+                          <div>
+                            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+                              <span style={{ fontSize: 9.5, padding: "2px 6px", borderRadius: 3, background: "#0C1016", border: "1px solid #1E293B", color: "#38BDF8" }}>
+                                #{idx + 1} • {alertTime}
+                              </span>
+                              <strong style={{ fontSize: 16, color: "#38BDF8" }}>{setup.symbol}</strong>
+                              <span className="cha-badge-pass">{setup.verdict}</span>
+                            </div>
+                            <div style={{ fontSize: 11.5, color: "#CBD5E1", marginTop: 4, fontFamily: "system-ui, -apple-system, sans-serif" }}>
+                              {setup.company_name} • <span style={{ color: "#94A3B8" }}>{SECTOR_MAP[String(setup.symbol || "").toUpperCase()] || "NSE Listed Enterprise"}</span>
+                            </div>
+                          </div>
 
-                      {/* Clean Action Bar */}
-                      <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                        <button
-                          onClick={(e) => { e.stopPropagation(); openAlertDossier(setup); }}
-                          className="cha-btn cha-btn-audit"
+                          <div style={{ textAlign: "right", flexShrink: 0 }}>
+                            <div style={{ fontSize: 14, fontWeight: 800, color: "#10B981" }}>
+                              +{setup.expected_upside_pct}% PROFIT
+                            </div>
+                            <div style={{ fontSize: 10, color: "#94A3B8" }}>1Y ESTIMATE</div>
+                          </div>
+                        </div>
+
+                        <div
+                          style={{
+                            display: "grid",
+                            gridTemplateColumns: "repeat(4, 1fr)",
+                            gap: 6,
+                            background: "#0C1016",
+                            border: "1px solid #1E293B",
+                            borderRadius: 4,
+                            padding: 8,
+                            fontSize: 11,
+                          }}
                         >
-                          📄 DOSSIER
-                        </button>
-                        <button
-                          onClick={(e) => { e.stopPropagation(); openCioAllocateTicket(setup); }}
-                          className="cha-btn cha-btn-alloc"
-                          style={{ flex: 1 }}
-                        >
-                          + ALLOCATE TO PMS
-                        </button>
-                        <button
-                          onClick={(e) => { e.stopPropagation(); handleAddAlertToWatchlist(setup); }}
-                          className="cha-btn cha-btn-amber"
-                        >
-                          + WATCHLIST
-                        </button>
-                        <button
-                          onClick={(e) => { e.stopPropagation(); handleMarkAlertRead(setup.id); }}
-                          className="cha-btn cha-btn-green"
-                        >
-                          ✓ READ
-                        </button>
+                          <div>
+                            <span style={{ fontSize: 9, color: "#64748B", display: "block" }}>LIVE CMP</span>
+                            <strong style={{ color: "#E2E8F0" }}>₹{setup.cmp}</strong>
+                          </div>
+                          <div>
+                            <span style={{ fontSize: 9, color: "#64748B", display: "block" }}>BUY ZONE</span>
+                            <strong style={{ color: "#38BDF8" }}>{setup.buy_zone}</strong>
+                          </div>
+                          <div>
+                            <span style={{ fontSize: 9, color: "#64748B", display: "block" }}>HARD SL</span>
+                            <strong style={{ color: "#F43F5E" }}>{setup.hard_stop_loss}</strong>
+                          </div>
+                          <div>
+                            <span style={{ fontSize: 9, color: "#64748B", display: "block" }}>1Y TARGET</span>
+                            <strong style={{ color: "#10B981" }}>{setup.target_1y}</strong>
+                          </div>
+                        </div>
+
+                        <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                          <button
+                            onClick={(e) => { e.stopPropagation(); openAlertDossier(setup); }}
+                            className="cha-btn cha-btn-audit"
+                          >
+                            📄 DOSSIER
+                          </button>
+                          <button
+                            onClick={(e) => { e.stopPropagation(); openCioAllocateTicket(setup); }}
+                            className="cha-btn cha-btn-alloc"
+                            style={{ flex: 1 }}
+                          >
+                            + ALLOCATE TO PMS
+                          </button>
+                          <button
+                            onClick={(e) => { e.stopPropagation(); handleAddAlertToWatchlist(setup); }}
+                            className="cha-btn cha-btn-amber"
+                          >
+                            + WATCHLIST
+                          </button>
+                          <button
+                            onClick={(e) => { e.stopPropagation(); handleMarkAlertRead(setup.id); }}
+                            className="cha-btn cha-btn-green"
+                          >
+                            ✓ READ
+                          </button>
+                        </div>
                       </div>
-                    </div>
                     );
                   })}
                 </div>
@@ -2940,7 +2802,6 @@ export default function ChaAiPmsTechWorkstation() {
         {/* ==================== [F8] INSTITUTIONAL DESK ==================== */}
         {activeTab === "INSTITUTIONAL" && (
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-            {/* HEADER & ACTION BAR */}
             <div
               className="cha-panel"
               style={{
@@ -2972,7 +2833,6 @@ export default function ChaAiPmsTechWorkstation() {
               </div>
             </div>
 
-            {/* INDIA VIX & DAILY FII/DII CASH FLOW */}
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: 12 }}>
               <div
                 id="focus-VIX-CARD"
@@ -3064,7 +2924,6 @@ export default function ChaAiPmsTechWorkstation() {
               </div>
             </div>
 
-            {/* MORNING SECTOR ALERT NOTIFICATION TOGGLES (7 TIMEFRAMES) */}
             <div className="cha-panel">
               <div style={{ fontSize: 11, fontWeight: 700, color: "#10B981", marginBottom: 8 }}>
                 MORNING SECTOR ALERT SUBSCRIPTIONS (TAP TO TOGGLE ON / OFF):
@@ -3099,7 +2958,6 @@ export default function ChaAiPmsTechWorkstation() {
               </div>
             </div>
 
-            {/* 7-TIMEFRAME SECTOR ROTATION MATRIX */}
             <div className="cha-panel" style={{ overflowX: "auto" }}>
               <div style={{ fontSize: 11, fontWeight: 700, color: "#10B981", marginBottom: 8 }}>
                 NSE SECTOR ROTATION MATRIX (% RETURNS ACROSS ALL 7 TIMEFRAMES)
@@ -3148,7 +3006,6 @@ export default function ChaAiPmsTechWorkstation() {
               </table>
             </div>
 
-            {/* NEW IPO LISTINGS RADAR */}
             <div className="cha-panel">
               <div style={{ fontSize: 11, fontWeight: 700, color: "#10B981", marginBottom: 8 }}>
                 NEW IPO LISTINGS &amp; RECENT MARKET DEBUTS (7-DAY RADAR)
@@ -3202,7 +3059,8 @@ export default function ChaAiPmsTechWorkstation() {
             <button type="submit" className="cha-btn cha-btn-audit">RUN</button>
           </form>
         </section>
-      {/* ==================== COMPANY PROFILE & AI RATIONALE MODAL ==================== */}
+
+        {/* ==================== COMPANY PROFILE & AI RATIONALE MODAL ==================== */}
         {inspectAlert && (
           <div
             onClick={() => setInspectAlert(null)}
@@ -3237,7 +3095,6 @@ export default function ChaAiPmsTechWorkstation() {
                 gap: 16,
               }}
             >
-              {/* Modal Header */}
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 10, borderBottom: "1px solid rgba(148,163,184,0.2)", paddingBottom: 12 }}>
                 <div>
                   <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
@@ -3266,7 +3123,6 @@ export default function ChaAiPmsTechWorkstation() {
                 </button>
               </div>
 
-              {/* Section 1: What the Company Does */}
               <div style={{ background: terminalTheme === "light" ? "#F8FAFC" : "#070B14", border: "1px solid rgba(148,163,184,0.2)", borderRadius: 8, padding: 14 }}>
                 <div style={{ fontSize: 11, fontWeight: 800, letterSpacing: "0.06em", color: "#38BDF8", textTransform: "uppercase", marginBottom: 6 }}>
                   1. Company Business Profile
@@ -3280,13 +3136,12 @@ export default function ChaAiPmsTechWorkstation() {
                 </p>
               </div>
 
-              {/* Section 2: Key Financial Snapshot */}
               <div style={{ background: terminalTheme === "light" ? "#F8FAFC" : "#070B14", border: "1px solid rgba(148,163,184,0.2)", borderRadius: 8, padding: 14 }}>
                 <div style={{ fontSize: 11, fontWeight: 800, letterSpacing: "0.06em", color: "#F59E0B", textTransform: "uppercase", marginBottom: 8 }}>
                   2. Key Financial Guardrails
                 </div>
                 {inspectLoading ? (
-                  <div style={{ fontSize: 13.5, opacity: 0.75 }}>Loading ROCE, CFO/PAT, Valuation & Balance Sheet metrics...</div>
+                  <div style={{ fontSize: 13.5, opacity: 0.75 }}>Loading ROCE, CFO/PAT, Valuation &amp; Balance Sheet metrics...</div>
                 ) : inspectProfile ? (
                   <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 10, fontSize: 13.5 }}>
                     <div><span style={{ fontSize: 11, opacity: 0.65, display: "block" }}>Market Cap</span><strong>₹{Math.round(inspectProfile.market_cap_cr || 0).toLocaleString("en-IN")} Cr</strong></div>
@@ -3301,7 +3156,6 @@ export default function ChaAiPmsTechWorkstation() {
                 )}
               </div>
 
-              {/* Section 3: ~50-Word Readable AI Selection Summary */}
               <div style={{ background: terminalTheme === "light" ? "#ECFDF5" : "rgba(16, 185, 129, 0.08)", border: "1px solid rgba(16, 185, 129, 0.45)", borderRadius: 8, padding: 14 }}>
                 <div style={{ fontSize: 11, fontWeight: 800, letterSpacing: "0.06em", color: "#10B981", textTransform: "uppercase", marginBottom: 6 }}>
                   3. Why AI Selected This Stock (News → Buy Thesis)
@@ -3326,7 +3180,6 @@ export default function ChaAiPmsTechWorkstation() {
                 </p>
               </div>
 
-              {/* Section 4: Actionable Trade Levels */}
               <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 8, background: terminalTheme === "light" ? "#F1F5F9" : "#070B14", border: "1px solid rgba(148,163,184,0.25)", borderRadius: 8, padding: 12 }}>
                 <div>
                   <span style={{ fontSize: 11, opacity: 0.7, display: "block" }}>Live CMP</span>
@@ -3350,7 +3203,6 @@ export default function ChaAiPmsTechWorkstation() {
                 <strong>Thesis Invalidation:</strong> {inspectAlert.invalidation_trigger}
               </div>
 
-              {/* Modal Bottom Actions */}
               <div style={{ display: "flex", flexWrap: "wrap", gap: 8, paddingTop: 4 }}>
                 <button
                   onClick={() => {
