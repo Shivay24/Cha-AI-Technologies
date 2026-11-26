@@ -263,6 +263,9 @@ async def fetch_single_stock(client: httpx.AsyncClient, raw_sym: str) -> Optiona
         if not soup:
             return None
 
+        about_el = soup.select_one(".company-profile .about p") or soup.select_one("#company-profile p")
+        about_text = re.sub(r"\s+", " ", about_el.get_text(" ", strip=True)).strip() if about_el else ""
+
         mcap_cr = ratios.get("Market Cap", 0.0)
         pe = ratios.get("Stock P/E", 0.0)
         roce = ratios.get("ROCE", 0.0)
@@ -339,6 +342,7 @@ async def fetch_single_stock(client: httpx.AsyncClient, raw_sym: str) -> Optiona
             "high_52w": round(high_52w, 2),
             "dma_200": round(dma_200, 2),
             "dma_50": round(dma_50, 2),
+            "about": about_text[:450],
         }
     except Exception:
         return None
