@@ -414,15 +414,27 @@ const TERMINAL_CSS = `
     font-weight: 600 !important;
   }
   .cha-app.theme-light p,
-  .cha-app.theme-light li,
-  .cha-app.theme-light label,
-  .cha-app.theme-light [style*="#94A3B8"],
-  .cha-app.theme-light [style*="#94a3b8"],
-  .cha-app.theme-light [style*="#64748B"],
-  .cha-app.theme-light [style*="#64748b"] {
-    color: #1E293B !important;
-    font-weight: 500 !important;
-  }
+.cha-app.theme-light li,
+.cha-app.theme-light label,
+.cha-app.theme-light span,
+.cha-app.theme-light .cha-subtitle,
+.cha-app.theme-light .cha-kpi-label,
+.cha-app.theme-light .cha-kpi-sub,
+.cha-app.theme-light .cha-tab,
+.cha-app.theme-light .cha-dock-btn,
+.cha-app.theme-light .cha-stdout div,
+.cha-app.theme-light [style*="#E2E8F0"],
+.cha-app.theme-light [style*="#e2e8f0"],
+.cha-app.theme-light [style*="#CBD5E1"],
+.cha-app.theme-light [style*="#cbd5e1"],
+.cha-app.theme-light [style*="#94A3B8"],
+.cha-app.theme-light [style*="#94a3b8"],
+.cha-app.theme-light [style*="#64748B"],
+.cha-app.theme-light [style*="#64748b"] {
+color: #334155 !important;
+opacity: 1 !important;
+font-weight: 600 !important;
+}
   .cha-app.theme-light button {
     background: #FFFFFF !important;
     color: #0F172A !important;
