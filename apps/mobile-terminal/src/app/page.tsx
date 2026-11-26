@@ -36,10 +36,13 @@ interface HoldingRow {
   target_price: number;
   thesis_note?: string;
   cmp: number;
+  prev_close?: number;
   invested_value: number;
   current_value: number;
   pnl: number;
   pnl_pct: number;
+  day_pnl?: number;
+  day_pnl_pct?: number;
   weight_pct: number;
   sl_dist_pct: number | null;
   risk_flag: string | null;
@@ -58,11 +61,12 @@ interface PmsData {
     cash_available: number;
     unrealized_pnl: number;
     unrealized_pnl_pct: number;
+    day_pnl?: number;
+    day_pnl_pct?: number;
     open_positions: number;
   };
   holdings: HoldingRow[];
 }
-
 interface CioApprovedSetup {
   id?: string;
   symbol: string;
@@ -1775,11 +1779,13 @@ export default function ChaAiPmsTechWorkstation() {
             <div className="cha-kpi-sub">CASH: ₹{pms.summary.cash_available.toLocaleString("en-IN")}</div>
           </div>
           <div className="cha-panel">
-            <div className="cha-kpi-label">LIVE MTM UNREALIZED P&amp;L</div>
+            <div className="cha-kpi-label">LIVE MTM // TODAY&apos;S DAY P&amp;L</div>
             <div className="cha-kpi-val" style={{ color: pms.summary.unrealized_pnl >= 0 ? "#10B981" : "#F43F5E" }}>
               {pms.summary.unrealized_pnl >= 0 ? "+" : ""}₹{pms.summary.unrealized_pnl.toLocaleString("en-IN")} ({pms.summary.unrealized_pnl_pct}%)
             </div>
-            <div className="cha-kpi-sub">OPEN POSITIONS: {pms.summary.open_positions}</div>
+            <div className="cha-kpi-sub" style={{ color: (pms.summary.day_pnl ?? 0) >= 0 ? "#10B981" : "#F43F5E", fontWeight: 700 }}>
+              1D P&amp;L: {(pms.summary.day_pnl ?? 0) >= 0 ? "+" : ""}₹{(pms.summary.day_pnl ?? 0).toLocaleString("en-IN")} ({pms.summary.day_pnl_pct ?? 0}%) • {pms.summary.open_positions} POS
+            </div>
           </div>
           <div className="cha-panel">
             <div className="cha-kpi-label">16-FILTER PASS // CIO 1Y ALERTS</div>
@@ -1992,6 +1998,12 @@ export default function ChaAiPmsTechWorkstation() {
                   <div style={{ fontWeight: 700, color: "#38BDF8" }}>CHA-AI CAPITAL ALLOCATION</div>
                   <div style={{ color: "#94A3B8" }}>Invested: <strong style={{ color: "#E2E8F0" }}>₹{pms.summary.invested_value.toLocaleString("en-IN")}</strong></div>
                   <div style={{ color: "#94A3B8" }}>Dry Cash: <strong style={{ color: "#10B981" }}>₹{pms.summary.cash_available.toLocaleString("en-IN")}</strong></div>
+                  <div style={{ color: "#94A3B8" }}>
+                    Today&apos;s P&amp;L:{" "}
+                    <strong style={{ color: (pms.summary.day_pnl ?? 0) >= 0 ? "#10B981" : "#F43F5E" }}>
+                      {(pms.summary.day_pnl ?? 0) >= 0 ? "+" : ""}₹{(pms.summary.day_pnl ?? 0).toLocaleString("en-IN")} ({pms.summary.day_pnl_pct ?? 0}%)
+                    </strong>
+                  </div>
                   <button onClick={fetchPmsSummary} disabled={loadingPms} className="cha-btn cha-btn-audit" style={{ marginTop: 4, alignSelf: "flex-start" }}>
                     {loadingPms ? "SYNCING..." : "↻ REFRESH LIVE MTM"}
                   </button>
@@ -2064,15 +2076,20 @@ export default function ChaAiPmsTechWorkstation() {
                           transition: "all 0.3s ease",
                         }}
                       >
-                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                          <div>
-                            <strong style={{ color: "#38BDF8", fontSize: 15 }}>{h.symbol}</strong>
-                            <span style={{ color: "#94A3B8", fontSize: 11, marginLeft: 8 }}>QTY {h.quantity} @ ₹{h.avg_buy_price}</span>
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
+                            <div>
+                              <strong style={{ color: "#38BDF8", fontSize: 15 }}>{h.symbol}</strong>
+                              <span style={{ color: "#94A3B8", fontSize: 11, marginLeft: 8 }}>QTY {h.quantity} @ ₹{h.avg_buy_price}</span>
+                            </div>
+                            <div style={{ textAlign: "right" }}>
+                              <div style={{ color: h.pnl >= 0 ? "#10B981" : "#F43F5E", fontSize: 13, fontWeight: 700 }}>
+                                Total: {h.pnl >= 0 ? "+" : ""}₹{h.pnl.toLocaleString("en-IN")} ({h.pnl_pct}%)
+                              </div>
+                              <div style={{ color: (h.day_pnl ?? 0) >= 0 ? "#10B981" : "#F43F5E", fontSize: 11, fontWeight: 700 }}>
+                                Today: {(h.day_pnl ?? 0) >= 0 ? "+" : ""}₹{(h.day_pnl ?? 0).toLocaleString("en-IN")} ({h.day_pnl_pct ?? 0}%)
+                              </div>
+                            </div>
                           </div>
-                          <strong style={{ color: h.pnl >= 0 ? "#10B981" : "#F43F5E", fontSize: 13 }}>
-                            {h.pnl >= 0 ? "+" : ""}₹{h.pnl.toLocaleString("en-IN")} ({h.pnl_pct}%)
-                          </strong>
-                        </div>
 
                         {editingId === h.id ? (
                           <div style={{ display: "flex", flexDirection: "column", gap: 6, background: "#0C1016", padding: 8, borderRadius: 4, border: "1px solid #38BDF8" }}>
