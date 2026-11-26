@@ -562,18 +562,46 @@ export default function ChaAiPmsTechWorkstation() {
   const [focusedItemId, setFocusedItemId] = useState<string>("");
   const [inspectAlert, setInspectAlert] = useState<CioApprovedSetup | null>(null);
   const [inspectProfile, setInspectProfile] = useState<any>(null);
+  const [inspectCleanSummary, setInspectCleanSummary] = useState<string>("");
   const [inspectLoading, setInspectLoading] = useState(false);
 
   const openAlertDossier = async (setup: CioApprovedSetup) => {
     setInspectAlert(setup);
     setInspectProfile(null);
+    setInspectCleanSummary("");
     const sym = String(setup.symbol || "").replace(".NS", "").trim().toUpperCase();
     if (!sym || sym === "FII-DII" || sym === "FII-VIX") return;
     setInspectLoading(true);
+
+    const rawText = String(setup.catalyst_thesis || "")
+      .replace(/•\s*\[\d{1,2}:\d{2}\s*(?:AM|PM)\]\s*/gi, "")
+      .replace(/\[MARKET-WIDE NEWS\]\s*/gi, "")
+      .split("| Raw:")[0]
+      .split("| Audit:")[0]
+      .trim();
+
     try {
-      const res = await fetch(`${ENGINE_URL}/stock/single/${sym}`);
-      if (res.ok) {
-        setInspectProfile(await res.json());
+      const [profRes, sumRes] = await Promise.allSettled([
+        fetch(`${ENGINE_URL}/stock/single/${sym}`),
+        fetch(`${ENGINE_URL}/news/triage`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            headline: `Summarize why ${sym} (${setup.company_name}) is a BUY in 45-55 words`,
+            summary: `Convert this raw news/catalyst into a clean 50-word investor summary explaining the business impact and +${setup.expected_upside_pct}% 1Y upside (do NOT copy raw headline): ${rawText}`,
+          }),
+        }),
+      ]);
+
+      if (profRes.status === "fulfilled" && profRes.value.ok) {
+        setInspectProfile(await profRes.value.json());
+      }
+      if (sumRes.status === "fulfilled" && sumRes.value.ok) {
+        const sData = await sumRes.value.json();
+        const distilled = String(sData.thesis_impact || sData.summary || "").trim();
+        if (distilled && distilled.length > 20) {
+          setInspectCleanSummary(distilled);
+        }
       }
     } catch {}
     setInspectLoading(false);
@@ -2630,74 +2658,67 @@ export default function ChaAiPmsTechWorkstation() {
                         padding: 12,
                         display: "flex",
                         flexDirection: "column",
-                        gap: 8,
+                        gap: 9,
                         cursor: "pointer",
                         transition: "all 0.3s ease",
                       }}
                     >
-                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
-                          <div>
-                            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
-                              <span style={{ fontSize: 9.5, padding: "2px 6px", borderRadius: 3, background: "#0C1016", border: "1px solid #1E293B", color: "#38BDF8" }}>
-                                #{idx + 1} • {alertTime}
-                              </span>
-                              <strong style={{ fontSize: 16, color: "#38BDF8" }}>{setup.symbol}</strong>
-                              <span className="cha-badge-pass">{setup.verdict}</span>
-                              <span style={{ fontSize: 10, color: "#F59E0B", fontWeight: 700 }}>
-                                {setup.conviction_score}%
-                              </span>
-                            </div>
-                            <div style={{ fontSize: 10.5, color: "#94A3B8", marginTop: 2 }}>{setup.company_name}</div>
+                      {/* Top Row: Symbol, Action Verdict & Expected Profit */}
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
+                        <div>
+                          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+                            <span style={{ fontSize: 9.5, padding: "2px 6px", borderRadius: 3, background: "#0C1016", border: "1px solid #1E293B", color: "#38BDF8" }}>
+                              #{idx + 1} • {alertTime}
+                            </span>
+                            <strong style={{ fontSize: 16, color: "#38BDF8" }}>{setup.symbol}</strong>
+                            <span className="cha-badge-pass">{setup.verdict}</span>
                           </div>
-                          <div style={{ textAlign: "right" }}>
-                            <div style={{ fontSize: 14, fontWeight: 800, color: "#10B981" }}>
-                              +{setup.expected_upside_pct}% (1Y)
-                            </div>
-                            <div style={{ fontSize: 10, color: "#94A3B8" }}>R:R {setup.risk_reward}</div>
+                          <div style={{ fontSize: 11.5, color: "#CBD5E1", marginTop: 4, fontFamily: "system-ui, -apple-system, sans-serif" }}>
+                            {setup.company_name} • <span style={{ color: "#94A3B8" }}>{SECTOR_MAP[String(setup.symbol || "").toUpperCase()] || "NSE Listed Enterprise"}</span>
                           </div>
                         </div>
 
-                        <div
-                          style={{
-                            display: "grid",
-                            gridTemplateColumns: "repeat(4, 1fr)",
-                            gap: 6,
-                            background: "#0C1016",
-                            border: "1px solid #1E293B",
-                            borderRadius: 4,
-                            padding: 8,
-                            fontSize: 11,
-                          }}
-                        >
-                          <div>
-                            <span style={{ fontSize: 9, color: "#64748B", display: "block" }}>LIVE CMP</span>
-                            <strong style={{ color: "#E2E8F0" }}>₹{setup.cmp}</strong>
+                        <div style={{ textAlign: "right", flexShrink: 0 }}>
+                          <div style={{ fontSize: 14, fontWeight: 800, color: "#10B981" }}>
+                            +{setup.expected_upside_pct}% PROFIT
                           </div>
-                          <div>
-                            <span style={{ fontSize: 9, color: "#64748B", display: "block" }}>BUY ZONE</span>
-                            <strong style={{ color: "#38BDF8" }}>{setup.buy_zone}</strong>
-                          </div>
-                          <div>
-                            <span style={{ fontSize: 9, color: "#64748B", display: "block" }}>HARD SL</span>
-                            <strong style={{ color: "#F43F5E" }}>{setup.hard_stop_loss}</strong>
-                          </div>
-                          <div>
-                            <span style={{ fontSize: 9, color: "#64748B", display: "block" }}>1Y TARGET</span>
-                            <strong style={{ color: "#10B981" }}>{setup.target_1y}</strong>
-                          </div>
+                          <div style={{ fontSize: 10, color: "#94A3B8" }}>1Y ESTIMATE</div>
                         </div>
+                      </div>
 
-                        <div style={{ fontSize: 10, fontWeight: 700, color: "#F59E0B" }}>
-                          FORENSICS: {setup.forensic_badge}
+                      {/* 4-Box Price Execution Grid: CMP, Buy Zone, Hard SL, Target */}
+                      <div
+                        style={{
+                          display: "grid",
+                          gridTemplateColumns: "repeat(4, 1fr)",
+                          gap: 6,
+                          background: "#0C1016",
+                          border: "1px solid #1E293B",
+                          borderRadius: 4,
+                          padding: 8,
+                          fontSize: 11,
+                        }}
+                      >
+                        <div>
+                          <span style={{ fontSize: 9, color: "#64748B", display: "block" }}>LIVE CMP</span>
+                          <strong style={{ color: "#E2E8F0" }}>₹{setup.cmp}</strong>
                         </div>
-                        <div style={{ fontSize: 11.5, color: "#E2E8F0", lineHeight: 1.5, whiteSpace: "pre-line" }}>
-                          {setup.catalyst_thesis}
+                        <div>
+                          <span style={{ fontSize: 9, color: "#64748B", display: "block" }}>BUY ZONE</span>
+                          <strong style={{ color: "#38BDF8" }}>{setup.buy_zone}</strong>
                         </div>
-                        <div style={{ fontSize: 10, color: "#FDA4AF" }}>
-                          <strong>INVALIDATION:</strong> {setup.invalidation_trigger}
+                        <div>
+                          <span style={{ fontSize: 9, color: "#64748B", display: "block" }}>HARD SL</span>
+                          <strong style={{ color: "#F43F5E" }}>{setup.hard_stop_loss}</strong>
                         </div>
+                        <div>
+                          <span style={{ fontSize: 9, color: "#64748B", display: "block" }}>1Y TARGET</span>
+                          <strong style={{ color: "#10B981" }}>{setup.target_1y}</strong>
+                        </div>
+                      </div>
 
-                        <div style={{ display: "flex", flexWrap: "wrap", gap: 6, paddingTop: 4 }}>
+                      {/* Clean Action Bar */}
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
                         <button
                           onClick={(e) => { e.stopPropagation(); openAlertDossier(setup); }}
                           className="cha-btn cha-btn-audit"
@@ -2724,7 +2745,7 @@ export default function ChaAiPmsTechWorkstation() {
                           ✓ READ
                         </button>
                       </div>
-                      </div>
+                    </div>
                     );
                   })}
                 </div>
@@ -3164,16 +3185,22 @@ export default function ChaAiPmsTechWorkstation() {
                   3. Why AI Selected This Stock (News → Buy Thesis)
                 </div>
                 <p style={{ fontSize: 14.5, lineHeight: 1.65, margin: 0 }}>
-                  {(() => {
-                    const cleanThesis = String(inspectAlert.catalyst_thesis || "")
-                      .replace(/•\s*\[\d{1,2}:\d{2}\s*(?:AM|PM)\]\s*/gi, "")
-                      .replace(/\[MARKET-WIDE NEWS\]\s*/gi, "")
-                      .replace(/\s+/g, " ")
-                      .trim();
-                    const words = cleanThesis.split(" ");
-                    const shortSummary = words.length > 55 ? words.slice(0, 52).join(" ") + "..." : cleanThesis;
-                    return `${shortSummary} Combining this live catalyst with strong capital efficiency (${inspectAlert.forensic_badge}), the CIO engine projects a +${inspectAlert.expected_upside_pct}% 1-year re-rating opportunity with a favorable ${inspectAlert.risk_reward} risk-reward.`;
-                  })()}
+                  {inspectLoading && !inspectCleanSummary ? (
+                    "Distilling live catalyst & financial metrics into a clean 50-word thesis..."
+                  ) : inspectCleanSummary ? (
+                    `${inspectCleanSummary} Backed by ${inspectAlert.forensic_badge}, this setup offers a projected +${inspectAlert.expected_upside_pct}% 1-year upside (${inspectAlert.risk_reward} risk-reward).`
+                  ) : (
+                    (() => {
+                      const stripped = String(inspectAlert.catalyst_thesis || "")
+                        .replace(/•\s*\[\d{1,2}:\d{2}\s*(?:AM|PM)\]\s*/gi, "")
+                        .replace(/\[MARKET-WIDE NEWS\]\s*/gi, "")
+                        .split("| Raw:")[0]
+                        .split("| Audit:")[0]
+                        .replace(/\s+/g, " ")
+                        .trim();
+                      return `${stripped} Backed by ${inspectAlert.forensic_badge}, the CIO desk projects +${inspectAlert.expected_upside_pct}% 1-year upside with ${inspectAlert.risk_reward} risk-reward.`;
+                    })()
+                  )}
                 </p>
               </div>
 
