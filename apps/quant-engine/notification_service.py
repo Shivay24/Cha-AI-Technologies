@@ -1,5 +1,6 @@
 import os
 import json
+import time
 import asyncio
 import urllib.parse
 from datetime import datetime, timezone
@@ -23,6 +24,8 @@ except Exception:
     fcm_messaging = None
 
 MASTER_CHANNEL_ID = "cha_ai_max_sound_v2"
+_LAST_PUSH_MONO: float = 0.0
+_PUSH_PACE_LOCK = asyncio.Lock()
 
 
 def is_fcm_ready() -> bool:
@@ -65,6 +68,17 @@ def _send_web_push_sync(subs: List[Dict[str, Any]], title: str, body_text: str, 
             pass
 
 
+async def _enforce_android_sound_pacing(min_gap_sec: float = 2.5):
+    """Prevents Android 14/15 Notification Cooldown from muting rapid back-to-back alerts."""
+    global _LAST_PUSH_MONO
+    async with _PUSH_PACE_LOCK:
+        now = time.monotonic()
+        wait = min_gap_sec - (now - _LAST_PUSH_MONO)
+        if wait > 0:
+            await asyncio.sleep(wait)
+        _LAST_PUSH_MONO = time.monotonic()
+
+
 async def send_cha_alert(
     title: str,
     body: str,
@@ -77,12 +91,12 @@ async def send_cha_alert(
 ) -> int:
     """
     Universal Single-Source Notification Funnel for Cha-AI PMS Tech.
-    Every single alert (F7 CIO Stock Alerts, F8 Morning FII/DII + VIX Brief,
-    F8 Evening EOD Flow, PMS Target/SL, and Admin Test Pushes) routes through
-    this exact function with PRIORITY_MAX + PUBLIC visibility + Sound + Deep-Link.
+    Routes every alert through cha_ai_max_sound_v2 with anti-cooldown pacing.
     """
     if sb_async_fn is None:
         return 0
+
+    await _enforce_android_sound_pacing(2.5)
 
     sent_count = 0
     clean_tab = (tab or "F7").strip().upper()
@@ -101,21 +115,32 @@ async def send_cha_alert(
         if diagnostics is not None:
             diagnostics.append(f"web_push_err: {repr(e)}")
 
-    # 2. Native Android APK Push via Firebase FCM (Hardened Max-Priority Channel)
+    # 2. Native Android APK Push via Firebase FCM
     if fcm_messaging is None:
         if diagnostics is not None:
             diagnostics.append("fcm_not_initialized: check FIREBASE_SERVICE_ACCOUNT_JSON")
         return sent_count
 
     try:
-        fcm_rows = await sb_async_fn("GET", "fcm_tokens", params={"select": "token"})
-        unique_tokens = list({r.get("token") for r in (fcm_rows or []) if r.get("token")})
+        fcm_rows = await sb_async_fn(
+            "GET",
+            "fcm_tokens",
+            params={"select": "token,created_at", "order": "created_at.desc"},
+        )
+        unique_tokens: List[str] = []
+        seen = set()
+        for r in (fcm_rows or []):
+            tok = (r.get("token") or "").strip()
+            if tok and tok not in seen:
+                seen.add(tok)
+                unique_tokens.append(tok)
+
         if diagnostics is not None:
             diagnostics.append(f"db_tokens_count={len(unique_tokens)}")
 
-        now_epoch = int(datetime.now(timezone.utc).timestamp())
+        now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
         for idx, tok in enumerate(unique_tokens):
-            unique_tag = f"cha_{clean_tab}_{now_epoch}_{idx}"
+            unique_tag = f"cha_{clean_tab}_{now_ms}_{idx}"
             try:
                 msg = fcm_messaging.Message(
                     token=tok,
