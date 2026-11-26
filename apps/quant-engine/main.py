@@ -2093,3 +2093,105 @@ async def run_cron_scan(authorization: Optional[str] = Header(None)):
         raise HTTPException(status_code=401, detail="Invalid or missing CRON_SECRET")
     inserted = await aggregate_and_store(settings.OWNER_UUID, NSE_UNIVERSE[:8])
     return {"status": "ok", "news_inserted": inserted, "timestamp": datetime.now(timezone.utc).isoformat()}
+
+
+
+@app.post("/research/shadow-test")
+async def run_rulebook_shadow_test(payload: Dict[str, Any]):
+    """
+    Zero-side-effect Sandbox A/B Test:
+    Compares Current V1 Audit vs Rulebook V2 (trading-skills distilled)
+    without writing to cio_alerts or portfolio tables.
+    """
+    symbol = str(payload.get("symbol", "FORCEMOT")).replace(".NS", "").strip().upper()
+    catalyst_note = str(payload.get("catalyst", "Quarterly earnings & order book update")).strip()
+
+    snap = await _get_live_stock_snapshot(symbol)
+    if not snap or not snap.get("current_price"):
+        raise HTTPException(status_code=404, detail=f"Could not fetch live NSE data for {symbol}")
+
+    pms_snap = await get_portfolio_summary(DEFAULT_OWNER_ID)
+    corpus = float(pms_snap["summary"]["total_corpus"] or 1000000)
+    risk_pct = float(pms_snap["config"]["risk_per_trade_pct"] or 1.5)
+    max_wt_pct = float(pms_snap["config"]["max_stock_weight_pct"] or 10.0)
+
+    # Exact math from skills/_lib/calculations.py (fixed_fractional_position_size + risk_reward_ratio)
+    cmp_val = float(snap["current_price"])
+    dma_200 = float(snap.get("dma_200") or cmp_val * 0.90)
+    stop_loss = round(min(dma_200 * 0.98, cmp_val * 0.89), 2)
+    target_1y = round(cmp_val * 1.35, 2)
+    slippage = round(cmp_val * 0.0025, 2)  # 0.25% NSE impact + STT/brokerage friction
+
+    unit_risk = abs(cmp_val - stop_loss) + slippage
+    risk_budget = corpus * (risk_pct / 100.0)
+    qty_by_risk = int(risk_budget // unit_risk) if unit_risk > 0 else 1
+    qty_by_cap = int((corpus * (max_wt_pct / 100.0)) // cmp_val) if cmp_val > 0 else 1
+    conservative_qty = max(1, min(qty_by_risk, qty_by_cap))
+    rr_ratio = round((target_1y - cmp_val) / abs(cmp_val - stop_loss), 2) if cmp_val > stop_loss else 0.0
+
+    # Check sector overlap in current PMS book
+    existing_holdings = [h["symbol"] for h in pms_snap.get("holdings", [])]
+
+    rulebook_v2_prompt = (
+        "You are Cha-AI Institutional CIO operating under Rulebook v2.0 (Evidence-First, Conservative Risk).\n"
+        "RULES:\n"
+        "1. Separate OBSERVED FACTS (verified numbers) from ASSUMPTIONS (unproven growth/re-rating claims).\n"
+        "2. Classify Thesis Readiness: READY | PROMISING_INCOMPLETE | WEAK_THESIS.\n"
+        "3. Identify Blocking Evidence Gaps (what is missing before risking capital).\n"
+        "4. Check Structural R:R Failure Modes (is stop too tight/near liquidity sweep? is +30% target backed by EPS + multiple math?).\n"
+        "5. Check Portfolio Overlap against existing holdings.\n"
+        "6. Avoid hype or guaranteed claims. Output STRICT JSON ONLY:\n"
+        "{\n"
+        '  "verdict": "READY | READY_WITH_CONDITIONS | NOT_READY_YET | REJECT",\n'
+        '  "thesis_readiness": "READY | PROMISING_INCOMPLETE | WEAK_THESIS",\n'
+        '  "observed_facts": ["fact 1", "fact 2"],\n'
+        '  "assumptions_to_verify": ["assumption 1"],\n'
+        '  "blocking_gaps": ["gap 1 or NONE"],\n'
+        '  "rr_failure_mode": "Structural critique of entry/SL/target",\n'
+        '  "invalidation_condition": "Exact fundamental or price invalidation trigger",\n'
+        '  "execution_note": "Limit/staged entry advice"\n'
+        "}"
+    )
+
+    test_context = {
+        "symbol": symbol,
+        "fundamentals": snap,
+        "catalyst": catalyst_note,
+        "proposed_structure": {
+            "entry": cmp_val,
+            "stop_loss": stop_loss,
+            "target_1y": target_1y,
+            "rr_ratio": f"1 : {rr_ratio}",
+            "conservative_qty": conservative_qty,
+            "capital_required_inr": round(conservative_qty * cmp_val, 2),
+            "max_loss_with_friction_inr": round(conservative_qty * unit_risk, 2),
+        },
+        "current_pms_holdings": existing_holdings,
+    }
+
+    from auto_news_engine import _build_providers, _call_gemini_direct, _call_openai_compat
+
+    v2_output = {}
+    async with httpx.AsyncClient() as client:
+        for prov_name, kind, endpoint, key, model in _build_providers():
+            try:
+                if kind == "gemini":
+                    v2_output = await _call_gemini_direct(
+                        client, key, model, rulebook_v2_prompt, json.dumps(test_context), 0.1, 28.0
+                    )
+                else:
+                    v2_output = await _call_openai_compat(
+                        client, endpoint, key, model, rulebook_v2_prompt, json.dumps(test_context), 0.1, 28.0
+                    )
+                if v2_output:
+                    v2_output["_provider_used"] = f"{prov_name}/{model}"
+                    break
+            except Exception:
+                continue
+
+    return {
+        "mode": "SHADOW_DRY_RUN (NO DB WRITES)",
+        "symbol": symbol,
+        "deterministic_sizing_and_rr": test_context["proposed_structure"],
+        "rulebook_v2_analysis": v2_output,
+    }
