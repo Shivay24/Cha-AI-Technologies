@@ -1401,6 +1401,7 @@ async def run_auto_news_pulse(request: Request, force: bool = False):
                     "cio_alerts",
                     params={"select": "*", "symbol": f"eq.{sym}"},
                 )
+                saved_to_alerts = False
                 if not existing:
                     bullet_thesis = f"• [{time_tag}] {raw_thesis}"
                     stock_info = snap_cache.get(sym) or await _get_live_stock_snapshot(sym)
@@ -1410,13 +1411,53 @@ async def run_auto_news_pulse(request: Request, force: bool = False):
                         if about_short
                         else str(item.get("company_name", sym))
                     )
-                    await _sb_request(
+                    ins_resp = await _sb_request(
                         "POST",
                         "cio_alerts",
                         json_body={
                             "dedupe_key": sym,
                             "symbol": sym,
                             "company_name": enriched_name,
+                            "verdict": str(item.get("verdict", "BUY")),
+                            "conviction_score": int(item.get("conviction_score") or 85),
+                            "cmp": float(item.get("cmp") or 0),
+                            "buy_zone": str(item.get("buy_zone", "")),
+                            "hard_stop_loss": str(item.get("hard_stop_loss", "")),
+                            "target_1y": str(item.get("target_1y", "")),
+                            "expected_upside_pct": float(item.get("expected_upside_pct") or 32.0),
+                            "risk_reward": str(item.get("risk_reward", "1 : 3.0")),
+                            "forensic_badge": str(item.get("forensic_badge", "PASS")),
+                            "catalyst_thesis": bullet_thesis,
+                            "invalidation_trigger": str(item.get("invalidation_trigger", "200-DMA breakdown")),
+                        },
+                    )
+                    saved_to_alerts = bool(ins_resp and ins_resp.status_code in (200, 201, 204))
+                else:
+                    # Existing alert updated in cio_alerts -> verify PATCH succeeded before notifying
+                    old_thesis = str(existing[0].get("catalyst_thesis") or "")
+                    merged_thesis = f"• [{time_tag}] {raw_thesis}\n{old_thesis}"[:1800]
+                    upd_resp = await _sb_request(
+                        "PATCH",
+                        f"cio_alerts?id=eq.{existing[0]['id']}",
+                        json_body={
+                            "cmp": float(item.get("cmp") or existing[0].get("cmp") or 0),
+                            "catalyst_thesis": merged_thesis,
+                        },
+                    )
+                    saved_to_alerts = bool(upd_resp and upd_resp.status_code in (200, 204))
+
+                # STRICT GATE: Send push ONLY if confirmed inside [F7] cio_alerts table
+                if saved_to_alerts:
+                    await _broadcast_urgent_push(
+                        title=f"Cha-AI CIO Alert: {sym} ({item.get('verdict', 'BUY')})",
+                        body=f"CMP ₹{item.get('cmp')} | Buy {item.get('buy_zone')} | SL {item.get('hard_stop_loss')} | Target {item.get('target_1y')} (+{item.get('expected_upside_pct')}%)",
+                        data_payload={
+                            "tab": "alerts",
+                            "symbol": sym,
+                            "open_dossier": "1",
+                            "url": f"/?tab=alerts&symbol={sym}&open_dossier=1",
+                        },
+                    )
                             "verdict": str(item.get("verdict", "STRONG BUY")),
                             "conviction_score": int(item.get("conviction_score", 88)),
                             "cmp": float(item.get("cmp") or 0),
