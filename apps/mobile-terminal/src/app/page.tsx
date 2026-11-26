@@ -560,6 +560,24 @@ type TabKey = "SCREENER" | "PMS" | "AUDIT" | "VAULT" | "WATCHLIST" | "NEWS" | "A
 export default function ChaAiPmsTechWorkstation() {
   const [activeTab, setActiveTab] = useState<TabKey>("SCREENER");
   const [focusedItemId, setFocusedItemId] = useState<string>("");
+  const [inspectAlert, setInspectAlert] = useState<CioApprovedSetup | null>(null);
+  const [inspectProfile, setInspectProfile] = useState<any>(null);
+  const [inspectLoading, setInspectLoading] = useState(false);
+
+  const openAlertDossier = async (setup: CioApprovedSetup) => {
+    setInspectAlert(setup);
+    setInspectProfile(null);
+    const sym = String(setup.symbol || "").replace(".NS", "").trim().toUpperCase();
+    if (!sym || sym === "FII-DII" || sym === "FII-VIX") return;
+    setInspectLoading(true);
+    try {
+      const res = await fetch(`${ENGINE_URL}/stock/single/${sym}`);
+      if (res.ok) {
+        setInspectProfile(await res.json());
+      }
+    } catch {}
+    setInspectLoading(false);
+  };
   const [customTickers, setCustomTickers] = useState(
     "HSCL, FINEORG, FORCEMOT, LUPIN, BLSIN, KEI, POLYCAB, SUPREMEIND, ASTRAL, CAMS, CDSL, DEEPAKNTR, KPITTECH, AFFLE, KAYNES, TATATECH, SOLARINDS, PIIND, ALKYLAMINE, CLEAN, ASTERDM"
   );
@@ -2601,20 +2619,22 @@ export default function ChaAiPmsTechWorkstation() {
                     const isFocused = focusedItemId === String(setup.symbol || "").toUpperCase();
                     return (
                       <div
-                        id={`focus-${String(setup.symbol || "").toUpperCase()}`}
-                        key={setup.id || `${setup.symbol}-${idx}`}
-                        style={{
-                          background: "#07090C",
-                          border: isFocused ? "2px solid #F59E0B" : "1px solid #10B981",
-                          boxShadow: isFocused ? "0 0 22px rgba(245, 158, 11, 0.55)" : "none",
-                          borderRadius: 6,
-                          padding: 12,
-                          display: "flex",
-                          flexDirection: "column",
-                          gap: 8,
-                          transition: "all 0.3s ease",
-                        }}
-                      >
+                      id={`focus-${String(setup.symbol || "").toUpperCase()}`}
+                      key={setup.id || `${setup.symbol}-${idx}`}
+                      onClick={() => openAlertDossier(setup)}
+                      style={{
+                        background: "#07090C",
+                        border: isFocused ? "2px solid #F59E0B" : "1px solid #10B981",
+                        boxShadow: isFocused ? "0 0 22px rgba(245, 158, 11, 0.55)" : "none",
+                        borderRadius: 6,
+                        padding: 12,
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 8,
+                        cursor: "pointer",
+                        transition: "all 0.3s ease",
+                      }}
+                    >
                         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
                           <div>
                             <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
@@ -2678,26 +2698,32 @@ export default function ChaAiPmsTechWorkstation() {
                         </div>
 
                         <div style={{ display: "flex", flexWrap: "wrap", gap: 6, paddingTop: 4 }}>
-                          <button
-                            onClick={() => openCioAllocateTicket(setup)}
-                            className="cha-btn cha-btn-alloc"
-                            style={{ flex: 1 }}
-                          >
-                            + ALLOCATE TO PMS
-                          </button>
-                          <button
-                            onClick={() => handleAddAlertToWatchlist(setup)}
-                            className="cha-btn cha-btn-amber"
-                          >
-                            + ADD TO WATCHLIST
-                          </button>
-                          <button
-                            onClick={() => handleMarkAlertRead(setup.id)}
-                            className="cha-btn cha-btn-green"
-                          >
-                            ✓ MARK READ (DELETE)
-                          </button>
-                        </div>
+                        <button
+                          onClick={(e) => { e.stopPropagation(); openAlertDossier(setup); }}
+                          className="cha-btn cha-btn-audit"
+                        >
+                          📄 DOSSIER
+                        </button>
+                        <button
+                          onClick={(e) => { e.stopPropagation(); openCioAllocateTicket(setup); }}
+                          className="cha-btn cha-btn-alloc"
+                          style={{ flex: 1 }}
+                        >
+                          + ALLOCATE TO PMS
+                        </button>
+                        <button
+                          onClick={(e) => { e.stopPropagation(); handleAddAlertToWatchlist(setup); }}
+                          className="cha-btn cha-btn-amber"
+                        >
+                          + WATCHLIST
+                        </button>
+                        <button
+                          onClick={(e) => { e.stopPropagation(); handleMarkAlertRead(setup.id); }}
+                          className="cha-btn cha-btn-green"
+                        >
+                          ✓ READ
+                        </button>
+                      </div>
                       </div>
                     );
                   })}
@@ -3033,6 +3059,176 @@ export default function ChaAiPmsTechWorkstation() {
             <button type="submit" className="cha-btn cha-btn-audit">RUN</button>
           </form>
         </section>
+      {/* ==================== COMPANY PROFILE & AI RATIONALE MODAL ==================== */}
+        {inspectAlert && (
+          <div
+            onClick={() => setInspectAlert(null)}
+            style={{
+              position: "fixed",
+              inset: 0,
+              zIndex: 60,
+              background: "rgba(3, 7, 18, 0.84)",
+              backdropFilter: "blur(6px)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              padding: 14,
+            }}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                width: "100%",
+                maxWidth: 620,
+                maxHeight: "88vh",
+                overflowY: "auto",
+                background: terminalTheme === "light" ? "#FFFFFF" : "#0B111E",
+                color: terminalTheme === "light" ? "#0F172A" : "#F1F5F9",
+                border: "1px solid #10B981",
+                borderRadius: 12,
+                padding: 20,
+                boxShadow: "0 20px 50px rgba(0,0,0,0.75)",
+                fontFamily: "system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+                display: "flex",
+                flexDirection: "column",
+                gap: 16,
+              }}
+            >
+              {/* Modal Header */}
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 10, borderBottom: "1px solid rgba(148,163,184,0.2)", paddingBottom: 12 }}>
+                <div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                    <span style={{ fontSize: 20, fontWeight: 800, color: "#38BDF8" }}>{inspectAlert.symbol}</span>
+                    <span className="cha-badge-pass">{inspectAlert.verdict}</span>
+                    <span style={{ fontSize: 12, fontWeight: 700, color: "#10B981" }}>
+                      +{inspectAlert.expected_upside_pct}% (1Y Target)
+                    </span>
+                  </div>
+                  <div style={{ fontSize: 14, opacity: 0.8, marginTop: 2 }}>{inspectAlert.company_name}</div>
+                </div>
+                <button
+                  onClick={() => setInspectAlert(null)}
+                  style={{
+                    background: "rgba(244,63,94,0.14)",
+                    border: "1px solid #F43F5E",
+                    color: "#F43F5E",
+                    borderRadius: 6,
+                    padding: "5px 10px",
+                    fontSize: 13,
+                    fontWeight: 700,
+                    cursor: "pointer",
+                  }}
+                >
+                  ✕ CLOSE
+                </button>
+              </div>
+
+              {/* Section 1: What the Company Does */}
+              <div style={{ background: terminalTheme === "light" ? "#F8FAFC" : "#070B14", border: "1px solid rgba(148,163,184,0.2)", borderRadius: 8, padding: 14 }}>
+                <div style={{ fontSize: 11, fontWeight: 800, letterSpacing: "0.06em", color: "#38BDF8", textTransform: "uppercase", marginBottom: 6 }}>
+                  1. Company Business Profile
+                </div>
+                <p style={{ fontSize: 14, lineHeight: 1.6, margin: 0 }}>
+                  {inspectLoading
+                    ? "Fetching live business profile & Screener fundamentals..."
+                    : inspectProfile?.about
+                    ? inspectProfile.about
+                    : `${inspectAlert.company_name} (${inspectAlert.symbol}) is an NSE/BSE listed enterprise tracked under Cha-AI's institutional compounder & catalyst screen.`}
+                </p>
+              </div>
+
+              {/* Section 2: Key Financial Snapshot */}
+              <div style={{ background: terminalTheme === "light" ? "#F8FAFC" : "#070B14", border: "1px solid rgba(148,163,184,0.2)", borderRadius: 8, padding: 14 }}>
+                <div style={{ fontSize: 11, fontWeight: 800, letterSpacing: "0.06em", color: "#F59E0B", textTransform: "uppercase", marginBottom: 8 }}>
+                  2. Key Financial Guardrails
+                </div>
+                {inspectLoading ? (
+                  <div style={{ fontSize: 13.5, opacity: 0.75 }}>Loading ROCE, CFO/PAT, Valuation & Balance Sheet metrics...</div>
+                ) : inspectProfile ? (
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 10, fontSize: 13.5 }}>
+                    <div><span style={{ fontSize: 11, opacity: 0.65, display: "block" }}>Market Cap</span><strong>₹{Math.round(inspectProfile.market_cap_cr || 0).toLocaleString("en-IN")} Cr</strong></div>
+                    <div><span style={{ fontSize: 11, opacity: 0.65, display: "block" }}>ROCE</span><strong style={{ color: (inspectProfile.roce || 0) >= 20 ? "#10B981" : undefined }}>{inspectProfile.roce}%</strong></div>
+                    <div><span style={{ fontSize: 11, opacity: 0.65, display: "block" }}>CFO / PAT</span><strong>{inspectProfile.pat_last_year > 0 ? (inspectProfile.cfo_last_year / inspectProfile.pat_last_year).toFixed(2) : "N/A"}x</strong></div>
+                    <div><span style={{ fontSize: 11, opacity: 0.65, display: "block" }}>P/E &amp; PEG</span><strong>{inspectProfile.pe}x / {inspectProfile.peg}</strong></div>
+                    <div><span style={{ fontSize: 11, opacity: 0.65, display: "block" }}>Debt / Equity</span><strong>{inspectProfile.debt_to_equity}</strong></div>
+                    <div><span style={{ fontSize: 11, opacity: 0.65, display: "block" }}>Promoter Pledge</span><strong style={{ color: (inspectProfile.promoter_pledge_pct || 0) === 0 ? "#10B981" : "#F43F5E" }}>{inspectProfile.promoter_pledge_pct}%</strong></div>
+                  </div>
+                ) : (
+                  <div style={{ fontSize: 13.5, fontWeight: 600 }}>{inspectAlert.forensic_badge}</div>
+                )}
+              </div>
+
+              {/* Section 3: ~50-Word Readable AI Selection Summary */}
+              <div style={{ background: terminalTheme === "light" ? "#ECFDF5" : "rgba(16, 185, 129, 0.08)", border: "1px solid rgba(16, 185, 129, 0.45)", borderRadius: 8, padding: 14 }}>
+                <div style={{ fontSize: 11, fontWeight: 800, letterSpacing: "0.06em", color: "#10B981", textTransform: "uppercase", marginBottom: 6 }}>
+                  3. Why AI Selected This Stock (News → Buy Thesis)
+                </div>
+                <p style={{ fontSize: 14.5, lineHeight: 1.65, margin: 0 }}>
+                  {(() => {
+                    const cleanThesis = String(inspectAlert.catalyst_thesis || "")
+                      .replace(/•\s*\[\d{1,2}:\d{2}\s*(?:AM|PM)\]\s*/gi, "")
+                      .replace(/\[MARKET-WIDE NEWS\]\s*/gi, "")
+                      .replace(/\s+/g, " ")
+                      .trim();
+                    const words = cleanThesis.split(" ");
+                    const shortSummary = words.length > 55 ? words.slice(0, 52).join(" ") + "..." : cleanThesis;
+                    return `${shortSummary} Combining this live catalyst with strong capital efficiency (${inspectAlert.forensic_badge}), the CIO engine projects a +${inspectAlert.expected_upside_pct}% 1-year re-rating opportunity with a favorable ${inspectAlert.risk_reward} risk-reward.`;
+                  })()}
+                </p>
+              </div>
+
+              {/* Section 4: Actionable Trade Levels */}
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 8, background: terminalTheme === "light" ? "#F1F5F9" : "#070B14", border: "1px solid rgba(148,163,184,0.25)", borderRadius: 8, padding: 12 }}>
+                <div>
+                  <span style={{ fontSize: 11, opacity: 0.7, display: "block" }}>Live CMP</span>
+                  <strong style={{ fontSize: 15 }}>₹{inspectProfile?.current_price || inspectAlert.cmp}</strong>
+                </div>
+                <div>
+                  <span style={{ fontSize: 11, opacity: 0.7, display: "block" }}>Buy Price Band</span>
+                  <strong style={{ fontSize: 15, color: "#38BDF8" }}>{inspectAlert.buy_zone}</strong>
+                </div>
+                <div>
+                  <span style={{ fontSize: 11, opacity: 0.7, display: "block" }}>Hard Stop-Loss</span>
+                  <strong style={{ fontSize: 15, color: "#F43F5E" }}>{inspectAlert.hard_stop_loss}</strong>
+                </div>
+                <div>
+                  <span style={{ fontSize: 11, opacity: 0.7, display: "block" }}>1-Year Target</span>
+                  <strong style={{ fontSize: 15, color: "#10B981" }}>{inspectAlert.target_1y}</strong>
+                </div>
+              </div>
+
+              <div style={{ fontSize: 13, color: "#F43F5E" }}>
+                <strong>Thesis Invalidation:</strong> {inspectAlert.invalidation_trigger}
+              </div>
+
+              {/* Modal Bottom Actions */}
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 8, paddingTop: 4 }}>
+                <button
+                  onClick={() => {
+                    const target = inspectAlert;
+                    setInspectAlert(null);
+                    openCioAllocateTicket(target);
+                  }}
+                  className="cha-btn cha-btn-alloc"
+                  style={{ flex: 1, padding: "10px 14px", fontSize: 12 }}
+                >
+                  + ALLOCATE TO PMS
+                </button>
+                <button
+                  onClick={() => {
+                    const target = inspectAlert;
+                    setInspectAlert(null);
+                    handleAddAlertToWatchlist(target);
+                  }}
+                  className="cha-btn cha-btn-amber"
+                  style={{ padding: "10px 14px", fontSize: 12 }}
+                >
+                  + ADD TO WATCHLIST
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </main>
 
       {/* MOBILE BOTTOM DOCK (F1..F8) */}
