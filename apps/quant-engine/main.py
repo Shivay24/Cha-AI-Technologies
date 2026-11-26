@@ -59,10 +59,9 @@ _raw_totp = re.sub(r"[^A-Z2-7]", "", os.getenv("ADMIN_TOTP_SECRET", "CHAAIPMS232
 ADMIN_TOTP_SECRET = _raw_totp if len(_raw_totp) >= 24 else "CHAAIPMS2326DESKCHAAIPMS2326DESK"
 # Full 21-Stock Core Compounder Watchlist
 NSE_UNIVERSE = [
-    "HSCL", "FINEORG", "FORCEMOT", "LUPIN", "BLSIN",
-    "KEI", "POLYCAB", "SUPREMEIND", "ASTRAL", "CAMS",
-    "CDSL", "DEEPAKNTR", "KPITTECH", "AFFLE", "KAYNES",
-    "TATATECH", "SOLARINDS", "PIIND", "ALKYLAMINE", "CLEAN", "ASTERDM"
+    "BLSIN", "KEI", "POLYCAB", "SUPREMEIND", "ASTRAL", "CAMS",
+    "CDSL", "DEEPAKNTR", "AFFLE",
+    "TATATECH", "SOLARINDS", "ALKYLAMINE", "ASTERDM"
 ]
 
 SECTOR_INDICES = {
@@ -2110,17 +2109,16 @@ async def run_rulebook_shadow_test(payload: Dict[str, Any]):
     if not snap or not snap.get("current_price"):
         raise HTTPException(status_code=404, detail=f"Could not fetch live NSE data for {symbol}")
 
-    pms_snap = await get_portfolio_summary(DEFAULT_OWNER_ID)
+    pms_snap = await get_pms_summary("00000000-0000-0000-0000-000000000001")
     corpus = float(pms_snap["summary"]["total_corpus"] or 1000000)
     risk_pct = float(pms_snap["config"]["risk_per_trade_pct"] or 1.5)
     max_wt_pct = float(pms_snap["config"]["max_stock_weight_pct"] or 10.0)
 
-    # Exact math from skills/_lib/calculations.py (fixed_fractional_position_size + risk_reward_ratio)
     cmp_val = float(snap["current_price"])
     dma_200 = float(snap.get("dma_200") or cmp_val * 0.90)
     stop_loss = round(min(dma_200 * 0.98, cmp_val * 0.89), 2)
     target_1y = round(cmp_val * 1.35, 2)
-    slippage = round(cmp_val * 0.0025, 2)  # 0.25% NSE impact + STT/brokerage friction
+    slippage = round(cmp_val * 0.0025, 2)
 
     unit_risk = abs(cmp_val - stop_loss) + slippage
     risk_budget = corpus * (risk_pct / 100.0)
@@ -2129,7 +2127,6 @@ async def run_rulebook_shadow_test(payload: Dict[str, Any]):
     conservative_qty = max(1, min(qty_by_risk, qty_by_cap))
     rr_ratio = round((target_1y - cmp_val) / abs(cmp_val - stop_loss), 2) if cmp_val > stop_loss else 0.0
 
-    # Check sector overlap in current PMS book
     existing_holdings = [h["symbol"] for h in pms_snap.get("holdings", [])]
 
     rulebook_v2_prompt = (
@@ -2195,3 +2192,6 @@ async def run_rulebook_shadow_test(payload: Dict[str, Any]):
         "deterministic_sizing_and_rr": test_context["proposed_structure"],
         "rulebook_v2_analysis": v2_output,
     }
+
+
+application = app
