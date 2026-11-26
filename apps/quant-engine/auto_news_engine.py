@@ -268,6 +268,7 @@ async def collect_all_feeds() -> Dict[str, Any]:
 
 def _extract_json_block(raw_text: str) -> Dict[str, Any]:
     cleaned = (raw_text or "").strip()
+    cleaned = re.sub(r"<think>.*?</think>", "", cleaned, flags=re.DOTALL).strip()
     if cleaned.startswith("```"):
         cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
         cleaned = re.sub(r"\s*```$", "", cleaned)
@@ -293,9 +294,8 @@ async def _call_openai_compat(
     temperature: float = 0.15,
     timeout: float = 28.0,
 ) -> Dict[str, Any]:
-    clean_url = re.sub(r"^\[([^\]]+)\]\([^)]+\)$", r"\1", url.strip()).strip("[]()")
     resp = await client.post(
-        clean_url,
+        url.strip(),
         headers={
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
@@ -303,7 +303,6 @@ async def _call_openai_compat(
         json={
             "model": model,
             "temperature": temperature,
-            "response_format": {"type": "json_object"},
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_content},
@@ -319,24 +318,76 @@ async def _call_openai_compat(
         .get("message", {})
         .get("content", "{}")
     )
-    return _extract_json_block(raw_text)
+    parsed = _extract_json_block(raw_text)
+    if not parsed:
+        raise RuntimeError(f"{model}: Unparseable JSON output")
+    return parsed
+
+
+async def _call_gemini_direct(
+    client: httpx.AsyncClient,
+    api_key: str,
+    model: str,
+    system_prompt: str,
+    user_content: str,
+    temperature: float = 0.15,
+    timeout: float = 30.0,
+) -> Dict[str, Any]:
+    url = f"[https://generativelanguage.googleapis.com/v1beta/models/](https://generativelanguage.googleapis.com/v1beta/models/){model}:generateContent?key={api_key}"
+    resp = await client.post(
+        url,
+        headers={"Content-Type": "application/json"},
+        json={
+            "systemInstruction": {"parts": [{"text": system_prompt}]},
+            "contents": [{"role": "user", "parts": [{"text": user_content}]}],
+            "generationConfig": {
+                "temperature": temperature,
+                "responseMimeType": "application/json",
+            },
+        },
+        timeout=timeout,
+    )
+    if resp.status_code != 200:
+        raise RuntimeError(f"{model} HTTP {resp.status_code}: {resp.text[:180]}")
+    parts = (
+        resp.json()
+        .get("candidates", [{}])[0]
+        .get("content", {})
+        .get("parts", [])
+    )
+    raw_text = "".join(p.get("text", "") for p in parts)
+    parsed = _extract_json_block(raw_text)
+    if not parsed:
+        raise RuntimeError(f"{model}: Empty Gemini JSON")
+    return parsed
+
+
+def _build_providers() -> List[tuple]:
+    groq_key = os.getenv("GROQ_API_KEY", "").strip()
+    gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
+    openrouter_key = os.getenv("OPENROUTER_API_KEY", "").strip()
+
+    providers = []
+    if groq_key:
+        providers.append(("Groq-Scout", "openai", "[https://api.groq.com/openai/v1/chat/completions](https://api.groq.com/openai/v1/chat/completions)", groq_key, "meta-llama/llama-4-scout-17b-16e-instruct"))
+        providers.append(("Groq-8B", "openai", "[https://api.groq.com/openai/v1/chat/completions](https://api.groq.com/openai/v1/chat/completions)", groq_key, "llama-3.1-8b-instant"))
+    if gemini_key:
+        providers.append(("Gemini-Flash", "gemini", "", gemini_key, "gemini-2.5-flash"))
+        providers.append(("Gemini-2.0", "gemini", "", gemini_key, "gemini-2.0-flash"))
+    if openrouter_key:
+        providers.append(("OpenRouter-Free", "openai", "[https://openrouter.ai/api/v1/chat/completions](https://openrouter.ai/api/v1/chat/completions)", openrouter_key, "openrouter/free"))
+    return providers
 
 
 async def run_stage1_gemini_forensic(
     feed_items: List[Dict[str, Any]],
     live_fundamentals: Dict[str, Any],
 ) -> Dict[str, Any]:
-    """
-    Stage-1 Maker: SambaNova Cloud (Meta-Llama-3.3-70B-Instruct -> Qwen2.5-72B-Instruct)
-    with automatic fallback to Groq (llama-3.1-8b-instant -> llama-3.3-70b-versatile).
-    """
-    samba_key = os.getenv("SAMBANOVA_API_KEY", "").strip()
-    groq_key = os.getenv("GROQ_API_KEY", "").strip()
-
-    if not samba_key and not groq_key:
+    providers = _build_providers()
+    if not providers:
         return {
-            "error": "SAMBANOVA_API_KEY and GROQ_API_KEY both missing in Vercel.",
-            "market_pulse_summary": f"Fetched {len(feed_items)} live headlines. Add SAMBANOVA_API_KEY in Vercel.",
+            "error": "GROQ_API_KEY and GEMINI_API_KEY missing in Vercel.",
+            "market_pulse_summary": f"Fetched {len(feed_items)} live headlines. Add GROQ_API_KEY or GEMINI_API_KEY in Vercel.",
             "candidates": [],
         }
 
@@ -347,7 +398,7 @@ async def run_stage1_gemini_forensic(
         "PRACTICAL EXCEPTION RULE: Do NOT auto-reject high-ROCE growth compounders if CFO/PAT or CFO/EBITDA is "
         "temporarily below 0.70 strictly due to documented brownfield/greenfield Capex or order-book working capital scaling. "
         "Flag the exact reason clearly.\n\n"
-        "Return STRICT JSON ONLY matching this exact schema:\n"
+        "Output ONLY valid raw JSON (no markdown fences) matching this exact schema:\n"
         "{\n"
         '  "market_pulse_summary": "2-sentence crisp Indian market & filing pulse",\n'
         '  "filtered_noise_count": 0,\n'
@@ -387,35 +438,39 @@ async def run_stage1_gemini_forensic(
         separators=(",", ":"),
     )
 
-    openrouter_key = os.getenv("OPENROUTER_API_KEY", "").strip()
-    providers = []
-    if groq_key:
-        providers.append(("Groq-Fast", "https://api.groq.com/openai/v1/chat/completions", groq_key, "openai/gpt-oss-20b"))
-        providers.append(("Groq-120B", "https://api.groq.com/openai/v1/chat/completions", groq_key, "openai/gpt-oss-120b"))
-    if openrouter_key:
-        providers.append(("OpenRouter-Free", "https://openrouter.ai/api/v1/chat/completions", openrouter_key, "openrouter/free"))
     errors: List[str] = []
     async with httpx.AsyncClient() as client:
-        for prov_name, endpoint, key, model in providers:
+        for prov_name, kind, endpoint, key, model in providers:
             try:
-                parsed = await _call_openai_compat(
-                    client=client,
-                    url=endpoint,
-                    api_key=key,
-                    model=model,
-                    system_prompt=system_prompt,
-                    user_content=user_payload_str,
-                    temperature=0.15,
-                    timeout=26.0,
-                )
+                if kind == "gemini":
+                    parsed = await _call_gemini_direct(
+                        client=client,
+                        api_key=key,
+                        model=model,
+                        system_prompt=system_prompt,
+                        user_content=user_payload_str,
+                        temperature=0.15,
+                        timeout=28.0,
+                    )
+                else:
+                    parsed = await _call_openai_compat(
+                        client=client,
+                        url=endpoint,
+                        api_key=key,
+                        model=model,
+                        system_prompt=system_prompt,
+                        user_content=user_payload_str,
+                        temperature=0.15,
+                        timeout=26.0,
+                    )
                 if isinstance(parsed, dict) and ("candidates" in parsed or "market_pulse_summary" in parsed):
                     parsed.setdefault("candidates", [])
-                    if prov_name != "SambaNova" and parsed.get("market_pulse_summary"):
+                    if parsed.get("market_pulse_summary"):
                         parsed["market_pulse_summary"] = f"[{prov_name}] {parsed['market_pulse_summary']}"
                     return parsed
-                errors.append(f"{prov_name}/{model}: Empty JSON")
+                errors.append(f"{prov_name}/{model}: Missing keys")
             except Exception as ex:
-                errors.append(f"{prov_name}/{model}: {str(ex)[:120]}")
+                errors.append(f"{prov_name}/{model}: {str(ex)[:110]}")
                 continue
 
     err_summary = " | ".join(errors)
@@ -427,9 +482,6 @@ async def run_stage1_gemini_forensic(
 
 
 async def run_stage2_grok_cio(stage1_dossier: Dict[str, Any]) -> Dict[str, Any]:
-    """
-    Stage-2 CIO Checker: Groq (llama-3.3-70b-versatile) primary with SambaNova (DeepSeek-R1-Distill-Llama-70B / Meta-Llama-3.3-70B-Instruct) backup.
-    """
     candidates = stage1_dossier.get("candidates", [])
     if not candidates:
         return {
@@ -437,10 +489,8 @@ async def run_stage2_grok_cio(stage1_dossier: Dict[str, Any]) -> Dict[str, Any]:
             "approved_setups": [],
         }
 
-    groq_key = os.getenv("GROQ_API_KEY", "").strip()
-    samba_key = os.getenv("SAMBANOVA_API_KEY", "").strip()
-
-    if not groq_key and not samba_key:
+    providers = _build_providers()
+    if not providers:
         fallback_setups = [
             {
                 "symbol": c["symbol"],
@@ -461,7 +511,7 @@ async def run_stage2_grok_cio(stage1_dossier: Dict[str, Any]) -> Dict[str, Any]:
             if c.get("forensic_status") in ("PASS", "EXCEPTION_CAPEX_WC")
         ]
         return {
-            "cio_regime_note": "Running on Stage-1 Forensic Screening (Add GROQ_API_KEY in Vercel for Stage-2 CIO).",
+            "cio_regime_note": "Running on Stage-1 Forensic Screening (Add GROQ_API_KEY or GEMINI_API_KEY in Vercel).",
             "approved_setups": fallback_setups,
         }
 
@@ -479,7 +529,7 @@ async def run_stage2_grok_cio(stage1_dossier: Dict[str, Any]) -> Dict[str, Any]:
         "   - Hard Stop-Loss (structural invalidation below 200-DMA / key support, max 10%-14% risk)\n"
         "   - 1-Year Target Price (must be >= +32% above midpoint of Buy Zone)\n"
         "   - Risk-Reward Ratio (minimum 1:2.5)\n\n"
-        "Return STRICT JSON ONLY:\n"
+        "Output ONLY valid raw JSON (no markdown fences):\n"
         "{\n"
         '  "cio_regime_note": "Sharp 1-2 sentence portfolio stance",\n'
         '  "approved_setups": [\n'
@@ -505,32 +555,37 @@ async def run_stage2_grok_cio(stage1_dossier: Dict[str, Any]) -> Dict[str, Any]:
         "}"
     )
 
-    cio_providers = []
-    if groq_key:
-        cio_providers.append(("Groq-CIO", "[https://api.groq.com/openai/v1/chat/completions](https://api.groq.com/openai/v1/chat/completions)", groq_key, "llama-3.3-70b-versatile"))
-    if samba_key:
-        cio_providers.append(("SambaNova-CIO", "[https://api.sambanova.ai/v1/chat/completions](https://api.sambanova.ai/v1/chat/completions)", samba_key, "Meta-Llama-3.3-70B-Instruct"))
-
     errors: List[str] = []
     async with httpx.AsyncClient() as client:
-        for prov_name, endpoint, key, model in cio_providers:
+        for prov_name, kind, endpoint, key, model in providers:
             try:
-                parsed = await _call_openai_compat(
-                    client=client,
-                    url=endpoint,
-                    api_key=key,
-                    model=model,
-                    system_prompt=system_prompt,
-                    user_content=json.dumps(stage1_dossier),
-                    temperature=0.1,
-                    timeout=35.0,
-                )
+                if kind == "gemini":
+                    parsed = await _call_gemini_direct(
+                        client=client,
+                        api_key=key,
+                        model=model,
+                        system_prompt=system_prompt,
+                        user_content=json.dumps(stage1_dossier),
+                        temperature=0.1,
+                        timeout=32.0,
+                    )
+                else:
+                    parsed = await _call_openai_compat(
+                        client=client,
+                        url=endpoint,
+                        api_key=key,
+                        model=model,
+                        system_prompt=system_prompt,
+                        user_content=json.dumps(stage1_dossier),
+                        temperature=0.1,
+                        timeout=32.0,
+                    )
                 if isinstance(parsed, dict):
                     parsed.setdefault("approved_setups", [])
                     parsed.setdefault("cio_regime_note", f"Stage-2 {prov_name} ({model}) Institutional Review Complete.")
                     return parsed
             except Exception as ex:
-                errors.append(f"{prov_name}/{model}: {str(ex)[:120]}")
+                errors.append(f"{prov_name}/{model}: {str(ex)[:110]}")
                 continue
 
     return {
@@ -571,8 +626,8 @@ async def execute_auto_news_pulse(
         "status": "OK",
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
         "pipeline": {
-            "stage_1_maker": "sambanova-llama-3.3-70b -> groq-llama-3.1-8b",
-            "stage_2_checker": "groq-llama-3.3-70b-versatile -> sambanova-llama-3.3-70b",
+            "stage_1_maker": "groq-llama-4-scout -> gemini-2.5-flash -> openrouter",
+            "stage_2_checker": "groq-llama-4-scout -> gemini-2.5-flash -> openrouter",
             "mandate": "NSE/BSE Direct Equity | 1-Year Horizon | >30% Target",
         },
         "feed_telemetry": {
