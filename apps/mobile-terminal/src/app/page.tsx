@@ -226,7 +226,7 @@ const TERMINAL_CSS = `
   color: #1E293B !important;
 }
 
-/* 1. Outer Cards & Panels -> Soft Porcelain (#F8FAFC) with crisp border */
+/* 1. Outer Cards & Panels -> Soft Porcelain (#F8FAFC) */
 .cha-app.theme-light .cha-panel,
 .cha-app.theme-light .cha-console,
 .cha-app.theme-light table {
@@ -236,11 +236,13 @@ const TERMINAL_CSS = `
   box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06) !important;
 }
 
-/* 2. Inner Sub-Cards, Price Grids, CLI Stdout & Alert Boxes -> Tinted Ice-Slate (#EDF2F7) */
+/* 2. Inner Sub-Cards, News Cards, Switch Rows, CLI Stdout -> Tinted Ice-Slate (#EDF2F7) */
 .cha-app.theme-light .cha-panel > div[style*="background"],
 .cha-app.theme-light .cha-panel div[style*="#07090C"],
 .cha-app.theme-light .cha-panel div[style*="#0C1016"],
 .cha-app.theme-light .cha-panel div[style*="#070B14"],
+.cha-app.theme-light .cha-panel div[style*="rgb(7, 9, 12)"],
+.cha-app.theme-light .cha-panel div[style*="rgb(12, 16, 22)"],
 .cha-app.theme-light .cha-holdings-grid > div,
 .cha-app.theme-light .cha-mobile-cards > div,
 .cha-app.theme-light .cha-stdout,
@@ -249,10 +251,9 @@ const TERMINAL_CSS = `
   background: #EDF2F7 !important;
   background-color: #EDF2F7 !important;
   border-color: #CBD5E1 !important;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8) !important;
 }
 
-/* 3. Nested 4-Box Price Grid inside Cards -> Subtle Blue-Grey (#E2E8F0) for visual contrast */
+/* 3. Nested 4-Box Price Grid inside Cards -> Cool Slate (#E2E8F0) */
 .cha-app.theme-light .cha-holdings-grid > div > div[style*="grid"],
 .cha-app.theme-light .cha-mobile-cards > div > div[style*="grid"] {
   background: #E2E8F0 !important;
@@ -260,13 +261,20 @@ const TERMINAL_CSS = `
   border: 1px solid #CBD5E1 !important;
 }
 
-/* 4. Sticky Header & Bottom Dock */
+/* 4. Sticky Header, Bottom Dock & Header Clock Pill */
 .cha-app.theme-light header,
 .cha-app.theme-light .cha-dock {
-  background: rgba(248, 250, 252, 0.96) !important;
-  background-color: rgba(248, 250, 252, 0.96) !important;
+  background: rgba(248, 250, 252, 0.97) !important;
+  background-color: rgba(248, 250, 252, 0.97) !important;
   border-color: #CBD5E1 !important;
   box-shadow: 0 2px 6px rgba(15, 23, 42, 0.06) !important;
+}
+.cha-app.theme-light .cha-clock {
+  background: #E0F2FE !important;
+  background-color: #E0F2FE !important;
+  border: 1px solid #7DD3FC !important;
+  color: #0369A1 !important;
+  font-weight: 800 !important;
 }
 
 /* 5. Inputs & Form Fields */
@@ -301,14 +309,20 @@ const TERMINAL_CSS = `
   background: #E0ECFF !important;
 }
 
-/* 7. Eliminate ALL Faint Grey Text & Low Opacity (Deep Slate #1E293B & Steel-Blue #3B4D63) */
+/* 7. Force ALL Light-Grey / Off-White Inline Colours (#E2E8F0, #CBD5E1, #94A3B8, #64748B) to Crisp Slate */
 .cha-app.theme-light,
 .cha-app.theme-light div,
 .cha-app.theme-light p,
 .cha-app.theme-light li,
 .cha-app.theme-light td,
-.cha-app.theme-light strong {
-  color: #1E293B;
+.cha-app.theme-light strong,
+.cha-app.theme-light [style*="#E2E8F0"],
+.cha-app.theme-light [style*="#e2e8f0"],
+.cha-app.theme-light [style*="rgb(226, 232, 240)"],
+.cha-app.theme-light [style*="#CBD5E1"],
+.cha-app.theme-light [style*="#cbd5e1"],
+.cha-app.theme-light [style*="rgb(203, 213, 225)"] {
+  color: #1E293B !important;
   opacity: 1 !important;
 }
 .cha-app.theme-light span,
@@ -318,8 +332,14 @@ const TERMINAL_CSS = `
 .cha-app.theme-light .cha-kpi-sub,
 .cha-app.theme-light .cha-tab,
 .cha-app.theme-light .cha-dock-btn,
-.cha-app.theme-light .cha-stdout div {
-  color: #3B4D63 !important;
+.cha-app.theme-light .cha-stdout div,
+.cha-app.theme-light [style*="#94A3B8"],
+.cha-app.theme-light [style*="#94a3b8"],
+.cha-app.theme-light [style*="rgb(148, 163, 184)"],
+.cha-app.theme-light [style*="#64748B"],
+.cha-app.theme-light [style*="#64748b"],
+.cha-app.theme-light [style*="rgb(100, 116, 139)"] {
+  color: #334155 !important;
   opacity: 1 !important;
   font-weight: 600 !important;
 }
@@ -386,7 +406,8 @@ const TERMINAL_CSS = `
 }
 .cha-app.theme-light button.cha-btn-audit,
 .cha-app.theme-light button.active,
-.cha-app.theme-light .cha-tab.active {
+.cha-app.theme-light .cha-tab.active,
+.cha-app.theme-light .cha-dock-btn.active {
   background: #E0F2FE !important;
   color: #0369A1 !important;
   border-color: #0284C7 !important;
