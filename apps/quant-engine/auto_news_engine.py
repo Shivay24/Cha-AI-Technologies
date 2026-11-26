@@ -381,16 +381,16 @@ def _build_providers() -> List[tuple]:
     gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
     openrouter_key = os.getenv("OPENROUTER_API_KEY", "").strip()
 
-    groq_endpoint = "https://" + "[api.groq.com/openai/v1/chat/completions](https://api.groq.com/openai/v1/chat/completions)"
+    groq_endpoint = "https://" + "api.groq.com/openai/v1/chat/completions"
     openrouter_endpoint = "https://" + "openrouter.ai/api/v1/chat/completions"
 
     providers = []
-    if groq_key:
-        providers.append(("Groq-Scout", "openai", groq_endpoint, groq_key, "meta-llama/llama-4-scout-17b-16e-instruct"))
-        providers.append(("Groq-8B", "openai", groq_endpoint, groq_key, "llama-3.1-8b-instant"))
     if gemini_key:
-        providers.append(("Gemini-Flash", "gemini", "", gemini_key, "gemini-2.5-flash"))
-        providers.append(("Gemini-2.0", "gemini", "", gemini_key, "gemini-2.0-flash"))
+        providers.append(("Gemini-3.5-Lite", "gemini", "", gemini_key, "gemini-3.5-flash-lite"))
+        providers.append(("Gemini-3.8-Flash", "gemini", "", gemini_key, "gemini-3.8-flash"))
+    if groq_key:
+        providers.append(("Groq-OSS-20B", "openai", groq_endpoint, groq_key, "openai/gpt-oss-20b"))
+        providers.append(("Groq-OSS-120B", "openai", groq_endpoint, groq_key, "openai/gpt-oss-120b"))
     if openrouter_key:
         providers.append(("OpenRouter-Free", "openai", openrouter_endpoint, openrouter_key, "openrouter/free"))
     return providers
