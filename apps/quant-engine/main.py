@@ -1936,6 +1936,8 @@ async def get_pms_summary(owner_id: str = "00000000-0000-0000-0000-000000000001"
                 "cash_available": float(cfg["total_corpus_inr"]),
                 "unrealized_pnl": 0.0,
                 "unrealized_pnl_pct": 0.0,
+                "day_pnl": 0.0,
+                "day_pnl_pct": 0.0,
                 "open_positions": 0
             },
             "holdings": []
@@ -1944,14 +1946,24 @@ async def get_pms_summary(owner_id: str = "00000000-0000-0000-0000-000000000001"
     unique_syms = list({p["symbol"] for p in positions})
     headers = {"User-Agent": "Mozilla/5.0"}
     live_prices: Dict[str, float] = {}
+    prev_closes: Dict[str, float] = {}
 
     async def _fetch_cmp(client: httpx.AsyncClient, s: str):
         try:
             r = await client.get(f"https://query1.finance.yahoo.com/v8/finance/chart/{s}.NS?range=5d&interval=1d")
             if r.status_code == 200:
-                closes = [c for c in r.json()["chart"]["result"][0]["indicators"]["quote"][0]["close"] if c is not None]
+                res = r.json()["chart"]["result"][0]
+                meta = res.get("meta") or {}
+                closes = [c for c in res["indicators"]["quote"][0]["close"] if c is not None]
                 if closes:
-                    live_prices[s] = float(closes[-1])
+                    curr = float(closes[-1])
+                    live_prices[s] = curr
+                    if len(closes) >= 2:
+                        prev_closes[s] = float(closes[-2])
+                    elif meta.get("previousClose"):
+                        prev_closes[s] = float(meta["previousClose"])
+                    else:
+                        prev_closes[s] = curr
         except Exception:
             pass
 
@@ -1962,6 +1974,8 @@ async def get_pms_summary(owner_id: str = "00000000-0000-0000-0000-000000000001"
     max_wt = float(cfg["max_stock_weight_pct"])
     total_invested = 0.0
     total_current = 0.0
+    total_prev_value = 0.0
+    total_day_pnl = 0.0
     enriched_holdings = []
 
     for p in positions:
@@ -1971,11 +1985,15 @@ async def get_pms_summary(owner_id: str = "00000000-0000-0000-0000-000000000001"
         sl = float(p.get("stop_loss") or 0.0)
         tgt = float(p.get("target_price") or 0.0)
         cmp = live_prices.get(sym, buy)
+        prev_c = prev_closes.get(sym, cmp)
 
         invested = qty * buy
         current = qty * cmp
+        prev_val = qty * prev_c
         pnl = current - invested
         pnl_pct = ((cmp - buy) / buy * 100.0) if buy > 0 else 0.0
+        day_pnl = (cmp - prev_c) * qty
+        day_pnl_pct = ((cmp - prev_c) / prev_c * 100.0) if prev_c > 0 else 0.0
         weight_pct = (current / total_corpus * 100.0) if total_corpus > 0 else 0.0
         sl_dist_pct = ((cmp - sl) / cmp * 100.0) if (sl > 0 and cmp > 0) else None
 
@@ -1989,14 +2007,19 @@ async def get_pms_summary(owner_id: str = "00000000-0000-0000-0000-000000000001"
 
         total_invested += invested
         total_current += current
+        total_prev_value += prev_val
+        total_day_pnl += day_pnl
 
         enriched_holdings.append({
             **p,
             "cmp": round(cmp, 2),
+            "prev_close": round(prev_c, 2),
             "invested_value": round(invested, 2),
             "current_value": round(current, 2),
             "pnl": round(pnl, 2),
             "pnl_pct": round(pnl_pct, 2),
+            "day_pnl": round(day_pnl, 2),
+            "day_pnl_pct": round(day_pnl_pct, 2),
             "weight_pct": round(weight_pct, 2),
             "sl_dist_pct": round(sl_dist_pct, 2) if sl_dist_pct is not None else None,
             "risk_flag": risk_flag
@@ -2004,6 +2027,7 @@ async def get_pms_summary(owner_id: str = "00000000-0000-0000-0000-000000000001"
 
     total_pnl = total_current - total_invested
     total_pnl_pct = (total_pnl / total_invested * 100.0) if total_invested > 0 else 0.0
+    total_day_pnl_pct = (total_day_pnl / total_prev_value * 100.0) if total_prev_value > 0 else 0.0
 
     return {
         "config": cfg,
@@ -2014,11 +2038,12 @@ async def get_pms_summary(owner_id: str = "00000000-0000-0000-0000-000000000001"
             "cash_available": round(total_corpus - total_invested, 2),
             "unrealized_pnl": round(total_pnl, 2),
             "unrealized_pnl_pct": round(total_pnl_pct, 2),
+            "day_pnl": round(total_day_pnl, 2),
+            "day_pnl_pct": round(total_day_pnl_pct, 2),
             "open_positions": len(enriched_holdings)
         },
         "holdings": enriched_holdings
     }
-
 
 @app.post("/api/cron/run-scan")
 async def run_cron_scan(authorization: Optional[str] = Header(None)):
