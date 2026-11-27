@@ -2530,7 +2530,14 @@ if (authChecking) {
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                 <span style={{ fontSize: 11, fontWeight: 700, color: "#38BDF8" }}>FORENSIC RADAR // {radarStock?.symbol || "SELECT"}</span>
                 {radarStock && (
-                  <button onClick={() => runForensicAudit(radarStock)} className="cha-btn cha-btn-green" style={{ padding: "3px 8px", fontSize: 10 }}>
+                  <button
+                    onClick={() => {
+                      setStressTestResult(null);
+                      runForensicAudit(radarStock);
+                    }}
+                    className="cha-btn cha-btn-green"
+                    style={{ padding: "3px 8px", fontSize: 10 }}
+                  >
                     RE-AUDIT
                   </button>
                 )}
@@ -2563,40 +2570,106 @@ if (authChecking) {
                 </div>
               ) : auditResult ? (
                 <>
-                  <pre style={{ fontSize: 11.5, color: "#E2E8F0", whiteSpace: "pre-wrap", background: "#07090C", padding: 12, borderRadius: 4, border: "1px solid #16202E", maxHeight: 360, overflowY: "auto" }}>
+                  <pre style={{ fontSize: 11.5, color: "#E2E8F0", whiteSpace: "pre-wrap", background: "#07090C", padding: 12, borderRadius: 4, border: "1px solid #16202E", maxHeight: 320, overflowY: "auto" }}>
                     {JSON.stringify(auditResult, null, 2)}
                   </pre>
-                  {selectedStock && (
-                    <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center", paddingTop: 4 }}>
-                      <span style={{ fontSize: 11, color: "#10B981", fontWeight: 700 }}>
-                        AI HORIZON: {auditResult.recommended_horizon || "1Y"} (LOCK {auditResult.do_not_touch_days || 30}D)
-                      </span>
-                      <button
-                        onClick={() =>
-                          lockSetupToF9Research({
-                            symbol: selectedStock.symbol,
-                            company_name: selectedStock.symbol,
-                            recommended_horizon: auditResult.recommended_horizon || "1Y",
-                            selected_horizon: auditResult.recommended_horizon || "1Y",
-                            entry_price: selectedStock.current_price,
-                            stop_loss:
-                              selectedStock.dma_200 > 0
-                                ? Math.round(Math.min(selectedStock.dma_200 * 0.98, selectedStock.current_price * 0.89) * 100) / 100
-                                : Math.round(selectedStock.current_price * 0.89 * 100) / 100,
-                            target_price: Math.round(selectedStock.current_price * 1.32 * 100) / 100,
-                            verdict: auditResult.verdict || "READY",
-                            thesis_summary: auditResult.bull_thesis || "",
-                            observed_facts: auditResult.observed_facts || [],
-                            assumptions_to_verify: auditResult.assumptions_to_verify || [],
-                            invalidation_condition: auditResult.invalidation_trigger || "",
-                          })
-                        }
-                        className="cha-btn cha-btn-green"
-                      >
-                        🔒 LOCK TO [F9] RESEARCH SANDBOX
-                      </button>
-                    </div>
-                  )}
+
+                  {selectedStock && (() => {
+                    const aiRecH = String(auditResult.recommended_horizon || "1Y").toUpperCase();
+                    const activeH = (selectedHorizon || aiRecH).toUpperCase();
+                    const baseSl =
+                      selectedStock.dma_200 > 0
+                        ? Math.round(Math.min(selectedStock.dma_200 * 0.98, selectedStock.current_price * 0.89) * 100) / 100
+                        : Math.round(selectedStock.current_price * 0.89 * 100) / 100;
+                    const baseTgt = Math.round(selectedStock.current_price * 1.32 * 100) / 100;
+                    const finalSl = stressTestResult?.calibrated_sl ? Number(stressTestResult.calibrated_sl) : baseSl;
+                    const finalTgt = stressTestResult?.calibrated_target ? Number(stressTestResult.calibrated_target) : baseTgt;
+
+                    return (
+                      <div style={{ display: "flex", flexDirection: "column", gap: 8, paddingTop: 4 }}>
+                        {/* HORIZON SELECTOR & SYSTEM OVERRIDE TESTER */}
+                        <div style={{ background: "#070B14", border: "1px solid rgba(56,189,248,0.4)", borderRadius: 6, padding: 10, display: "flex", flexDirection: "column", gap: 8 }}>
+                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
+                            <span style={{ fontSize: 11, fontWeight: 800, color: "#38BDF8" }}>
+                              HORIZON (AI RECOMMENDED: {aiRecH}) • TEST AGAINST SYSTEM:
+                            </span>
+                            <div style={{ display: "flex", gap: 4 }}>
+                              {(["1M", "3M", "6M", "9M", "1Y"] as const).map((hOpt) => (
+                                <button
+                                  key={hOpt}
+                                  onClick={() => {
+                                    setSelectedHorizon(hOpt);
+                                    if (hOpt !== aiRecH) {
+                                      runHorizonStressTest(selectedStock.symbol, aiRecH, hOpt, auditResult.bull_thesis || "");
+                                    } else {
+                                      setStressTestResult(null);
+                                    }
+                                  }}
+                                  className={`cha-btn ${activeH === hOpt ? "cha-btn-green" : "cha-btn-ghost"}`}
+                                  style={{ padding: "4px 8px", fontSize: 10 }}
+                                >
+                                  {hOpt}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          {stressTestLoading && (
+                            <div style={{ fontSize: 11.5, color: "#F59E0B" }}>
+                              Running Horizon Override Stress-Test ({aiRecH} → {activeH})...
+                            </div>
+                          )}
+
+                          {stressTestResult && (
+                            <div style={{ background: "rgba(245, 158, 11, 0.12)", border: "1px solid #F59E0B", borderRadius: 6, padding: 10, fontSize: 11.5, display: "flex", flexDirection: "column", gap: 4 }}>
+                              <div style={{ fontWeight: 800, color: "#F59E0B" }}>
+                                ⚠ OVERRIDE AUDIT ({stressTestResult.recommended_horizon} → {stressTestResult.chosen_horizon}) • RISK: {stressTestResult.stress_test?.override_risk_level}
+                              </div>
+                              <div style={{ color: "#E2E8F0" }}>{stressTestResult.stress_test?.horizon_fit_verdict}</div>
+                              {Array.isArray(stressTestResult.stress_test?.key_risks_of_override) && (
+                                <ul style={{ margin: "2px 0 2px 16px", padding: 0, color: "#CBD5E1", fontSize: 11 }}>
+                                  {stressTestResult.stress_test.key_risks_of_override.map((rk: string, idx: number) => (
+                                    <li key={idx}>{rk}</li>
+                                  ))}
+                                </ul>
+                              )}
+                              <div style={{ fontSize: 11, color: "#38BDF8" }}>
+                                Recalibrated SL: <strong>₹{finalSl}</strong> | Recalibrated Target: <strong>₹{finalTgt}</strong>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+
+                        <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+                          <span style={{ fontSize: 11, color: "#10B981", fontWeight: 700 }}>
+                            SELECTED HORIZON: {activeH} (SL ₹{finalSl} | TGT ₹{finalTgt})
+                          </span>
+                          <button
+                            onClick={() =>
+                              lockSetupToF9Research({
+                                symbol: selectedStock.symbol,
+                                company_name: selectedStock.symbol,
+                                recommended_horizon: aiRecH,
+                                selected_horizon: activeH,
+                                entry_price: selectedStock.current_price,
+                                stop_loss: finalSl,
+                                target_price: finalTgt,
+                                verdict: auditResult.verdict || "READY",
+                                thesis_summary: auditResult.bull_thesis || "",
+                                observed_facts: auditResult.observed_facts || [],
+                                assumptions_to_verify: auditResult.assumptions_to_verify || [],
+                                invalidation_condition: auditResult.invalidation_trigger || "",
+                                horizon_override_warning: stressTestResult?.stress_test?.horizon_fit_verdict || "",
+                              })
+                            }
+                            className="cha-btn cha-btn-green"
+                          >
+                            🔒 LOCK TO [F9] RESEARCH SANDBOX ({activeH})
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </>
               ) : (
                 <div style={{ fontSize: 12, color: "#64748B", textAlign: "center", padding: "36px 0" }}>
@@ -2606,7 +2679,6 @@ if (authChecking) {
             </div>
           </div>
         )}
-
         {/* ==================== [F4] VAULT ==================== */}
         {activeTab === "VAULT" && (
           <div className="cha-holdings-grid">
@@ -3790,51 +3862,30 @@ if (authChecking) {
                 <strong>Thesis Invalidation:</strong> {inspectAlert.invalidation_trigger}
               </div>
 
-              {/* MULTI-HORIZON SELECTOR & OVERRIDE STRESS-TEST */}
-              <div style={{ background: terminalTheme === "light" ? "#F8FAFC" : "#070B14", border: "1px solid rgba(56,189,248,0.4)", borderRadius: 8, padding: 12, display: "flex", flexDirection: "column", gap: 8 }}>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
-                  <span style={{ fontSize: 11, fontWeight: 800, color: "#38BDF8" }}>
-                    4. HOLDING HORIZON (AI RECOMMENDED: {(inspectAlert as any).recommended_horizon || "1Y"})
-                  </span>
-                  <div style={{ display: "flex", gap: 4 }}>
-                    {(["1M", "3M", "6M", "9M", "1Y"] as const).map((hOpt) => (
-                      <button
-                        key={hOpt}
-                        onClick={() => {
-                          setSelectedHorizon(hOpt);
-                          const recH = String((inspectAlert as any).recommended_horizon || "1Y").toUpperCase();
-                          if (hOpt !== recH) {
-                            runHorizonStressTest(inspectAlert.symbol, recH, hOpt, inspectAlert.catalyst_thesis);
-                          } else {
-                            setStressTestResult(null);
-                          }
-                        }}
-                        className={`cha-btn ${selectedHorizon === hOpt ? "cha-btn-green" : "cha-btn-ghost"}`}
-                        style={{ padding: "4px 8px", fontSize: 10 }}
-                      >
-                        {hOpt}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {stressTestLoading && (
-                  <div style={{ fontSize: 12, color: "#F59E0B" }}>
-                    Running Horizon Override Stress-Test ({(inspectAlert as any).recommended_horizon || "1Y"} → {selectedHorizon})...
-                  </div>
-                )}
-
-                {stressTestResult && (
-                  <div style={{ background: "rgba(245, 158, 11, 0.12)", border: "1px solid #F59E0B", borderRadius: 6, padding: 10, fontSize: 12, display: "flex", flexDirection: "column", gap: 4 }}>
-                    <div style={{ fontWeight: 800, color: "#F59E0B" }}>
-                      ⚠ HORIZON OVERRIDE AUDIT ({stressTestResult.recommended_horizon} → {stressTestResult.chosen_horizon}) • RISK: {stressTestResult.stress_test?.override_risk_level}
-                    </div>
-                    <div>{stressTestResult.stress_test?.horizon_fit_verdict}</div>
-                    <div style={{ fontSize: 11, opacity: 0.9 }}>
-                      Calibrated SL: <strong>₹{stressTestResult.calibrated_sl}</strong> | Calibrated Target: <strong>₹{stressTestResult.calibrated_target}</strong>
-                    </div>
-                  </div>
-                )}
+              {/* DIRECT DEEP AUDIT LAUNCHER -> [F3] AUDIT */}
+              <div style={{ background: terminalTheme === "light" ? "#F8FAFC" : "#070B14", border: "1px solid rgba(56,189,248,0.4)", borderRadius: 8, padding: 12, display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+                <span style={{ fontSize: 11, fontWeight: 700, color: "#94A3B8" }}>
+                  WANT FULL FORENSIC DOSSIER &amp; HORIZON STRESS-TEST?
+                </span>
+                <button
+                  onClick={() => {
+                    const sym = inspectAlert.symbol;
+                    setInspectAlert(null);
+                    setStressTestResult(null);
+                    setActiveTab("AUDIT");
+                    runForensicAudit({
+                      symbol: sym,
+                      current_price: Number(inspectAlert.cmp || 0),
+                      dma_200: 0,
+                      cfo_last_year: 0,
+                      pat_last_year: 0,
+                    } as any);
+                  }}
+                  className="cha-btn cha-btn-green"
+                  style={{ padding: "6px 14px", fontSize: 11, fontWeight: 800 }}
+                >
+                  🔍 DEEP AUDIT {inspectAlert.symbol} IN [F3] →
+                </button>
               </div>
               <div style={{ display: "flex", flexWrap: "wrap", gap: 8, paddingTop: 4 }}>
                 <button
