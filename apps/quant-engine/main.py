@@ -2305,20 +2305,7 @@ async def lock_trade_to_research_sandbox(req: ResearchLockRequest):
     sel_h = req.selected_horizon.strip().upper()
     days = HORIZON_DAYS_MAP.get(sel_h, 365)
 
-    pms_snap = await get_pms_summary()
-    summary = pms_snap.get("summary") or {}
-    cfg = pms_snap.get("config") or {}
-    corpus = float(summary.get("total_corpus") or 10000000.0)
-    max_wt_pct = float(cfg.get("max_stock_weight_pct") or 10.0)
-    risk_pct = float(cfg.get("risk_per_trade_pct") or 1.5)
-
-    slippage = req.entry_price * 0.0025
-    unit_risk = abs(req.entry_price - req.stop_loss) + slippage
-    risk_budget = corpus * (risk_pct / 100.0)
-    qty_by_risk = int(risk_budget // unit_risk) if unit_risk > 0 else 1
-    qty_by_cap = int((corpus * (max_wt_pct / 100.0)) // req.entry_price) if req.entry_price > 0 else 1
-    capped_qty = max(1, min(qty_by_risk, qty_by_cap))
-    # Sanity Guardrail: Ensure SL is always below entry_price and Target is always above entry_price
+    # 1. Sanity Guardrail (pehle SL aur Target validate karein)
     clean_sl = float(req.stop_loss or 0.0)
     clean_tgt = float(req.target_price or 0.0)
     if clean_sl <= 0 or clean_sl >= req.entry_price:
@@ -2326,6 +2313,21 @@ async def lock_trade_to_research_sandbox(req: ResearchLockRequest):
     if clean_tgt <= req.entry_price:
         mult = 1.15 if sel_h == "1M" else (1.22 if sel_h == "3M" else (1.28 if sel_h == "6M" else 1.35))
         clean_tgt = round(req.entry_price * mult, 2)
+
+    pms_snap = await get_pms_summary()
+    summary = pms_snap.get("summary") or {}
+    cfg = pms_snap.get("config") or {}
+    corpus = float(summary.get("total_corpus") or 10000000.0)
+    max_wt_pct = float(cfg.get("max_stock_weight_pct") or 10.0)
+    risk_pct = float(cfg.get("risk_per_trade_pct") or 1.5)
+
+    # 2. Position sizing ab clean_sl ke hisaab se calculate hogi
+    slippage = req.entry_price * 0.0025
+    unit_risk = abs(req.entry_price - clean_sl) + slippage
+    risk_budget = corpus * (risk_pct / 100.0)
+    qty_by_risk = int(risk_budget // unit_risk) if unit_risk > 0 else 1
+    qty_by_cap = int((corpus * (max_wt_pct / 100.0)) // req.entry_price) if req.entry_price > 0 else 1
+    capped_qty = max(1, min(qty_by_risk, qty_by_cap))
 
     hold_until_dt = datetime.now(timezone.utc) + timedelta(days=days)
 
@@ -2335,8 +2337,8 @@ async def lock_trade_to_research_sandbox(req: ResearchLockRequest):
         "recommended_horizon": req.recommended_horizon.upper(),
         "selected_horizon": sel_h,
         "entry_price": req.entry_price,
-        "stop_loss": req.stop_loss,
-        "target_price": req.target_price,
+        "stop_loss": clean_sl,
+        "target_price": clean_tgt,
         "recommended_qty": capped_qty,
         "verdict": req.verdict,
         "thesis_summary": req.thesis_summary,
@@ -2353,7 +2355,6 @@ async def lock_trade_to_research_sandbox(req: ResearchLockRequest):
         "status": "LOCKED_TO_F9_RESEARCH",
         "trade": inserted[0] if inserted else row,
     }
-
 
 @app.get("/research/trades")
 async def get_research_sandbox_trades():
