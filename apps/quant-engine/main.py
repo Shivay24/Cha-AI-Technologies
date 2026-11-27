@@ -2923,3 +2923,90 @@ async def resolve_rule_proposal(proposal_id: str, req: RuleProposalActionRequest
     )
 
     return {"status": "APPROVED_AND_APPLIED", "proposal_id": proposal_id}
+
+class DeviceBindRequest(BaseModel):
+    email: str
+    device_id: str
+    device_label: Optional[str] = "Mobile Terminal"
+
+
+class DeviceVerifyRequest(BaseModel):
+    email: str
+    device_id: str
+
+
+@app.post("/auth/register-device")
+@app.post("/api/auth/register-device")
+async def register_trusted_device(req: DeviceBindRequest):
+    email_clean = req.email.strip().lower()
+    dev_id = req.device_id.strip()
+    if not email_clean or not dev_id:
+        raise HTTPException(status_code=400, detail="Email and device_id required")
+
+    rows = await _sb_request(
+        "GET",
+        "profiles",
+        params={"select": "id,email,trusted_devices", "email": f"ilike.{email_clean}"},
+    ) or []
+    if not rows:
+        raise HTTPException(status_code=404, detail="User profile not found")
+
+    prof = rows[0]
+    existing = prof.get("trusted_devices") or []
+    if not isinstance(existing, list):
+        existing = []
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    filtered = [d for d in existing if isinstance(d, dict) and d.get("device_id") != dev_id]
+    filtered.append({
+        "device_id": dev_id,
+        "label": req.device_label or "Trusted Mobile/Tablet",
+        "bound_at": now_iso,
+        "last_seen": now_iso,
+    })
+
+    await _sb_request(
+        "PATCH",
+        "profiles",
+        params={"id": f"eq.{prof['id']}"},
+        json_body={"trusted_devices": filtered[-5:]},
+        prefer="return=minimal",
+    )
+    return {"status": "DEVICE_BOUND", "email": email_clean, "device_id": dev_id}
+
+
+@app.post("/auth/verify-device")
+@app.post("/api/auth/verify-device")
+async def verify_trusted_device(req: DeviceVerifyRequest):
+    email_clean = req.email.strip().lower()
+    dev_id = req.device_id.strip()
+    if not email_clean or not dev_id:
+        return {"trusted": False, "reason": "MISSING_CREDENTIALS"}
+
+    rows = await _sb_request(
+        "GET",
+        "profiles",
+        params={"select": "id,email,trusted_devices", "email": f"ilike.{email_clean}"},
+    ) or []
+    if not rows:
+        return {"trusted": False, "reason": "EMAIL_NOT_FOUND"}
+
+    prof = rows[0]
+    devices = prof.get("trusted_devices") or []
+    matched = next((d for d in devices if isinstance(d, dict) and d.get("device_id") == dev_id), None)
+    if not matched:
+        return {"trusted": False, "reason": "UNTRUSTED_DEVICE"}
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    updated = [
+        {**d, "last_seen": now_iso} if (isinstance(d, dict) and d.get("device_id") == dev_id) else d
+        for d in devices
+    ]
+    await _sb_request(
+        "PATCH",
+        "profiles",
+        params={"id": f"eq.{prof['id']}"},
+        json_body={"trusted_devices": updated},
+        prefer="return=minimal",
+    )
+    return {"trusted": True, "email": prof.get("email"), "profile_id": prof.get("id")}
