@@ -469,8 +469,7 @@ const TERMINAL_CSS = `
   }
 `;
 
-type TabKey = "SCREENER" | "PMS" | "AUDIT" | "VAULT" | "WATCHLIST" | "NEWS" | "ALERTS" | "INSTITUTIONAL";
-
+type TabKey = "SCREENER" | "PMS" | "AUDIT" | "VAULT" | "WATCHLIST" | "NEWS" | "ALERTS" | "INSTITUTIONAL" | "RESEARCH";
 export default function ChaAiPmsTechWorkstation() {
   const [activeTab, setActiveTab] = useState<TabKey>("SCREENER");
   const [focusedItemId, setFocusedItemId] = useState<string>("");
@@ -478,11 +477,139 @@ export default function ChaAiPmsTechWorkstation() {
   const [inspectProfile, setInspectProfile] = useState<any>(null);
   const [inspectCleanSummary, setInspectCleanSummary] = useState<string>("");
   const [inspectLoading, setInspectLoading] = useState(false);
+  // [F9] RESEARCH & MULTI-HORIZON STATE
+  const [selectedHorizon, setSelectedHorizon] = useState<string>("1Y");
+  const [stressTestResult, setStressTestResult] = useState<any>(null);
+  const [stressTestLoading, setStressTestLoading] = useState<boolean>(false);
+  const [researchData, setResearchData] = useState<{
+    telemetry: {
+      total_sandbox_trades: number;
+      active_trades: number;
+      closed_trades: number;
+      ai_win_rate_pct: number;
+      learned_rules_count: number;
+    };
+    trades: any[];
+    learned_rules: any[];
+  }>({
+    telemetry: { total_sandbox_trades: 0, active_trades: 0, closed_trades: 0, ai_win_rate_pct: 0, learned_rules_count: 0 },
+    trades: [],
+    learned_rules: [],
+  });
+  const [loadingResearch, setLoadingResearch] = useState<boolean>(false);
+  const [debriefTradeId, setDebriefTradeId] = useState<string | null>(null);
+  const [debriefExitPrice, setDebriefExitPrice] = useState<string>("");
+  const [debriefStatus, setDebriefStatus] = useState<string>("CLOSED");
+  const [debriefNote, setDebriefNote] = useState<string>("");
+  const [submittingDebrief, setSubmittingDebrief] = useState<boolean>(false);
+
+  const fetchResearchTrades = useCallback(async () => {
+    setLoadingResearch(true);
+    try {
+      const res = await fetch(`${ENGINE_URL}/research/trades`);
+      if (res.ok) {
+        const data = await res.json();
+        setResearchData({
+          telemetry: data.telemetry || { total_sandbox_trades: 0, active_trades: 0, closed_trades: 0, ai_win_rate_pct: 0, learned_rules_count: 0 },
+          trades: Array.isArray(data.trades) ? data.trades : [],
+          learned_rules: Array.isArray(data.learned_rules) ? data.learned_rules : [],
+        });
+      }
+    } catch {}
+    setLoadingResearch(false);
+  }, []);
+
+  const runHorizonStressTest = async (symbol: string, recHorizon: string, chosenHorizon: string, catalyst: string = "") => {
+    setStressTestLoading(true);
+    setStressTestResult(null);
+    try {
+      const res = await fetch(`${ENGINE_URL}/research/horizon-stress-test`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          symbol,
+          recommended_horizon: recHorizon,
+          chosen_horizon: chosenHorizon,
+          catalyst,
+        }),
+      });
+      if (res.ok) {
+        setStressTestResult(await res.json());
+      }
+    } catch {}
+    setStressTestLoading(false);
+  };
+
+  const lockSetupToF9Research = async (payload: {
+    symbol: string;
+    company_name?: string;
+    recommended_horizon: string;
+    selected_horizon: string;
+    entry_price: number;
+    stop_loss: number;
+    target_price: number;
+    verdict?: string;
+    thesis_summary?: string;
+    observed_facts?: string[];
+    assumptions_to_verify?: string[];
+    invalidation_condition?: string;
+    horizon_override_warning?: string;
+  }) => {
+    try {
+      const res = await fetch(`${ENGINE_URL}/research/lock-trade`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || `HTTP ${res.status}`);
+      }
+      pushLog(`F9_LOCK :: ${payload.symbol} LOCKED FOR ${payload.selected_horizon} FORWARD-TEST`);
+      setInspectAlert(null);
+      setActiveTab("RESEARCH");
+      await fetchResearchTrades();
+    } catch (e: any) {
+      setAlertMsg(`F9 Lock Error: ${e.message}`);
+    }
+  };
+
+  const submitDebriefLesson = async (tradeId: string, symbol: string) => {
+    if (!debriefNote.trim()) {
+      alert("Enter your post-trade debrief feedback so the AI can learn from this trade.");
+      return;
+    }
+    setSubmittingDebrief(true);
+    try {
+      const res = await fetch(`${ENGINE_URL}/research/debrief/${tradeId}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          exit_price: Number(debriefExitPrice) || null,
+          status: debriefStatus,
+          debrief_note: debriefNote.trim(),
+        }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      pushLog(`AI_SELF_LEARNED :: [${symbol}] ${data.extracted_rule}`);
+      setDebriefTradeId(null);
+      setDebriefNote("");
+      await fetchResearchTrades();
+    } catch (e: any) {
+      setAlertMsg(`Debrief Error: ${e.message}`);
+    } finally {
+      setSubmittingDebrief(false);
+    }
+  };
 
   const openAlertDossier = useCallback(async (setup: CioApprovedSetup) => {
     setInspectAlert(setup);
     setInspectProfile(null);
     setInspectCleanSummary("");
+    const recH = String((setup as any).recommended_horizon || "1Y").toUpperCase();
+    setSelectedHorizon(recH);
+    setStressTestResult(null);
     const sym = String(setup.symbol || "").replace(".NS", "").trim().toUpperCase();
     if (!sym || sym === "FII-DII" || sym === "FII-VIX") return;
     setInspectLoading(true);
@@ -1691,6 +1818,7 @@ export default function ChaAiPmsTechWorkstation() {
     { key: "NEWS", label: `[F6] NEWS (${stage1Candidates.length} GEM)`, short: `NEWS(${stage1Candidates.length})` },
     { key: "ALERTS", label: `[F7] ALERTS (${totalAlertBadge})`, short: `CIO(${totalAlertBadge})` },
     { key: "INSTITUTIONAL", label: "[F8] INSTITUTIONAL", short: "INST" },
+    { key: "RESEARCH", label: `[F9] RESEARCH (${researchData.telemetry.active_trades})`, short: `F9(${researchData.telemetry.active_trades})` },
   ];
 
   return (
@@ -2271,9 +2399,42 @@ export default function ChaAiPmsTechWorkstation() {
                   FETCHING LIVE FUNDAMENTALS &amp; RUNNING FORENSIC AUDIT FOR {selectedStock?.symbol}...
                 </div>
               ) : auditResult ? (
-                <pre style={{ fontSize: 11.5, color: "#E2E8F0", whiteSpace: "pre-wrap", background: "#07090C", padding: 12, borderRadius: 4, border: "1px solid #16202E", maxHeight: 360, overflowY: "auto" }}>
-                  {JSON.stringify(auditResult, null, 2)}
-                </pre>
+                <>
+                  <pre style={{ fontSize: 11.5, color: "#E2E8F0", whiteSpace: "pre-wrap", background: "#07090C", padding: 12, borderRadius: 4, border: "1px solid #16202E", maxHeight: 360, overflowY: "auto" }}>
+                    {JSON.stringify(auditResult, null, 2)}
+                  </pre>
+                  {selectedStock && (
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center", paddingTop: 4 }}>
+                      <span style={{ fontSize: 11, color: "#10B981", fontWeight: 700 }}>
+                        AI HORIZON: {auditResult.recommended_horizon || "1Y"} (LOCK {auditResult.do_not_touch_days || 30}D)
+                      </span>
+                      <button
+                        onClick={() =>
+                          lockSetupToF9Research({
+                            symbol: selectedStock.symbol,
+                            company_name: selectedStock.symbol,
+                            recommended_horizon: auditResult.recommended_horizon || "1Y",
+                            selected_horizon: auditResult.recommended_horizon || "1Y",
+                            entry_price: selectedStock.current_price,
+                            stop_loss:
+                              selectedStock.dma_200 > 0
+                                ? Math.round(Math.min(selectedStock.dma_200 * 0.98, selectedStock.current_price * 0.89) * 100) / 100
+                                : Math.round(selectedStock.current_price * 0.89 * 100) / 100,
+                            target_price: Math.round(selectedStock.current_price * 1.32 * 100) / 100,
+                            verdict: auditResult.verdict || "READY",
+                            thesis_summary: auditResult.bull_thesis || "",
+                            observed_facts: auditResult.observed_facts || [],
+                            assumptions_to_verify: auditResult.assumptions_to_verify || [],
+                            invalidation_condition: auditResult.invalidation_trigger || "",
+                          })
+                        }
+                        className="cha-btn cha-btn-green"
+                      >
+                        🔒 LOCK TO [F9] RESEARCH SANDBOX
+                      </button>
+                    </div>
+                  )}
+                </>
               ) : (
                 <div style={{ fontSize: 12, color: "#64748B", textAlign: "center", padding: "36px 0" }}>
                   CLICK &quot;AUDIT&quot; ON ANY STOCK OR TYPE &quot;audit TCS&quot; (ANY NSE TICKER) IN CLI BELOW.
@@ -3152,6 +3313,153 @@ export default function ChaAiPmsTechWorkstation() {
             </div>
           </div>
         )}
+        {/* ==================== [F9] RESEARCH SANDBOX & SELF-LEARNING LAB ==================== */}
+        {activeTab === "RESEARCH" && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            <div className="cha-panel" style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 10, borderColor: "rgba(56,189,248,0.5)" }}>
+              <div>
+                <div style={{ fontSize: 12, fontWeight: 800, color: "#38BDF8" }}>
+                  [F9] RESEARCH // AI FORWARD-TESTING SANDBOX &amp; SELF-LEARNING PRECEDENT ENGINE
+                </div>
+                <div style={{ fontSize: 10.5, color: "#94A3B8", marginTop: 2 }}>
+                  Isolated from [F2] PMS • Tracks AI Accuracy ({researchData.telemetry.ai_win_rate_pct}% Win Rate) • Learned Precedent Rules: {researchData.telemetry.learned_rules_count}
+                </div>
+              </div>
+              <button onClick={fetchResearchTrades} disabled={loadingResearch} className="cha-btn cha-btn-audit">
+                {loadingResearch ? "SYNCING..." : "↻ REFRESH SANDBOX"}
+              </button>
+            </div>
+
+            {/* ACTIVE & HISTORICAL [F9] SANDBOX TRADES */}
+            <div className="cha-panel" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              <div style={{ fontSize: 11, fontWeight: 700, color: "#10B981" }}>
+                LOCKED AI RESEARCH POSITIONS ({researchData.trades.length})
+              </div>
+              {researchData.trades.length === 0 ? (
+                <div style={{ fontSize: 12, color: "#64748B", textAlign: "center", padding: "24px 0" }}>
+                  NO LOCKED RESEARCH TRADES YET. OPEN ANY SETUP IN [F7] ALERTS OR [F3] AUDIT AND CLICK &quot;LOCK TO [F9] RESEARCH&quot;.
+                </div>
+              ) : (
+                <div className="cha-holdings-grid">
+                  {researchData.trades.map((tr: any) => {
+                    const isBreached = String(tr.alert_trigger || "").includes("SL_BREACHED");
+                    const isHit = String(tr.alert_trigger || "").includes("TARGET_HIT") || String(tr.alert_trigger || "").includes("HORIZON_EXPIRED");
+                    return (
+                      <div
+                        key={tr.id}
+                        style={{
+                          background: "#07090C",
+                          border: isBreached ? "1px solid #F43F5E" : isHit ? "1px solid #10B981" : "1px solid #1E293B",
+                          borderRadius: 6,
+                          padding: 12,
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: 8,
+                          fontSize: 12,
+                        }}
+                      >
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
+                          <div>
+                            <strong style={{ fontSize: 15, color: "#38BDF8" }}>{tr.symbol}</strong>
+                            <span className="cha-badge-pass" style={{ marginLeft: 8 }}>{tr.selected_horizon} LOCK</span>
+                            <span style={{ fontSize: 10, color: "#94A3B8", marginLeft: 8 }}>{tr.status}</span>
+                          </div>
+                          <strong style={{ fontSize: 14, color: Number(tr.live_pnl_pct) >= 0 ? "#10B981" : "#F43F5E" }}>
+                            {Number(tr.live_pnl_pct) >= 0 ? "+" : ""}{tr.live_pnl_pct}%
+                          </strong>
+                        </div>
+
+                        <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 6, background: "#0C1016", padding: 7, borderRadius: 4, fontSize: 11 }}>
+                          <div><span style={{ fontSize: 9, color: "#64748B", display: "block" }}>LOCKED ENTRY</span><strong>₹{tr.entry_price}</strong></div>
+                          <div><span style={{ fontSize: 9, color: "#64748B", display: "block" }}>LIVE / EXIT</span><strong style={{ color: "#38BDF8" }}>₹{tr.live_cmp}</strong></div>
+                          <div><span style={{ fontSize: 9, color: "#64748B", display: "block" }}>HARD SL</span><strong style={{ color: "#F43F5E" }}>₹{tr.stop_loss}</strong></div>
+                          <div><span style={{ fontSize: 9, color: "#64748B", display: "block" }}>TARGET</span><strong style={{ color: "#10B981" }}>₹{tr.target_price}</strong></div>
+                        </div>
+
+                        {tr.alert_trigger && (
+                          <div style={{ fontSize: 10.5, fontWeight: 700, color: isBreached ? "#F43F5E" : "#F59E0B" }}>
+                            🔔 TRIGGER: {tr.alert_trigger}
+                          </div>
+                        )}
+
+                        {tr.ai_lesson_extracted && (
+                          <div style={{ fontSize: 11, color: "#10B981", background: "rgba(16,185,129,0.1)", padding: 7, borderRadius: 4 }}>
+                            <strong>AI Learned Rule:</strong> {tr.ai_lesson_extracted}
+                          </div>
+                        )}
+
+                        {debriefTradeId === tr.id ? (
+                          <div style={{ display: "flex", flexDirection: "column", gap: 6, background: "#0C1016", padding: 8, borderRadius: 4, border: "1px solid #38BDF8" }}>
+                            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
+                              <input type="number" step="0.01" placeholder="Exit / Post-Exit CMP (₹)" value={debriefExitPrice} onChange={(e) => setDebriefExitPrice(e.target.value)} className="cha-field" />
+                              <select value={debriefStatus} onChange={(e) => setDebriefStatus(e.target.value)} className="cha-field">
+                                <option value="CLOSED">CLOSED / REVIEWED</option>
+                                <option value="SL_HIT">SL_HIT</option>
+                                <option value="TARGET_HIT">TARGET_HIT</option>
+                                <option value="HORIZON_EXPIRED">HORIZON_EXPIRED</option>
+                              </select>
+                            </div>
+                            <textarea
+                              rows={2}
+                              placeholder="Write feedback (e.g. 'AI said 1M hold, but stock rallied +40% in 3M — horizon was too short')..."
+                              value={debriefNote}
+                              onChange={(e) => setDebriefNote(e.target.value)}
+                              className="cha-field"
+                            />
+                            <div style={{ display: "flex", gap: 6 }}>
+                              <button onClick={() => submitDebriefLesson(tr.id, tr.symbol)} disabled={submittingDebrief} className="cha-btn cha-btn-green" style={{ flex: 1 }}>
+                                {submittingDebrief ? "TRAINING AI..." : "SUBMIT DEBRIEF & UPDATE AI"}
+                              </button>
+                              <button onClick={() => setDebriefTradeId(null)} className="cha-btn cha-btn-ghost">CANCEL</button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", paddingTop: 4 }}>
+                            <span style={{ fontSize: 10, color: "#64748B" }}>
+                              Hold Until: {tr.hold_until ? new Date(tr.hold_until).toLocaleDateString("en-IN") : tr.selected_horizon}
+                            </span>
+                            <button
+                              onClick={() => {
+                                setDebriefTradeId(tr.id);
+                                setDebriefExitPrice(String(tr.live_cmp || tr.entry_price));
+                                setDebriefStatus(tr.status === "ACTIVE" ? "CLOSED" : tr.status);
+                                setDebriefNote(tr.debrief_note || "");
+                              }}
+                              className="cha-btn cha-btn-amber"
+                            >
+                              ✍ LOG DEBRIEF / TRAIN AI
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* SELF-LEARNING AI PRECEDENT RULEBOOK */}
+            <div className="cha-panel" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              <div style={{ fontSize: 11, fontWeight: 700, color: "#F59E0B" }}>
+                SELF-LEARNING CIO PRECEDENT BOOK ({researchData.learned_rules.length} ACTIVE RULES INJECTED INTO STAGE-2 JUDGE)
+              </div>
+              {researchData.learned_rules.length === 0 ? (
+                <div style={{ fontSize: 11, color: "#64748B" }}>
+                  No debrief rules extracted yet. Log your first post-trade debrief above to permanently upgrade the Judge&apos;s memory.
+                </div>
+              ) : (
+                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                  {researchData.learned_rules.map((r: any) => (
+                    <div key={r.id} style={{ background: "#07090C", border: "1px solid #1E293B", borderRadius: 4, padding: "8px 10px", fontSize: 11.5 }}>
+                      <strong style={{ color: "#38BDF8" }}>[{r.symbol} • {r.horizon_used || "1Y"}]</strong>{" "}
+                      <span style={{ color: "#E2E8F0" }}>{r.extracted_rule}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* ==================== INTERACTIVE UNIVERSAL CLI SHELL ==================== */}
         <section className="cha-console">
@@ -3319,6 +3627,52 @@ export default function ChaAiPmsTechWorkstation() {
                 <strong>Thesis Invalidation:</strong> {inspectAlert.invalidation_trigger}
               </div>
 
+              {/* MULTI-HORIZON SELECTOR & OVERRIDE STRESS-TEST */}
+              <div style={{ background: terminalTheme === "light" ? "#F8FAFC" : "#070B14", border: "1px solid rgba(56,189,248,0.4)", borderRadius: 8, padding: 12, display: "flex", flexDirection: "column", gap: 8 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
+                  <span style={{ fontSize: 11, fontWeight: 800, color: "#38BDF8" }}>
+                    4. HOLDING HORIZON (AI RECOMMENDED: {(inspectAlert as any).recommended_horizon || "1Y"})
+                  </span>
+                  <div style={{ display: "flex", gap: 4 }}>
+                    {(["1M", "3M", "6M", "9M", "1Y"] as const).map((hOpt) => (
+                      <button
+                        key={hOpt}
+                        onClick={() => {
+                          setSelectedHorizon(hOpt);
+                          const recH = String((inspectAlert as any).recommended_horizon || "1Y").toUpperCase();
+                          if (hOpt !== recH) {
+                            runHorizonStressTest(inspectAlert.symbol, recH, hOpt, inspectAlert.catalyst_thesis);
+                          } else {
+                            setStressTestResult(null);
+                          }
+                        }}
+                        className={`cha-btn ${selectedHorizon === hOpt ? "cha-btn-green" : "cha-btn-ghost"}`}
+                        style={{ padding: "4px 8px", fontSize: 10 }}
+                      >
+                        {hOpt}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {stressTestLoading && (
+                  <div style={{ fontSize: 12, color: "#F59E0B" }}>
+                    Running Horizon Override Stress-Test ({(inspectAlert as any).recommended_horizon || "1Y"} → {selectedHorizon})...
+                  </div>
+                )}
+
+                {stressTestResult && (
+                  <div style={{ background: "rgba(245, 158, 11, 0.12)", border: "1px solid #F59E0B", borderRadius: 6, padding: 10, fontSize: 12, display: "flex", flexDirection: "column", gap: 4 }}>
+                    <div style={{ fontWeight: 800, color: "#F59E0B" }}>
+                      ⚠ HORIZON OVERRIDE AUDIT ({stressTestResult.recommended_horizon} → {stressTestResult.chosen_horizon}) • RISK: {stressTestResult.stress_test?.override_risk_level}
+                    </div>
+                    <div>{stressTestResult.stress_test?.horizon_fit_verdict}</div>
+                    <div style={{ fontSize: 11, opacity: 0.9 }}>
+                      Calibrated SL: <strong>₹{stressTestResult.calibrated_sl}</strong> | Calibrated Target: <strong>₹{stressTestResult.calibrated_target}</strong>
+                    </div>
+                  </div>
+                )}
+              </div>
               <div style={{ display: "flex", flexWrap: "wrap", gap: 8, paddingTop: 4 }}>
                 <button
                   onClick={() => {
@@ -3341,6 +3695,32 @@ export default function ChaAiPmsTechWorkstation() {
                   style={{ padding: "10px 14px", fontSize: 12 }}
                 >
                   + ADD TO WATCHLIST
+                </button>
+                <button
+                  onClick={() => {
+                    const entryP = Number(inspectProfile?.current_price || inspectAlert.cmp || parseInrNumber(inspectAlert.buy_zone));
+                    const slP = stressTestResult?.calibrated_sl || parseInrNumber(inspectAlert.hard_stop_loss) || Math.round(entryP * 0.9 * 100) / 100;
+                    const tgtP = stressTestResult?.calibrated_target || parseInrNumber(inspectAlert.target_1y) || Math.round(entryP * 1.32 * 100) / 100;
+                    lockSetupToF9Research({
+                      symbol: inspectAlert.symbol,
+                      company_name: inspectAlert.company_name,
+                      recommended_horizon: String((inspectAlert as any).recommended_horizon || "1Y").toUpperCase(),
+                      selected_horizon: selectedHorizon,
+                      entry_price: entryP,
+                      stop_loss: slP,
+                      target_price: tgtP,
+                      verdict: inspectAlert.verdict,
+                      thesis_summary: inspectCleanSummary || inspectAlert.catalyst_thesis,
+                      observed_facts: (inspectAlert as any).observed_facts || [],
+                      assumptions_to_verify: (inspectAlert as any).assumptions_to_verify || [],
+                      invalidation_condition: inspectAlert.invalidation_trigger,
+                      horizon_override_warning: stressTestResult?.stress_test?.horizon_fit_verdict || "",
+                    });
+                  }}
+                  className="cha-btn cha-btn-green"
+                  style={{ padding: "10px 14px", fontSize: 12 }}
+                >
+                  🔒 LOCK TO [F9] RESEARCH
                 </button>
               </div>
             </div>
