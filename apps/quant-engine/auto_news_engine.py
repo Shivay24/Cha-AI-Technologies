@@ -377,8 +377,8 @@ async def _call_gemini_direct(
     return parsed
 
 
-def _build_providers() -> list[dict]:
-    providers: list[dict] = []
+def _build_providers() -> list[tuple[str, str, str, str, dict]]:
+    providers: list[tuple[str, str, str, str, dict]] = []
 
     gemini_key = (os.getenv("GEMINI_API_KEY") or "").strip()
     gemini_base = (os.getenv("GEMINI_BASE_URL") or "https://generativelanguage.googleapis.com/v1beta/openai").strip()
@@ -387,45 +387,25 @@ def _build_providers() -> list[dict]:
     gemini_base = gemini_base.rstrip("/")
 
     if gemini_key:
-        providers.append({
-            "name": "Gemini-2.5-Flash",
-            "model": "gemini-2.5-flash",
-            "api_key": gemini_key,
-            "base_url": gemini_base,
-        })
-        providers.append({
-            "name": "Gemini-2.5-Flash-Lite",
-            "model": "gemini-2.5-flash-lite",
-            "api_key": gemini_key,
-            "base_url": gemini_base,
-        })
+        providers.append(("Gemini-2.5-Flash", "gemini-2.5-flash", gemini_key, gemini_base, {}))
+        providers.append(("Gemini-2.5-Flash-Lite", "gemini-2.5-flash-lite", gemini_key, gemini_base, {}))
 
     groq_key = (os.getenv("GROQ_API_KEY") or "").strip()
     if groq_key:
-        providers.append({
-            "name": "Groq-Llama-3.3-70B",
-            "model": "llama-3.3-70b-versatile",
-            "api_key": groq_key,
-            "base_url": "https://api.groq.com/openai/v1",
-        })
-        providers.append({
-            "name": "Groq-OSS-120B",
-            "model": "openai/gpt-oss-120b",
-            "api_key": groq_key,
-            "base_url": "https://api.groq.com/openai/v1",
-        })
+        providers.append(("Groq-Llama-3.3-70B", "llama-3.3-70b-versatile", groq_key, "https://api.groq.com/openai/v1", {}))
+        providers.append(("Groq-OSS-120B", "openai/gpt-oss-120b", groq_key, "https://api.groq.com/openai/v1", {}))
 
     openrouter_key = (os.getenv("OPENROUTER_API_KEY") or "").strip()
     if openrouter_key:
-        providers.append({
-            "name": "OpenRouter-Auto",
-            "model": os.getenv("OPENROUTER_MODEL", "google/gemini-2.5-flash"),
-            "api_key": openrouter_key,
-            "base_url": "https://openrouter.ai/api/v1",
-        })
+        providers.append((
+            "OpenRouter-Auto",
+            os.getenv("OPENROUTER_MODEL", "google/gemini-2.5-flash"),
+            openrouter_key,
+            "https://openrouter.ai/api/v1",
+            {},
+        ))
 
     return providers
-
 async def _fetch_learned_precedents() -> str:
     """Loads self-learning post-trade debrief lessons from Supabase cio_learned_rules."""
     sb_url = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
