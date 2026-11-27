@@ -281,16 +281,18 @@ async def collect_all_feeds() -> Dict[str, Any]:
 def _extract_json_block(raw_text: str) -> Dict[str, Any]:
     cleaned = (raw_text or "").strip()
     cleaned = re.sub(r"<think>.*?</think>", "", cleaned, flags=re.DOTALL).strip()
-    if cleaned.startswith("```"):
-        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
-        cleaned = re.sub(r"\s*```$", "", cleaned)
+    cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\s*```$", "", cleaned).strip()
     try:
-        return json.loads(cleaned)
+        parsed = json.loads(cleaned)
+        return parsed if isinstance(parsed, dict) else {}
     except json.JSONDecodeError:
-        match = re.search(r"\{.*\}", cleaned, re.DOTALL)
-        if match:
+        start = cleaned.find("{")
+        end = cleaned.rfind("}")
+        if start != -1 and end != -1 and end > start:
             try:
-                return json.loads(match.group(0))
+                parsed = json.loads(cleaned[start : end + 1])
+                return parsed if isinstance(parsed, dict) else {}
             except json.JSONDecodeError:
                 pass
     return {}
@@ -375,25 +377,54 @@ async def _call_gemini_direct(
     return parsed
 
 
-def _build_providers() -> List[tuple]:
-    groq_key = os.getenv("GROQ_API_KEY", "").strip()
-    gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
-    openrouter_key = os.getenv("OPENROUTER_API_KEY", "").strip()
+def _build_providers() -> list[dict]:
+    providers: list[dict] = []
 
-    groq_endpoint = "[https://api.groq.com/openai/v1/chat/completions](https://api.groq.com/openai/v1/chat/completions)"
-    openrouter_endpoint = "[https://openrouter.ai/api/v1/chat/completions](https://openrouter.ai/api/v1/chat/completions)"
+    gemini_key = (os.getenv("GEMINI_API_KEY") or "").strip()
+    gemini_base = (os.getenv("GEMINI_BASE_URL") or "https://generativelanguage.googleapis.com/v1beta/openai").strip()
+    if gemini_base and not gemini_base.startswith(("http://", "https://")):
+        gemini_base = "https://" + gemini_base
+    gemini_base = gemini_base.rstrip("/")
 
-    providers = []
     if gemini_key:
-        providers.append(("Gemini-3.5-Lite", "gemini", "", gemini_key, "gemini-3.5-flash-lite"))
-        providers.append(("Gemini-3.8-Flash", "gemini", "", gemini_key, "gemini-3.8-flash"))
-    if groq_key:
-        providers.append(("Groq-OSS-20B", "openai", groq_endpoint, groq_key, "openai/gpt-oss-20b"))
-        providers.append(("Groq-OSS-120B", "openai", groq_endpoint, groq_key, "openai/gpt-oss-120b"))
-    if openrouter_key:
-        providers.append(("OpenRouter-Free", "openai", openrouter_endpoint, openrouter_key, "openrouter/free"))
-    return providers
+        providers.append({
+            "name": "Gemini-2.5-Flash",
+            "model": "gemini-2.5-flash",
+            "api_key": gemini_key,
+            "base_url": gemini_base,
+        })
+        providers.append({
+            "name": "Gemini-2.5-Flash-Lite",
+            "model": "gemini-2.5-flash-lite",
+            "api_key": gemini_key,
+            "base_url": gemini_base,
+        })
 
+    groq_key = (os.getenv("GROQ_API_KEY") or "").strip()
+    if groq_key:
+        providers.append({
+            "name": "Groq-Llama-3.3-70B",
+            "model": "llama-3.3-70b-versatile",
+            "api_key": groq_key,
+            "base_url": "https://api.groq.com/openai/v1",
+        })
+        providers.append({
+            "name": "Groq-OSS-120B",
+            "model": "openai/gpt-oss-120b",
+            "api_key": groq_key,
+            "base_url": "https://api.groq.com/openai/v1",
+        })
+
+    openrouter_key = (os.getenv("OPENROUTER_API_KEY") or "").strip()
+    if openrouter_key:
+        providers.append({
+            "name": "OpenRouter-Auto",
+            "model": os.getenv("OPENROUTER_MODEL", "google/gemini-2.5-flash"),
+            "api_key": openrouter_key,
+            "base_url": "https://openrouter.ai/api/v1",
+        })
+
+    return providers
 
 async def _fetch_learned_precedents() -> str:
     """Loads self-learning post-trade debrief lessons from Supabase cio_learned_rules."""
