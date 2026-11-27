@@ -1,6 +1,6 @@
 """
-Two-tier AI client (SambaNova + Groq + optional xAI Grok) + Deterministic Quantitative Forensic Fallback.
-Zero Gemini dependency, zero broken markdown URLs.
+Rulebook v2.0 + Multi-Horizon (1M/3M/6M/9M/1Y) Forensic Audit Engine.
+Combines Groq + SambaNova + optional xAI Grok + Deterministic Rulebook v2.0 Fallback.
 """
 from __future__ import annotations
 import os
@@ -11,18 +11,25 @@ from config import get_settings
 
 settings = get_settings()
 
-CIO_FORENSIC_SYSTEM = """You are a senior CIO-level forensic equity analyst specializing in Indian listed companies (NSE/BSE).
-You never invent numbers. You only use the financial data and filings provided.
+CIO_FORENSIC_SYSTEM = """You are a senior CIO-level forensic equity judge operating under Calibrated Rulebook v2.0 for Indian NSE/BSE equities.
+You never invent numbers. Separate OBSERVED FACTS from ASSUMPTIONS TO VERIFY.
+Determine the optimal natural holding horizon (`1M`, `3M`, `6M`, `9M`, or `1Y`) based on catalyst speed and valuation, plus a realistic target upside for that horizon.
 Output strictly in this JSON structure:
 {
-  "bull_thesis": "...",
-  "red_flags": ["...", "..."],
-  "key_triggers": ["...", "..."],
-  "valuation_ceiling": "...",
-  "mos_assessment": "...",
-  "confidence": 0-100
+  "verdict": "READY | READY_WITH_CONDITIONS | NOT_READY_YET | REJECT",
+  "recommended_horizon": "1M | 3M | 6M | 9M | 1Y",
+  "do_not_touch_days": 30,
+  "bull_thesis": "2-sentence institutional thesis backed by verified numbers",
+  "observed_facts": ["Verified metric 1", "Verified metric 2"],
+  "assumptions_to_verify": ["Unproven growth/margin assumption 1"],
+  "red_flags": ["Forensic red flag or NONE"],
+  "key_triggers": ["Concrete catalyst 1", "Concrete catalyst 2"],
+  "invalidation_trigger": "Exact price (50-DMA/200-DMA) or fundamental invalidation condition",
+  "valuation_ceiling": "₹X,XXX (at Yx normalized P/E)",
+  "mos_assessment": "Valuation & R:R assessment for the recommended horizon",
+  "confidence": 85
 }
-Be concise, skeptical, and focused on cash-flow quality, promoter behaviour, and accounting anomalies."""
+Be concise, skeptical, and focused on cash-flow quality (CFO/PAT >= 0.70), Other Income (<20% PBT), 0% promoter pledge, and structural DMA support."""
 
 
 def _has_valid_xai_key() -> bool:
@@ -65,15 +72,23 @@ def _deterministic_forensic_dossier(symbol: str, fin: Dict[str, Any], extra_cont
     pledge = float(fin.get("promoter_pledge_pct") or 0.0)
     cmp_val = float(fin.get("current_price") or 0.0)
     dma_200 = float(fin.get("dma_200") or 0.0)
+    dma_50 = float(fin.get("dma_50") or dma_200)
     high_52w = float(fin.get("high_52w") or cmp_val)
 
     cfo_pat = round(cfo / pat, 2) if pat > 0 else 0.0
     other_inc_pct = round((other_inc / pbt) * 100.0, 1) if pbt > 0 else 0.0
     drawdown_52w = round(((high_52w - cmp_val) / high_52w) * 100.0, 1) if high_52w > 0 else 0.0
+    pct_from_200 = round(((cmp_val - dma_200) / dma_200) * 100.0, 1) if dma_200 > 0 else 0.0
 
+    observed_facts: List[str] = [
+        f"MCap ₹{round(mcap):,} Cr | ROCE {roce}% | OPM {opm}%",
+        f"YoY Sales +{sales_g}% | YoY PAT +{prof_g}% | CFO/PAT {cfo_pat}x",
+        f"CMP ₹{cmp_val} ({pct_from_200:+.1f}% vs 200-DMA ₹{dma_200}) | P/E {pe}x | PEG {peg}",
+    ]
+    assumptions: List[str] = []
     red_flags: List[str] = []
     triggers: List[str] = []
-    score = 50
+    score = 52
 
     if roce >= 20:
         score += 12
@@ -88,10 +103,13 @@ def _deterministic_forensic_dossier(symbol: str, fin: Dict[str, Any], extra_cont
     elif pat > 0:
         score -= 12
         red_flags.append(f"Weak cash realization: CFO/PAT at {cfo_pat}x (<0.70x guardrail)")
+        assumptions.append("Requires working capital release in upcoming quarters to validate paper profits")
 
-    if other_inc_pct > 15.0:
+    if other_inc_pct > 20.0:
         score -= 8
-        red_flags.append(f"Other Income accounts for {other_inc_pct}% of PBT (>15% optical earnings risk)")
+        red_flags.append(f"Other Income accounts for {other_inc_pct}% of PBT (>20% non-operating profit risk)")
+    elif other_inc_pct > 15.0:
+        assumptions.append(f"Other Income is {other_inc_pct}% of PBT — verify treasury yield vs one-off gains")
 
     if pledge > 0:
         score -= 15
@@ -103,39 +121,66 @@ def _deterministic_forensic_dossier(symbol: str, fin: Dict[str, Any], extra_cont
         score += 10
         triggers.append(f"Strong operating momentum: Sales +{sales_g}% YoY, Profit +{prof_g}% YoY, OPM {opm}%")
 
+    # Calibrated 5% 200-DMA Pullback Buffer for clean compounders
+    is_clean_compounder = roce >= 25.0 and cfo_pat >= 0.70 and pledge == 0
     if cmp_val >= dma_200 and dma_200 > 0:
-        score += 5
-        triggers.append(f"Price (₹{cmp_val}) trading above 200-DMA (₹{dma_200}), {drawdown_52w}% off 52W high")
+        score += 6
+        triggers.append(f"Price (₹{cmp_val}) above 200-DMA (₹{dma_200}), {drawdown_52w}% off 52W high")
+    elif is_clean_compounder and pct_from_200 >= -5.0:
+        score += 3
+        triggers.append(f"Clean compounder pullback within 5% of 200-DMA ({pct_from_200}%)")
     else:
-        red_flags.append(f"Trading below 200-DMA (₹{dma_200}) — wait for trend confirmation")
+        score -= 6
+        red_flags.append(f"Trading {abs(pct_from_200)}% below 200-DMA (₹{dma_200}) — wait for trend reclaim")
+
+    # Auto-Horizon Calibration
+    if pe > 42 and prof_g >= 25 and cmp_val >= dma_50:
+        horizon, lock_days, target_mult = "3M", 45, 1.18
+        assumptions.append("Elevated P/E (>42x) suits 3M momentum/earnings cycle rather than 1Y multiple expansion")
+    elif roce >= 22 and peg <= 1.5 and cfo_pat >= 0.70:
+        horizon, lock_days, target_mult = "1Y", 90, 1.35
+    elif prof_g >= 20:
+        horizon, lock_days, target_mult = "6M", 60, 1.25
+    else:
+        horizon, lock_days, target_mult = "3M", 30, 1.16
 
     if pe > 38 or peg > 1.5:
-        score -= 8
-        red_flags.append(f"Valuation stretch: P/E {pe}x, PEG {peg} (above 38x P/E or 1.5 PEG limit)")
+        score -= 6
+        assumptions.append(f"Valuation stretch (P/E {pe}x, PEG {peg}) requires sustained >20% quarterly EPS delivery")
 
     fair_pe = min(38.0, max(18.0, roce * 0.95))
     eps_est = (cmp_val / pe) if pe > 0 else 0.0
-    ceiling_price = round(eps_est * fair_pe, 2) if eps_est > 0 else cmp_val
+    ceiling_price = round(eps_est * fair_pe, 2) if eps_est > 0 else round(cmp_val * target_mult, 2)
+    stop_loss = round(min(dma_200 * 0.98, cmp_val * 0.89), 2) if dma_200 > 0 else round(cmp_val * 0.89, 2)
+
+    final_conf = max(15, min(95, score))
+    verdict = "READY" if (final_conf >= 75 and not red_flags) else ("READY_WITH_CONDITIONS" if final_conf >= 62 else "NOT_READY_YET")
 
     bull_thesis = (
-        f"[Quant Audit Mode] {symbol} (MCap ₹{round(mcap):,} Cr) operates at {opm}% OPM and {roce}% ROCE "
+        f"[Rulebook v2.0 | {horizon} Horizon] {symbol} (MCap ₹{round(mcap):,} Cr) operates at {opm}% OPM and {roce}% ROCE "
         f"with YoY sales/profit growth of {sales_g}%/{prof_g}% and CFO/PAT conversion of {cfo_pat}x."
     )
     if extra_context:
         bull_thesis += f" Context: {extra_context}"
 
     mos_text = (
-        f"Current P/E {pe}x (PEG {peg}) vs fair institutional multiple {round(fair_pe, 1)}x. "
-        f"{'Favorable Margin of Safety' if ceiling_price > cmp_val else 'Limited valuation cushion at current CMP'}."
+        f"Recommended Horizon: {horizon} (Do-Not-Touch Lock: {lock_days}d). Current P/E {pe}x (PEG {peg}) vs fair multiple {round(fair_pe, 1)}x. "
+        f"Structural SL: ₹{stop_loss} | Horizon Target: ₹{round(cmp_val * target_mult, 2)}."
     )
 
     return {
+        "verdict": verdict,
+        "recommended_horizon": horizon,
+        "do_not_touch_days": lock_days,
         "bull_thesis": bull_thesis,
-        "red_flags": red_flags if red_flags else ["No quantitative forensic red flags detected across 16 filters"],
+        "observed_facts": observed_facts,
+        "assumptions_to_verify": assumptions if assumptions else ["Sustained quarterly order book and margin stability"],
+        "red_flags": red_flags if red_flags else ["No quantitative forensic red flags detected under Rulebook v2.0"],
         "key_triggers": triggers if triggers else ["Monitor quarterly OPM expansion and CFO conversion"],
+        "invalidation_trigger": f"Daily close below ₹{stop_loss} or quarterly CFO/PAT deterioration",
         "valuation_ceiling": f"₹{ceiling_price:,.2f} (at {round(fair_pe, 1)}x normalized P/E)",
         "mos_assessment": mos_text,
-        "confidence": max(15, min(95, score)),
+        "confidence": final_conf,
     }
 
 
@@ -251,20 +296,20 @@ async def deep_forensic_audit(
     prior_dossier: Optional[str] = None,
     extra_context: str = "",
 ) -> Dict[str, Any]:
-    """[F3] Deep Audit – Groq Llama-3.3-70B -> SambaNova Llama-3.3-70B -> xAI Grok -> Deterministic Fallback."""
+    """[F3] Deep Audit – Groq -> SambaNova -> xAI Grok -> Deterministic Rulebook v2.0 Fallback."""
     context = f"Symbol: {symbol}\nFinancial snapshot:\n{json.dumps(financials, indent=2)}\n"
     if prior_dossier:
         context += f"\nPrior dossier (for comparison):\n{prior_dossier}\n"
     if extra_context:
         context += f"\nAdditional notes / filings:\n{extra_context}\n"
 
-    # 1. Primary: Groq Llama-3.3-70B-Versatile
+    # 1. Primary: Groq
     try:
         return await _call_groq_json(CIO_FORENSIC_SYSTEM, context, temperature=0.15)
     except Exception:
         pass
 
-    # 2. Secondary: SambaNova Llama-3.3-70B-Instruct
+    # 2. Secondary: SambaNova
     try:
         return await _call_sambanova_json(CIO_FORENSIC_SYSTEM, context, temperature=0.15)
     except Exception:
@@ -283,7 +328,7 @@ async def deep_forensic_audit(
             except Exception:
                 continue
 
-    # 4. Final Safety Net: Deterministic Quantitative Audit
+    # 4. Final Safety Net: Deterministic Rulebook v2.0 Audit
     return _deterministic_forensic_dossier(symbol, financials, extra_context)
 
 
