@@ -477,6 +477,56 @@ export default function ChaAiPmsTechWorkstation() {
   const [loginPass, setLoginPass] = useState<string>("");
   const [loginError, setLoginError] = useState<string>("");
   const [loginSubmitting, setLoginSubmitting] = useState<boolean>(false);
+  const [liveCoreRules, setLiveCoreRules] = useState<any[]>([]);
+  const [ruleProposals, setRuleProposals] = useState<any[]>([]);
+  const [ruleFeedbackInput, setRuleFeedbackInput] = useState("");
+  const [ruleProposing, setRuleProposing] = useState(false);
+
+  const fetchLiveRulesAndProposals = async () => {
+    try {
+      const res = await fetch(`${ENGINE_URL}/rules/live`);
+      if (res.ok) {
+        const data = await res.json();
+        setLiveCoreRules(data.active_rules || []);
+        setRuleProposals(data.pending_proposals || []);
+      }
+    } catch {}
+  };
+
+  const handleProposeRuleFromFeedback = async () => {
+    if (!ruleFeedbackInput.trim()) return;
+    setRuleProposing(true);
+    try {
+      const res = await fetch(`${ENGINE_URL}/rules/propose`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          category: "FORENSIC",
+          title: "Manager Feedback Calibration",
+          feedback_context: ruleFeedbackInput.trim(),
+        }),
+      });
+      if (res.ok) {
+        setRuleFeedbackInput("");
+        await fetchLiveRulesAndProposals();
+      }
+    } finally {
+      setRuleProposing(false);
+    }
+  };
+
+  const handleResolveRuleProposal = async (proposalId: string, decision: "APPROVED" | "REJECTED") => {
+    try {
+      const res = await fetch(`${ENGINE_URL}/rules/proposals/${proposalId}/resolve`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ decision }),
+      });
+      if (res.ok) {
+        await fetchLiveRulesAndProposals();
+      }
+    } catch {}
+  };
 
   const getOrCreateDeviceId = () => {
     if (typeof window === "undefined") return "";
@@ -3695,6 +3745,93 @@ if (authChecking) {
             </div>
           </div>
         )}
+        {/* HUMAN-IN-THE-LOOP CORE RULEBOOK & PERMISSION GATE */}
+          <div id="RULEBOOK-GATE" className="cha-panel" style={{ display: "flex", flexDirection: "column", gap: 12, border: ruleProposals.length > 0 ? "1px solid #F59E0B" : "1px solid #1E293B" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+              <span style={{ fontSize: 11, fontWeight: 800, color: ruleProposals.length > 0 ? "#F59E0B" : "#38BDF8" }}>
+                CORE TRADING RULEBOOK v2.x // PENDING PERMISSION REQUESTS ({ruleProposals.length})
+              </span>
+              <button onClick={fetchLiveRulesAndProposals} className="cha-btn cha-btn-ghost" style={{ padding: "4px 10px", fontSize: 10 }}>
+                ↻ SYNC RULES
+              </button>
+            </div>
+
+            {/* PENDING AI RULE PROPOSALS (REQUIRES EXPLICIT APPROVAL) */}
+            {ruleProposals.length > 0 && (
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                {ruleProposals.map((prop) => (
+                  <div key={prop.id} style={{ background: "rgba(245, 158, 11, 0.10)", border: "1px solid #F59E0B", borderRadius: 6, padding: 12, display: "flex", flexDirection: "column", gap: 6 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
+                      <strong style={{ color: "#F59E0B", fontSize: 12 }}>
+                        ⚠ AI PERMISSION REQUEST: {prop.proposed_title} ({prop.proposed_category})
+                      </strong>
+                      <span style={{ fontSize: 10, color: "#94A3B8" }}>SOURCE: {prop.trigger_source}</span>
+                    </div>
+                    {prop.current_statement && (
+                      <div style={{ fontSize: 11, color: "#94A3B8" }}>
+                        <strong>Current Rule:</strong> {prop.current_statement}
+                      </div>
+                    )}
+                    <div style={{ fontSize: 12, color: "#10B981" }}>
+                      <strong>Proposed Update:</strong> {prop.proposed_statement}
+                    </div>
+                    <div style={{ fontSize: 11, color: "#CBD5E1" }}>
+                      <strong>AI Reasoning:</strong> {prop.ai_reasoning}
+                    </div>
+                    <div style={{ display: "flex", gap: 8, marginTop: 4 }}>
+                      <button
+                        onClick={() => handleResolveRuleProposal(prop.id, "APPROVED")}
+                        className="cha-btn cha-btn-green"
+                        style={{ padding: "5px 12px", fontSize: 11, fontWeight: 800 }}
+                      >
+                        ✅ GRANT PERMISSION &amp; UPDATE RULEBOOK
+                      </button>
+                      <button
+                        onClick={() => handleResolveRuleProposal(prop.id, "REJECTED")}
+                        className="cha-btn cha-btn-ghost"
+                        style={{ padding: "5px 12px", fontSize: 11, color: "#F87171", borderColor: "#F87171" }}
+                      >
+                        ✖ DENY
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* DIRECT FEEDBACK -> AI RULE PROPOSAL GENERATOR */}
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <input
+                type="text"
+                value={ruleFeedbackInput}
+                onChange={(e) => setRuleFeedbackInput(e.target.value)}
+                placeholder="Give trading feedback (e.g., Avoid high-PE capital goods stocks when VIX > 17)..."
+                style={{ flex: 1, minWidth: 240, background: "#070B14", border: "1px solid #334155", color: "#E2E8F0", padding: "8px 10px", borderRadius: 6, fontSize: 12 }}
+              />
+              <button
+                onClick={handleProposeRuleFromFeedback}
+                disabled={ruleProposing || !ruleFeedbackInput.trim()}
+                className="cha-btn cha-btn-green"
+                style={{ padding: "8px 14px", fontSize: 11 }}
+              >
+                {ruleProposing ? "DRAFTING PROPOSAL..." : "+ PROPOSE RULE UPDATE"}
+              </button>
+            </div>
+
+            {/* ACTIVE LIVE SUPABASE RULES LIST */}
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: 8 }}>
+              {liveCoreRules.map((r) => (
+                <div key={r.rule_code} style={{ background: "#070B14", border: "1px solid #1E293B", borderRadius: 6, padding: 10, fontSize: 11.5 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", color: "#38BDF8", fontWeight: 700, fontSize: 10.5, marginBottom: 4 }}>
+                    <span>{r.rule_code}</span>
+                    <span>v{r.version || 1} • {r.category}</span>
+                  </div>
+                  <div style={{ fontWeight: 700, color: "#E2E8F0", marginBottom: 2 }}>{r.rule_title}</div>
+                  <div style={{ color: "#94A3B8", fontSize: 11 }}>{r.rule_statement}</div>
+                </div>
+              ))}
+            </div>
+          </div>
 
         {/* ==================== INTERACTIVE UNIVERSAL CLI SHELL ==================== */}
         <section className="cha-console">
