@@ -428,7 +428,36 @@ async def _fetch_learned_precedents() -> str:
     except Exception:
         pass
     return ""
-
+    
+async def _fetch_live_core_rules() -> str:
+    """Loads active human-approved rules from Supabase core_trading_rules."""
+    sb_url = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
+    sb_key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+    if not sb_url or not sb_key:
+        return ""
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            resp = await client.get(
+                f"{sb_url}/rest/v1/core_trading_rules",
+                params={
+                    "select": "rule_code,category,rule_title,rule_statement,numeric_threshold,version",
+                    "is_active": "eq.true",
+                    "order": "category.asc,rule_code.asc",
+                },
+                headers={"apikey": sb_key, "Authorization": f"Bearer {sb_key}"},
+            )
+            if resp.status_code == 200:
+                rows = resp.json() or []
+                if rows:
+                    lines = "\n".join(
+                        f"- [{r.get('rule_code')} v{r.get('version', 1)} | {r.get('category')}]: {r.get('rule_statement')}"
+                        for r in rows
+                        if r.get("rule_statement")
+                    )
+                    return f"\n\nLIVE HUMAN-APPROVED CORE RULEBOOK (Enforce these exact thresholds & rules strictly):\n{lines}\n"
+    except Exception:
+        pass
+    return ""
 
 async def run_stage1_gemini_forensic(
     feed_items: List[Dict[str, Any]],
@@ -441,6 +470,7 @@ async def run_stage1_gemini_forensic(
             "market_pulse_summary": f"Fetched {len(feed_items)} live headlines. Add GROQ_API_KEY or GEMINI_API_KEY in Vercel.",
             "candidates": [],
         }
+    live_core_rules = await _fetch_live_core_rules()
 
     system_prompt = (
         "You are Stage-1 Police & Defense Lawyer (Quantitative & Forensic Triage) for Cha-AI PMS Tech (Indian NSE/BSE Direct Equity Desk). "
@@ -575,6 +605,7 @@ async def run_stage2_grok_cio(stage1_dossier: Dict[str, Any]) -> Dict[str, Any]:
         }
 
     learned_precedents = await _fetch_learned_precedents()
+    live_core_rules = await _fetch_live_core_rules()
 
     system_prompt = (
         "You are Chief Investment Officer & Final Judge (Stage-2) for Cha-AI PMS Tech (Indian NSE/BSE Direct Equity Desk). "
