@@ -672,6 +672,55 @@ export default function ChaAiPmsTechWorkstation() {
   const [ordThesis, setOrdThesis] = useState("");
 
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [sellingId, setSellingId] = useState<string | null>(null);
+  const [sellQty, setSellQty] = useState<string>("");
+  const [sellPrice, setSellPrice] = useState<string>("");
+  const [sellNote, setSellNote] = useState<string>("");
+  const [submittingSell, setSubmittingSell] = useState<boolean>(false);
+
+  const startPartialSell = (h: any) => {
+    setEditingId(null);
+    setSellingId(h.id);
+    setSellQty(String(Math.max(1, Math.floor(Number(h.quantity || 1) * 0.25))));
+    setSellPrice(String(h.cmp || h.avg_buy_price || ""));
+    setSellNote("");
+  };
+
+  const executePartialSell = async (h: any) => {
+    const qtyNum = Number(sellQty);
+    const priceNum = Number(sellPrice);
+    if (!qtyNum || qtyNum <= 0 || qtyNum > Number(h.quantity)) {
+      alert(`Enter valid quantity between 1 and ${h.quantity}`);
+      return;
+    }
+    if (!priceNum || priceNum <= 0) {
+      alert("Enter valid sell price");
+      return;
+    }
+    setSubmittingSell(true);
+    try {
+      const res = await fetch(`${QUANT_API}/portfolio/partial-sell/${h.id}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sell_qty: qtyNum,
+          sell_price: priceNum,
+          note: sellNote.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        alert(data.detail || "Partial sell failed");
+      } else {
+        setSellingId(null);
+        await fetchPmsSummary();
+      }
+    } catch (e: any) {
+      alert(`Sell Error: ${e.message}`);
+    } finally {
+      setSubmittingSell(false);
+    }
+  };
   const [editQty, setEditQty] = useState("");
   const [editBuy, setEditBuy] = useState("");
   const [editSl, setEditSl] = useState("");
@@ -1971,6 +2020,18 @@ export default function ChaAiPmsTechWorkstation() {
                   <div style={{ color: "#94A3B8" }}>Invested: <strong style={{ color: "#E2E8F0" }}>₹{pms.summary.invested_value.toLocaleString("en-IN")}</strong></div>
                   <div style={{ color: "#94A3B8" }}>Dry Cash: <strong style={{ color: "#10B981" }}>₹{pms.summary.cash_available.toLocaleString("en-IN")}</strong></div>
                   <div style={{ color: "#94A3B8" }}>
+                    Booked (Realized) P&amp;L:{" "}
+                    <strong style={{ color: ((pms.summary as any).realized_pnl ?? 0) >= 0 ? "#10B981" : "#F43F5E" }}>
+                      {((pms.summary as any).realized_pnl ?? 0) >= 0 ? "+" : ""}₹{((pms.summary as any).realized_pnl ?? 0).toLocaleString("en-IN")}
+                    </strong>
+                  </div>
+                  <div style={{ color: "#94A3B8" }}>
+                    Net Total P&amp;L (Booked + Live):{" "}
+                    <strong style={{ color: (((pms.summary as any).net_total_pnl ?? pms.summary.unrealized_pnl) ?? 0) >= 0 ? "#10B981" : "#F43F5E" }}>
+                      {(((pms.summary as any).net_total_pnl ?? pms.summary.unrealized_pnl) ?? 0) >= 0 ? "+" : ""}₹{(((pms.summary as any).net_total_pnl ?? pms.summary.unrealized_pnl) ?? 0).toLocaleString("en-IN")}
+                    </strong>
+                  </div>
+                  <div style={{ color: "#94A3B8" }}>
                     Today&apos;s P&amp;L:{" "}
                     <strong style={{ color: (pms.summary.day_pnl ?? 0) >= 0 ? "#10B981" : "#F43F5E" }}>
                       {(pms.summary.day_pnl ?? 0) >= 0 ? "+" : ""}₹{(pms.summary.day_pnl ?? 0).toLocaleString("en-IN")} ({pms.summary.day_pnl_pct ?? 0}%)
@@ -2029,8 +2090,11 @@ export default function ChaAiPmsTechWorkstation() {
                 </div>
               ) : (
                 <div className="cha-holdings-grid">
-                  {pms.holdings.map((h) => {
+                  {pms.holdings.map((h: any) => {
                     const isFocused = focusedItemId === String(h.symbol || "").toUpperCase();
+                    const previewBookedPnl = sellingId === h.id
+                      ? Math.round(((Number(sellPrice) || 0) - Number(h.avg_buy_price || 0)) * (Number(sellQty) || 0) * 100) / 100
+                      : 0;
                     return (
                       <div
                         id={`focus-${String(h.symbol || "").toUpperCase()}`}
@@ -2052,10 +2116,15 @@ export default function ChaAiPmsTechWorkstation() {
                           <div>
                             <strong style={{ color: "#38BDF8", fontSize: 15 }}>{h.symbol}</strong>
                             <span style={{ color: "#94A3B8", fontSize: 11, marginLeft: 8 }}>QTY {h.quantity} @ ₹{h.avg_buy_price}</span>
+                            {Number(h.realized_pnl || 0) !== 0 && (
+                              <div style={{ fontSize: 10, color: Number(h.realized_pnl) >= 0 ? "#10B981" : "#F43F5E", marginTop: 2 }}>
+                                Booked on {h.symbol}: {Number(h.realized_pnl) >= 0 ? "+" : ""}₹{Number(h.realized_pnl).toLocaleString("en-IN")}
+                              </div>
+                            )}
                           </div>
                           <div style={{ textAlign: "right" }}>
                             <div style={{ color: h.pnl >= 0 ? "#10B981" : "#F43F5E", fontSize: 13, fontWeight: 700 }}>
-                              Total: {h.pnl >= 0 ? "+" : ""}₹{h.pnl.toLocaleString("en-IN")} ({h.pnl_pct}%)
+                              Open: {h.pnl >= 0 ? "+" : ""}₹{h.pnl.toLocaleString("en-IN")} ({h.pnl_pct}%)
                             </div>
                             <div style={{ color: (h.day_pnl ?? 0) >= 0 ? "#10B981" : "#F43F5E", fontSize: 11, fontWeight: 700 }}>
                               Today: {(h.day_pnl ?? 0) >= 0 ? "+" : ""}₹{(h.day_pnl ?? 0).toLocaleString("en-IN")} ({h.day_pnl_pct ?? 0}%)
@@ -2063,7 +2132,31 @@ export default function ChaAiPmsTechWorkstation() {
                           </div>
                         </div>
 
-                        {editingId === h.id ? (
+                        {sellingId === h.id ? (
+                          <div style={{ display: "flex", flexDirection: "column", gap: 6, background: "#0C1016", padding: 8, borderRadius: 4, border: "1px solid #F59E0B" }}>
+                            <div style={{ fontSize: 10, fontWeight: 700, color: "#F59E0B" }}>PARTIAL TRIM / BOOK PROFIT ({h.symbol} — MAX {h.quantity} QTY)</div>
+                            <div style={{ display: "grid", gridTemplateColumns: "repeat(2, 1fr)", gap: 6 }}>
+                              <div>
+                                <span style={{ fontSize: 9, color: "#64748B" }}>QTY TO SELL</span>
+                                <input type="number" min={1} max={h.quantity} value={sellQty} onChange={(e) => setSellQty(e.target.value)} className="cha-field" />
+                              </div>
+                              <div>
+                                <span style={{ fontSize: 9, color: "#64748B" }}>SELL PRICE (₹)</span>
+                                <input type="number" step="0.01" value={sellPrice} onChange={(e) => setSellPrice(e.target.value)} className="cha-field" />
+                              </div>
+                            </div>
+                            <input placeholder="Trim reason (e.g. >10% cap trim / partial profit booking)..." value={sellNote} onChange={(e) => setSellNote(e.target.value)} className="cha-field" />
+                            <div style={{ fontSize: 11, color: previewBookedPnl >= 0 ? "#10B981" : "#F43F5E", fontWeight: 700 }}>
+                              Est. Booked P&amp;L: {previewBookedPnl >= 0 ? "+" : ""}₹{previewBookedPnl.toLocaleString("en-IN")} | Remaining Qty: {Math.max(0, Number(h.quantity) - (Number(sellQty) || 0))}
+                            </div>
+                            <div style={{ display: "flex", gap: 6 }}>
+                              <button onClick={() => executePartialSell(h)} disabled={submittingSell} className="cha-btn cha-btn-amber" style={{ flex: 1 }}>
+                                {submittingSell ? "BOOKING..." : "CONFIRM SELL"}
+                              </button>
+                              <button onClick={() => setSellingId(null)} className="cha-btn cha-btn-ghost">CANCEL</button>
+                            </div>
+                          </div>
+                        ) : editingId === h.id ? (
                           <div style={{ display: "flex", flexDirection: "column", gap: 6, background: "#0C1016", padding: 8, borderRadius: 4, border: "1px solid #38BDF8" }}>
                             <div style={{ display: "grid", gridTemplateColumns: "repeat(2, 1fr)", gap: 6 }}>
                               <div>
@@ -2098,11 +2191,12 @@ export default function ChaAiPmsTechWorkstation() {
                               <div><span style={{ fontSize: 9, color: "#64748B", display: "block" }}>TARGET</span><strong style={{ color: "#10B981" }}>₹{h.target_price || "0"}</strong></div>
                             </div>
                             {h.risk_flag && <div style={{ color: "#F43F5E", fontSize: 10, fontWeight: 700 }}>⚠ RISK FLAG: {h.risk_flag}</div>}
-                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", paddingTop: 6, borderTop: "1px solid #141C27", gap: 6 }}>
-                              <span style={{ fontSize: 10, color: "#64748B", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{h.thesis_note || "No thesis note"}</span>
+                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", paddingTop: 6, borderTop: "1px solid #141C27", gap: 6, flexWrap: "wrap" }}>
+                              <span style={{ fontSize: 10, color: "#64748B", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: "45%" }}>{h.thesis_note || "No thesis note"}</span>
                               <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
                                 <button onClick={() => startEditHolding(h)} className="cha-btn cha-btn-audit">EDIT SL/TGT</button>
-                                <button onClick={() => closePosition(h)} className="cha-btn cha-btn-exit">EXIT @ CMP</button>
+                                <button onClick={() => startPartialSell(h)} className="cha-btn cha-btn-amber">TRIM / SELL</button>
+                                <button onClick={() => closePosition(h)} className="cha-btn cha-btn-exit">FULL EXIT</button>
                               </div>
                             </div>
                           </>
@@ -2113,9 +2207,31 @@ export default function ChaAiPmsTechWorkstation() {
                 </div>
               )}
             </div>
+
+            {/* REALIZED P&L TRADE LEDGER */}
+            {Array.isArray((pms as any).trade_history) && (pms as any).trade_history.length > 0 && (
+              <div className="cha-panel" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                <div style={{ fontSize: 11, fontWeight: 700, color: "#10B981" }}>
+                  BOOKED P&amp;L LEDGER ({(pms as any).trade_history.length} EXECUTIONS)
+                </div>
+                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                  {(pms as any).trade_history.map((tr: any) => (
+                    <div key={tr.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", background: "#07090C", border: "1px solid #1E293B", borderRadius: 4, padding: "8px 10px", fontSize: 11 }}>
+                      <div>
+                        <strong style={{ color: "#38BDF8" }}>{tr.symbol}</strong>
+                        <span style={{ color: "#94A3B8", marginLeft: 8 }}>{tr.action} • {tr.qty_sold} sh @ ₹{tr.sell_price} (Buy ₹{tr.avg_buy_price})</span>
+                        {tr.note && <div style={{ color: "#64748B", fontSize: 10, marginTop: 2 }}>{tr.note}</div>}
+                      </div>
+                      <strong style={{ color: Number(tr.realized_pnl) >= 0 ? "#10B981" : "#F43F5E", fontSize: 12 }}>
+                        {Number(tr.realized_pnl) >= 0 ? "+" : ""}₹{Number(tr.realized_pnl).toLocaleString("en-IN")}
+                      </strong>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </>
         )}
-
         {/* ==================== [F3] FORENSIC AUDIT LAB ==================== */}
         {activeTab === "AUDIT" && (
           <div className="cha-audit-grid">
