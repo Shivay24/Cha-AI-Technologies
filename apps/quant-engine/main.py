@@ -2152,208 +2152,377 @@ async def run_cron_scan(authorization: Optional[str] = Header(None)):
 
 
 
-@app.post("/research/audit-my-pms")
-async def one_click_audit_all_pms_holdings(owner_id: str = "00000000-0000-0000-0000-000000000001"):
+HORIZON_DAYS_MAP = {
+    "1M": 30,
+    "3M": 90,
+    "6M": 180,
+    "9M": 270,
+    "1Y": 365,
+}
+
+
+class HorizonStressTestRequest(BaseModel):
+    symbol: str
+    recommended_horizon: str = "3M"
+    chosen_horizon: str = "1Y"
+    catalyst: str = ""
+
+
+class ResearchLockRequest(BaseModel):
+    symbol: str
+    company_name: str = ""
+    recommended_horizon: str = "1Y"
+    selected_horizon: str = "1Y"
+    entry_price: float
+    stop_loss: float
+    target_price: float
+    verdict: str = "READY"
+    thesis_summary: str = ""
+    observed_facts: List[str] = []
+    assumptions_to_verify: List[str] = []
+    invalidation_condition: str = ""
+    horizon_override_warning: str = ""
+
+
+class ResearchDebriefRequest(BaseModel):
+    exit_price: Optional[float] = None
+    status: str = "CLOSED"  # CLOSED | SL_HIT | TARGET_HIT | HORIZON_EXPIRED
+    debrief_note: str
+
+
+@app.post("/research/horizon-stress-test")
+async def run_horizon_stress_test(req: HorizonStressTestRequest):
     """
-    One-Click Whole-PMS Forensic Audit (Zero DB Writes):
-    1. Automatically fetches all open holdings from Supabase pms_positions.
-    2. Pulls live NSE price + Screener.in fundamentals for each stock.
-    3. Runs Police (Hard Rules) -> Lawyer (Context) -> Judge (Grok/Gemini)
-       to tell you plainly which holdings are genuine compounders vs fishy/weak.
+    Audits the risk of overriding the AI's recommended holding horizon
+    (e.g., AI recommended 2M-3M momentum, but user wants to hold 1Y).
     """
-    pms_snap = await get_pms_summary(owner_id)
-    holdings = pms_snap.get("holdings") or []
-    summary = pms_snap.get("summary") or {}
-    cfg = pms_snap.get("config") or {}
+    sym = req.symbol.replace(".NS", "").strip().upper()
+    rec_h = req.recommended_horizon.strip().upper()
+    cho_h = req.chosen_horizon.strip().upper()
 
-    if not holdings:
-        return {
-            "status": "NO_OPEN_HOLDINGS",
-            "message": "No OPEN positions found in pms_positions for this owner_id.",
-            "summary": summary,
-        }
+    st = await _get_live_stock_snapshot(sym)
+    if not st:
+        raise HTTPException(status_code=404, detail=f"Could not fetch live snapshot for {sym}")
 
-    corpus = float(summary.get("total_corpus") or 10000000.0)
-    max_wt_pct = float(cfg.get("max_stock_weight_pct") or 10.0)
-    risk_pct = float(cfg.get("risk_per_trade_pct") or 1.5)
+    cmp_val = float(st.get("current_price") or 0.0)
+    dma_50 = float(st.get("dma_50") or cmp_val)
+    dma_200 = float(st.get("dma_200") or cmp_val)
+    roce = float(st.get("roce") or 0.0)
+    pe = float(st.get("pe") or 0.0)
+    peg = float(st.get("peg") or 0.0)
+    cfo = float(st.get("cfo_last_year") or 0.0)
+    pat = float(st.get("pat_last_year") or 0.0)
+    cfo_pat = round(cfo / pat, 2) if pat > 0 else 0.0
 
-    # 1. Fetch live Screener + Yahoo fundamentals for all holdings in parallel
-    syms = [str(h["symbol"]).replace(".NS", "").strip().upper() for h in holdings]
-    snaps = await asyncio.gather(*[_get_live_stock_snapshot(s) for s in syms])
-    snap_map = {s: data for s, data in zip(syms, snaps) if data}
+    # Horizon-calibrated SL & Target
+    if cho_h in ("1M", "3M"):
+        calibrated_sl = round(min(dma_50 * 0.98, cmp_val * 0.93), 2)
+        target_mult = 1.14 if cho_h == "1M" else 1.20
+    elif cho_h == "6M":
+        calibrated_sl = round(cmp_val * 0.90, 2)
+        target_mult = 1.26
+    else:
+        calibrated_sl = round(min(dma_200 * 0.98, cmp_val * 0.89), 2)
+        target_mult = 1.35
+
+    calibrated_target = round(cmp_val * target_mult, 2)
 
     from auto_news_engine import _build_providers, _call_gemini_direct, _call_openai_compat
     providers = _build_providers()
 
-    judge_system_prompt = (
-        "You are an Institutional Forensic Auditor & Portfolio Judge auditing a real stock holding in a PMS.\n"
-        "Your job is to tell the fund manager honestly whether this stock is genuinely strong or if something is fishy/weak.\n"
-        "Check:\n"
-        "1. Accounting quality: Is CFO/PAT >= 0.70? Is Other Income > 15% of PBT (inflated profits)? Is Promoter Pledge > 0%?\n"
-        "2. Trend & Structural Risk: Is CMP holding above 200-DMA or breaking down?\n"
-        "3. Valuation vs Growth: Is P/E and PEG justified by ROCE and YoY Sales/Profit growth?\n"
-        "4. Position Management: Should the manager HOLD, ADD, TRIM, or EXIT?\n"
+    sys_prompt = (
+        "You are an Institutional Risk Judge auditing a Horizon Override on an Indian NSE/BSE stock.\n"
+        "The system recommended one holding timeframe, and the portfolio manager wants to hold for a DIFFERENT timeframe.\n"
+        "Explain concretely what risks, valuation de-rating, earnings decay, or stop-loss adjustments occur under the manager's chosen horizon.\n"
         "Reply ONLY in strict JSON:\n"
         "{\n"
-        '  "final_judgment": "GENUINE_COMPOUNDER | HOLD_WITH_CAUTION | FISHY_OR_WEAK | EXIT_NOW",\n'
-        '  "recommended_action": "HOLD | ADD_ON_DIPS | TRIM_OVERWEIGHT | TIGHTEN_SL | EXIT",\n'
-        '  "what_is_working": ["1-2 concrete strengths backed by numbers"],\n'
-        '  "anything_fishy_or_risky": ["Exact forensic red flag, accounting quirk, or NONE"],\n'
-        '  "plain_english_verdict": "2 crisp sentences telling the manager the exact truth about this holding"\n'
+        '  "override_risk_level": "LOW | MODERATE | HIGH | CRITICAL",\n'
+        '  "horizon_fit_verdict": "1-sentence blunt verdict on whether the chosen horizon works",\n'
+        '  "key_risks_of_override": ["Specific risk 1 backed by P/E/PEG/ROCE/DMA", "Specific risk 2"],\n'
+        '  "required_adjustments": "Exact SL/position-sizing adjustment needed if proceeding"\n'
         "}"
     )
+    payload = {
+        "symbol": sym,
+        "system_recommended_horizon": rec_h,
+        "user_chosen_horizon": cho_h,
+        "catalyst": req.catalyst,
+        "metrics": {
+            "cmp": cmp_val,
+            "dma_50": dma_50,
+            "dma_200": dma_200,
+            "roce": roce,
+            "pe": pe,
+            "peg": peg,
+            "cfo_pat": cfo_pat,
+        },
+        "calibrated_levels_for_chosen_horizon": {
+            "stop_loss": calibrated_sl,
+            "target": calibrated_target,
+        },
+    }
 
-    async def _audit_one_holding(client: httpx.AsyncClient, h: Dict[str, Any]) -> Dict[str, Any]:
-        sym = str(h["symbol"]).replace(".NS", "").strip().upper()
-        qty = int(h.get("quantity") or 0)
-        avg_buy = float(h.get("avg_buy_price") or 0.0)
-        cmp_val = float(h.get("cmp") or avg_buy)
-        curr_sl = float(h.get("stop_loss") or 0.0)
-        curr_tgt = float(h.get("target_price") or 0.0)
-        wt_pct = float(h.get("weight_pct") or 0.0)
-        pnl_pct = float(h.get("pnl_pct") or 0.0)
+    ai_review: Dict[str, Any] = {
+        "override_risk_level": "MODERATE" if rec_h != cho_h else "LOW",
+        "horizon_fit_verdict": f"Switching from {rec_h} to {cho_h} shifts structural stop-loss to ₹{calibrated_sl} and target to ₹{calibrated_target}.",
+        "key_risks_of_override": [
+            f"Valuation check: P/E is {pe}x with PEG {peg} and ROCE {roce}%",
+            f"CFO/PAT conversion stands at {cfo_pat}x",
+        ],
+        "required_adjustments": f"Use calibrated SL ₹{calibrated_sl} and cap exposure at 10% of corpus.",
+    }
 
-        st = snap_map.get(sym) or {}
-        dma_200 = float(st.get("dma_200") or 0.0)
-        dma_50 = float(st.get("dma_50") or 0.0)
-        roce = float(st.get("roce") or 0.0)
-        pe = float(st.get("pe") or 0.0)
-        peg = float(st.get("peg") or 0.0)
-        de = float(st.get("debt_to_equity") or 0.0)
-        pledge = float(st.get("promoter_pledge_pct") or 0.0)
-        sales_g = float(st.get("yoy_sales_growth") or 0.0)
-        prof_g = float(st.get("yoy_profit_growth") or 0.0)
-        cfo = float(st.get("cfo_last_year") or 0.0)
-        pat = float(st.get("pat_last_year") or 0.0)
-        other_inc = float(st.get("other_income") or 0.0)
-        pbt = float(st.get("pbt") or 1.0)
-
-        cfo_pat = round(cfo / pat, 2) if pat > 0 else 0.0
-        other_inc_pct = round((other_inc / pbt) * 100.0, 1) if pbt > 0 else 0.0
-
-        # Stage 1: Police Charge Sheet (Deterministic Rulebook v2.0 Flags)
-        police_flags: List[str] = []
-        if wt_pct > max_wt_pct:
-            police_flags.append(f"OVERWEIGHT: {wt_pct}% of corpus (exceeds {max_wt_pct}% cap)")
-        if dma_200 > 0 and cmp_val < dma_200:
-            pct_below = round(((dma_200 - cmp_val) / dma_200) * 100.0, 1)
-            police_flags.append(f"TREND_BREAK: Trading {pct_below}% below 200-DMA (₹{dma_200})")
-        if cfo_pat < 0.70 and pat > 0:
-            police_flags.append(f"CASH_CONVERSION_LAG: CFO/PAT is {cfo_pat} (below 0.70 standard)")
-        if other_inc_pct > 15.0:
-            police_flags.append(f"OTHER_INCOME_HEAVY: Other income is {other_inc_pct}% of PBT (>15% threshold)")
-        if pledge > 0:
-            police_flags.append(f"PROMOTER_PLEDGE: {pledge}% shares pledged")
-        if roce < 16.0 and roce > 0:
-            police_flags.append(f"LOW_ROCE: ROCE is {roce}% (<16% compounder floor)")
-        if de > 0.8:
-            police_flags.append(f"HIGH_DEBT: Debt/Equity is {de}")
-
-        # Stage 2: Lawyer Defense (Tier-3 Context Audit from snapshot)
-        lawyer_defense = st.get("tier3_reason") or (
-            "No forensic exceptions flagged by hard rules." if not police_flags else "Requires Judge review of growth context."
-        )
-
-        # 10%-Capped Ideal Position Sizing
-        structural_sl = round(min(dma_200 * 0.98, cmp_val * 0.89), 2) if dma_200 > 0 else round(cmp_val * 0.89, 2)
-        slippage = cmp_val * 0.0025
-        unit_risk = abs(cmp_val - structural_sl) + slippage
-        risk_budget = corpus * (risk_pct / 100.0)
-        qty_by_risk = int(risk_budget // unit_risk) if unit_risk > 0 else 1
-        qty_by_cap = int((corpus * (max_wt_pct / 100.0)) // cmp_val) if cmp_val > 0 else 1
-        ideal_max_qty = max(1, min(qty_by_risk, qty_by_cap))
-
-        # Stage 3: Judge Final Verdict
-        case_file = {
-            "symbol": sym,
-            "holding_metrics": {
-                "qty": qty,
-                "avg_buy": avg_buy,
-                "cmp": cmp_val,
-                "pnl_pct": pnl_pct,
-                "weight_pct": wt_pct,
-                "current_sl": curr_sl,
-                "suggested_200dma_sl": structural_sl,
-                "target": curr_tgt,
-                "thesis_note": h.get("thesis_note", ""),
-            },
-            "live_fundamentals": {
-                "roce_pct": roce,
-                "yoy_sales_growth_pct": sales_g,
-                "yoy_profit_growth_pct": prof_g,
-                "cfo_to_pat": cfo_pat,
-                "other_income_pct_of_pbt": other_inc_pct,
-                "pe": pe,
-                "peg": peg,
-                "debt_to_equity": de,
-                "promoter_pledge_pct": pledge,
-                "dma_50": dma_50,
-                "dma_200": dma_200,
-            },
-            "police_charge_sheet": police_flags if police_flags else ["CLEAN_SHEET"],
-            "lawyer_context_defense": lawyer_defense,
-        }
-
-        judge_verdict: Dict[str, Any] = {}
+    async with httpx.AsyncClient() as client:
         for prov_name, kind, endpoint, key, model in providers:
             try:
                 if kind == "gemini":
-                    judge_verdict = await _call_gemini_direct(
-                        client, key, model, judge_system_prompt, json.dumps(case_file), 0.1, 25.0
-                    )
+                    res = await _call_gemini_direct(client, key, model, sys_prompt, json.dumps(payload), 0.1, 22.0)
                 else:
-                    judge_verdict = await _call_openai_compat(
-                        client, endpoint, key, model, judge_system_prompt, json.dumps(case_file), 0.1, 25.0
-                    )
-                if judge_verdict:
-                    judge_verdict["_judge_model"] = f"{prov_name}/{model}"
+                    res = await _call_openai_compat(client, endpoint, key, model, sys_prompt, json.dumps(payload), 0.1, 22.0)
+                if res and "horizon_fit_verdict" in res:
+                    ai_review = res
                     break
             except Exception:
                 continue
 
-        return {
-            "symbol": sym,
-            "pnl_pct": pnl_pct,
-            "weight_pct": wt_pct,
-            "held_qty": qty,
-            "ideal_10pct_capped_qty": ideal_max_qty,
-            "cmp": cmp_val,
-            "avg_buy": avg_buy,
-            "dma_200": dma_200,
-            "current_sl": curr_sl,
-            "suggested_200dma_sl": structural_sl,
-            "key_ratios": {
-                "roce": roce,
-                "cfo_pat": cfo_pat,
-                "other_inc_pct_pbt": other_inc_pct,
-                "pe": pe,
-                "peg": peg,
-                "pledge": pledge,
-            },
-            "police_flags": police_flags if police_flags else ["NONE"],
-            "judge_verdict": judge_verdict,
-        }
-
-    async with httpx.AsyncClient() as client:
-        audited_holdings = await asyncio.gather(*[_audit_one_holding(client, h) for h in holdings])
-
-    # Portfolio-level scoreboard
-    verdict_counts = {
-        "GENUINE_COMPOUNDER": 0,
-        "HOLD_WITH_CAUTION": 0,
-        "FISHY_OR_WEAK": 0,
-        "EXIT_NOW": 0,
+    return {
+        "symbol": sym,
+        "recommended_horizon": rec_h,
+        "chosen_horizon": cho_h,
+        "calibrated_sl": calibrated_sl,
+        "calibrated_target": calibrated_target,
+        "stress_test": ai_review,
     }
-    for item in audited_holdings:
-        v = str((item.get("judge_verdict") or {}).get("final_judgment") or "HOLD_WITH_CAUTION").upper()
-        if v in verdict_counts:
-            verdict_counts[v] += 1
+
+
+@app.post("/research/lock-trade")
+async def lock_trade_to_research_sandbox(req: ResearchLockRequest):
+    """
+    Locks an AI-recommended setup into [F9] RESEARCH sandbox with 10%-capped sizing
+    and a Do-Not-Touch hold_until timestamp.
+    """
+    sym = req.symbol.replace(".NS", "").strip().upper()
+    sel_h = req.selected_horizon.strip().upper()
+    days = HORIZON_DAYS_MAP.get(sel_h, 365)
+
+    pms_snap = await get_pms_summary()
+    summary = pms_snap.get("summary") or {}
+    cfg = pms_snap.get("config") or {}
+    corpus = float(summary.get("total_corpus") or 10000000.0)
+    max_wt_pct = float(cfg.get("max_stock_weight_pct") or 10.0)
+    risk_pct = float(cfg.get("risk_per_trade_pct") or 1.5)
+
+    slippage = req.entry_price * 0.0025
+    unit_risk = abs(req.entry_price - req.stop_loss) + slippage
+    risk_budget = corpus * (risk_pct / 100.0)
+    qty_by_risk = int(risk_budget // unit_risk) if unit_risk > 0 else 1
+    qty_by_cap = int((corpus * (max_wt_pct / 100.0)) // req.entry_price) if req.entry_price > 0 else 1
+    capped_qty = max(1, min(qty_by_risk, qty_by_cap))
+
+    hold_until_dt = datetime.now(timezone.utc) + timedelta(days=days)
+
+    row = {
+        "symbol": sym,
+        "company_name": req.company_name or sym,
+        "recommended_horizon": req.recommended_horizon.upper(),
+        "selected_horizon": sel_h,
+        "entry_price": req.entry_price,
+        "stop_loss": req.stop_loss,
+        "target_price": req.target_price,
+        "recommended_qty": capped_qty,
+        "verdict": req.verdict,
+        "thesis_summary": req.thesis_summary,
+        "observed_facts": req.observed_facts,
+        "assumptions_to_verify": req.assumptions_to_verify,
+        "invalidation_condition": req.invalidation_condition,
+        "horizon_override_warning": req.horizon_override_warning,
+        "status": "ACTIVE",
+        "hold_until": hold_until_dt.isoformat(),
+    }
+
+    inserted = await _sb_request("POST", "research_sandbox_trades", json_body=row)
+    return {
+        "status": "LOCKED_TO_F9_RESEARCH",
+        "trade": inserted[0] if inserted else row,
+    }
+
+
+@app.get("/research/trades")
+async def get_research_sandbox_trades():
+    """
+    Fetches all [F9] RESEARCH sandbox trades, enriches ACTIVE trades with live NSE CMP,
+    flags SL_HIT / TARGET_HIT / HORIZON_EXPIRED, and computes AI hit-rate telemetry.
+    """
+    rows = await _sb_request(
+        "GET",
+        "research_sandbox_trades",
+        params={"select": "*", "order": "locked_at.desc", "limit": "50"},
+    ) or []
+
+    learned_rules = await _sb_request(
+        "GET",
+        "cio_learned_rules",
+        params={"select": "*", "order": "created_at.desc", "limit": "20"},
+    ) or []
+
+    active_syms = list({r["symbol"] for r in rows if r.get("status") == "ACTIVE"})
+    live_prices: Dict[str, float] = {}
+
+    if active_syms:
+        async def _fetch_cmp(client: httpx.AsyncClient, s: str):
+            try:
+                r = await client.get(f"https://query1.finance.yahoo.com/v8/finance/chart/{s}.NS?range=5d&interval=1d")
+                if r.status_code == 200:
+                    closes = [c for c in r.json()["chart"]["result"][0]["indicators"]["quote"][0]["close"] if c is not None]
+                    if closes:
+                        live_prices[s] = float(closes[-1])
+            except Exception:
+                pass
+
+        async with httpx.AsyncClient(timeout=5.0, headers={"User-Agent": "Mozilla/5.0"}, http2=False) as client:
+            await asyncio.gather(*[_fetch_cmp(client, s) for s in active_syms])
+
+    now_utc = datetime.now(timezone.utc)
+    enriched = []
+    wins = 0
+    closed_total = 0
+
+    for r in rows:
+        sym = r["symbol"]
+        entry = float(r.get("entry_price") or 0.0)
+        sl = float(r.get("stop_loss") or 0.0)
+        tgt = float(r.get("target_price") or 0.0)
+        status = r.get("status", "ACTIVE")
+
+        if status == "ACTIVE":
+            cmp_val = live_prices.get(sym, entry)
+            pnl_pct = round(((cmp_val - entry) / entry) * 100.0, 2) if entry > 0 else 0.0
+
+            alert_trigger = None
+            if sl > 0 and cmp_val <= sl:
+                alert_trigger = "SL_BREACHED_NEEDS_DEBRIEF"
+            elif tgt > 0 and cmp_val >= tgt:
+                alert_trigger = "TARGET_HIT_NEEDS_DEBRIEF"
+            elif r.get("hold_until"):
+                try:
+                    hu = datetime.fromisoformat(str(r["hold_until"]).replace("Z", "+00:00"))
+                    if now_utc >= hu:
+                        alert_trigger = "HORIZON_EXPIRED_NEEDS_DEBRIEF"
+                except Exception:
+                    pass
+
+            enriched.append({
+                **r,
+                "live_cmp": round(cmp_val, 2),
+                "live_pnl_pct": pnl_pct,
+                "alert_trigger": alert_trigger,
+            })
+        else:
+            closed_total += 1
+            pnl_val = float(r.get("pnl_pct") or 0.0)
+            if pnl_val > 0:
+                wins += 1
+            enriched.append({
+                **r,
+                "live_cmp": float(r.get("exit_price") or entry),
+                "live_pnl_pct": pnl_val,
+                "alert_trigger": None,
+            })
+
+    hit_rate = round((wins / closed_total) * 100.0, 1) if closed_total > 0 else 0.0
+    return {
+        "telemetry": {
+            "total_sandbox_trades": len(enriched),
+            "active_trades": sum(1 for x in enriched if x["status"] == "ACTIVE"),
+            "closed_trades": closed_total,
+            "ai_win_rate_pct": hit_rate,
+            "learned_rules_count": len(learned_rules),
+        },
+        "trades": enriched,
+        "learned_rules": learned_rules,
+    }
+
+
+@app.post("/research/debrief/{trade_id}")
+async def submit_research_post_trade_debrief(trade_id: str, req: ResearchDebriefRequest):
+    """
+    Logs a post-trade debrief on a [F9] RESEARCH trade, extracts an AI precedent rule,
+    and saves it to cio_learned_rules so Stage-2 Judge self-upgrades automatically.
+    """
+    rows = await _sb_request("GET", "research_sandbox_trades", params={"select": "*", "id": f"eq.{trade_id}"})
+    if not rows:
+        raise HTTPException(status_code=404, detail="Sandbox trade not found")
+
+    tr = rows[0]
+    sym = tr["symbol"]
+    entry = float(tr.get("entry_price") or 0.0)
+    exit_p = float(req.exit_price or entry)
+    pnl_pct = round(((exit_p - entry) / entry) * 100.0, 2) if entry > 0 else 0.0
+
+    from auto_news_engine import _build_providers, _call_gemini_direct, _call_openai_compat
+    providers = _build_providers()
+
+    sys_prompt = (
+        "You are the Chief Investment Officer updating your permanent Rulebook Precedent Memory after a completed trade.\n"
+        "Given the original thesis, recommended horizon, actual exit outcome, and the manager's post-trade debrief feedback,\n"
+        "extract ONE crisp, actionable rule (max 25 words) so the AI does not repeat horizon or forensic mistakes.\n"
+        'Reply strictly in JSON: {"extracted_rule": "..."}'
+    )
+    user_payload = {
+        "symbol": sym,
+        "recommended_horizon": tr.get("recommended_horizon"),
+        "selected_horizon": tr.get("selected_horizon"),
+        "entry_price": entry,
+        "exit_price": exit_p,
+        "realized_pnl_pct": pnl_pct,
+        "original_thesis": tr.get("thesis_summary"),
+        "manager_debrief_feedback": req.debrief_note,
+    }
+
+    extracted_rule = f"When auditing {sym}-like setups ({tr.get('selected_horizon')}), apply manager lesson: {req.debrief_note[:140]}"
+    async with httpx.AsyncClient() as client:
+        for prov_name, kind, endpoint, key, model in providers:
+            try:
+                if kind == "gemini":
+                    res = await _call_gemini_direct(client, key, model, sys_prompt, json.dumps(user_payload), 0.1, 20.0)
+                else:
+                    res = await _call_openai_compat(client, endpoint, key, model, sys_prompt, json.dumps(user_payload), 0.1, 20.0)
+                if res and res.get("extracted_rule"):
+                    extracted_rule = str(res["extracted_rule"]).strip()
+                    break
+            except Exception:
+                continue
+
+    updated = await _sb_request(
+        "PATCH",
+        "research_sandbox_trades",
+        params={"id": f"eq.{trade_id}"},
+        json_body={
+            "status": req.status.upper(),
+            "exit_price": exit_p,
+            "pnl_pct": pnl_pct,
+            "debrief_note": req.debrief_note,
+            "ai_lesson_extracted": extracted_rule,
+            "closed_at": datetime.now(timezone.utc).isoformat(),
+        },
+    )
+
+    await _sb_request(
+        "POST",
+        "cio_learned_rules",
+        json_body={
+            "symbol": sym,
+            "horizon_used": tr.get("selected_horizon"),
+            "outcome_summary": f"{req.status.upper()} ({pnl_pct:+.1f}%)",
+            "extracted_rule": extracted_rule,
+        },
+        prefer="return=minimal",
+    )
 
     return {
-        "mode": "ONE_CLICK_WHOLE_PMS_AUDIT (NO DB WRITES)",
-        "portfolio_summary": summary,
-        "verdict_scoreboard": verdict_counts,
-        "total_holdings_audited": len(audited_holdings),
-        "holdings_audit": audited_holdings,
+        "status": "DEBRIEF_LOGGED_AND_RULE_LEARNED",
+        "symbol": sym,
+        "pnl_pct": pnl_pct,
+        "extracted_rule": extracted_rule,
+        "trade": updated[0] if updated else {},
     }
-
