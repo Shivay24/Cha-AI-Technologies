@@ -3768,7 +3768,7 @@ if (authChecking) {
             </div>
           </div>
         )}
-        {/* HUMAN-IN-THE-LOOP CORE RULEBOOK & PERMISSION GATE */}
+      {activeTab === "RESEARCH" && (
           <div id="RULEBOOK-GATE" className="cha-panel" style={{ display: "flex", flexDirection: "column", gap: 12, border: ruleProposals.length > 0 ? "1px solid #F59E0B" : "1px solid #1E293B" }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
               <span style={{ fontSize: 11, fontWeight: 800, color: ruleProposals.length > 0 ? "#F59E0B" : "#38BDF8" }}>
@@ -3855,6 +3855,7 @@ if (authChecking) {
               ))}
             </div>
           </div>
+        )}
 
         {/* ==================== INTERACTIVE UNIVERSAL CLI SHELL ==================== */}
         <section className="cha-console">
