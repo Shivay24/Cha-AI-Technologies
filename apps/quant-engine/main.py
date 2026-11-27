@@ -2057,100 +2057,208 @@ async def run_cron_scan(authorization: Optional[str] = Header(None)):
 
 
 
-@app.post("/research/shadow-test")
-async def run_rulebook_shadow_test(payload: Dict[str, Any]):
-    symbol = str(payload.get("symbol", "FORCEMOT")).replace(".NS", "").strip().upper()
-    catalyst_note = str(payload.get("catalyst", "Quarterly earnings & order book update")).strip()
+@app.post("/research/audit-my-pms")
+async def one_click_audit_all_pms_holdings(owner_id: str = "00000000-0000-0000-0000-000000000001"):
+    """
+    One-Click Whole-PMS Forensic Audit (Zero DB Writes):
+    1. Automatically fetches all open holdings from Supabase pms_positions.
+    2. Pulls live NSE price + Screener.in fundamentals for each stock.
+    3. Runs Police (Hard Rules) -> Lawyer (Context) -> Judge (Grok/Gemini)
+       to tell you plainly which holdings are genuine compounders vs fishy/weak.
+    """
+    pms_snap = await get_pms_summary(owner_id)
+    holdings = pms_snap.get("holdings") or []
+    summary = pms_snap.get("summary") or {}
+    cfg = pms_snap.get("config") or {}
 
-    snap = await _get_live_stock_snapshot(symbol)
-    if not snap or not snap.get("current_price"):
-        raise HTTPException(status_code=404, detail=f"Could not fetch live NSE data for {symbol}")
+    if not holdings:
+        return {
+            "status": "NO_OPEN_HOLDINGS",
+            "message": "No OPEN positions found in pms_positions for this owner_id.",
+            "summary": summary,
+        }
 
-    pms_snap = await get_pms_summary("00000000-0000-0000-0000-000000000001")
-    corpus = float(pms_snap["summary"]["total_corpus"] or 1000000)
-    risk_pct = float(pms_snap["config"]["risk_per_trade_pct"] or 1.5)
-    max_wt_pct = float(pms_snap["config"]["max_stock_weight_pct"] or 10.0)
+    corpus = float(summary.get("total_corpus") or 10000000.0)
+    max_wt_pct = float(cfg.get("max_stock_weight_pct") or 10.0)
+    risk_pct = float(cfg.get("risk_per_trade_pct") or 1.5)
 
-    cmp_val = float(snap["current_price"])
-    dma_200 = float(snap.get("dma_200") or cmp_val * 0.90)
-    stop_loss = round(min(dma_200 * 0.98, cmp_val * 0.89), 2)
-    target_1y = round(cmp_val * 1.35, 2)
-    slippage = round(cmp_val * 0.0025, 2)
+    # 1. Fetch live Screener + Yahoo fundamentals for all holdings in parallel
+    syms = [str(h["symbol"]).replace(".NS", "").strip().upper() for h in holdings]
+    snaps = await asyncio.gather(*[_get_live_stock_snapshot(s) for s in syms])
+    snap_map = {s: data for s, data in zip(syms, snaps) if data}
 
-    unit_risk = abs(cmp_val - stop_loss) + slippage
-    risk_budget = corpus * (risk_pct / 100.0)
-    qty_by_risk = int(risk_budget // unit_risk) if unit_risk > 0 else 1
-    qty_by_cap = int((corpus * (max_wt_pct / 100.0)) // cmp_val) if cmp_val > 0 else 1
-    conservative_qty = max(1, min(qty_by_risk, qty_by_cap))
-    rr_ratio = round((target_1y - cmp_val) / abs(cmp_val - stop_loss), 2) if cmp_val > stop_loss else 0.0
+    from auto_news_engine import _build_providers, _call_gemini_direct, _call_openai_compat
+    providers = _build_providers()
 
-    existing_holdings = [h["symbol"] for h in pms_snap.get("holdings", [])]
-
-    rulebook_v2_prompt = (
-        "You are Cha-AI Institutional CIO operating under Rulebook v2.0 (Evidence-First, Conservative Risk).\n"
-        "RULES:\n"
-        "1. Separate OBSERVED FACTS (verified numbers) from ASSUMPTIONS (unproven growth/re-rating claims).\n"
-        "2. Classify Thesis Readiness: READY | PROMISING_INCOMPLETE | WEAK_THESIS.\n"
-        "3. Identify Blocking Evidence Gaps (what is missing before risking capital).\n"
-        "4. Check Structural R:R Failure Modes (is stop too tight/near liquidity sweep? is +30% target backed by EPS + multiple math?).\n"
-        "5. Check Portfolio Overlap against existing holdings.\n"
-        "6. Avoid hype or guaranteed claims. Output STRICT JSON ONLY:\n"
+    judge_system_prompt = (
+        "You are an Institutional Forensic Auditor & Portfolio Judge auditing a real stock holding in a PMS.\n"
+        "Your job is to tell the fund manager honestly whether this stock is genuinely strong or if something is fishy/weak.\n"
+        "Check:\n"
+        "1. Accounting quality: Is CFO/PAT >= 0.70? Is Other Income > 15% of PBT (inflated profits)? Is Promoter Pledge > 0%?\n"
+        "2. Trend & Structural Risk: Is CMP holding above 200-DMA or breaking down?\n"
+        "3. Valuation vs Growth: Is P/E and PEG justified by ROCE and YoY Sales/Profit growth?\n"
+        "4. Position Management: Should the manager HOLD, ADD, TRIM, or EXIT?\n"
+        "Reply ONLY in strict JSON:\n"
         "{\n"
-        '  "verdict": "READY | READY_WITH_CONDITIONS | NOT_READY_YET | REJECT",\n'
-        '  "thesis_readiness": "READY | PROMISING_INCOMPLETE | WEAK_THESIS",\n'
-        '  "observed_facts": ["fact 1", "fact 2"],\n'
-        '  "assumptions_to_verify": ["assumption 1"],\n'
-        '  "blocking_gaps": ["gap 1 or NONE"],\n'
-        '  "rr_failure_mode": "Structural critique of entry/SL/target",\n'
-        '  "invalidation_condition": "Exact fundamental or price invalidation trigger",\n'
-        '  "execution_note": "Limit/staged entry advice"\n'
+        '  "final_judgment": "GENUINE_COMPOUNDER | HOLD_WITH_CAUTION | FISHY_OR_WEAK | EXIT_NOW",\n'
+        '  "recommended_action": "HOLD | ADD_ON_DIPS | TRIM_OVERWEIGHT | TIGHTEN_SL | EXIT",\n'
+        '  "what_is_working": ["1-2 concrete strengths backed by numbers"],\n'
+        '  "anything_fishy_or_risky": ["Exact forensic red flag, accounting quirk, or NONE"],\n'
+        '  "plain_english_verdict": "2 crisp sentences telling the manager the exact truth about this holding"\n'
         "}"
     )
 
-    test_context = {
-        "symbol": symbol,
-        "fundamentals": snap,
-        "catalyst": catalyst_note,
-        "proposed_structure": {
-            "entry": cmp_val,
-            "stop_loss": stop_loss,
-            "target_1y": target_1y,
-            "rr_ratio": f"1 : {rr_ratio}",
-            "conservative_qty": conservative_qty,
-            "capital_required_inr": round(conservative_qty * cmp_val, 2),
-            "max_loss_with_friction_inr": round(conservative_qty * unit_risk, 2),
-        },
-        "current_pms_holdings": existing_holdings,
-    }
+    async def _audit_one_holding(client: httpx.AsyncClient, h: Dict[str, Any]) -> Dict[str, Any]:
+        sym = str(h["symbol"]).replace(".NS", "").strip().upper()
+        qty = int(h.get("quantity") or 0)
+        avg_buy = float(h.get("avg_buy_price") or 0.0)
+        cmp_val = float(h.get("cmp") or avg_buy)
+        curr_sl = float(h.get("stop_loss") or 0.0)
+        curr_tgt = float(h.get("target_price") or 0.0)
+        wt_pct = float(h.get("weight_pct") or 0.0)
+        pnl_pct = float(h.get("pnl_pct") or 0.0)
 
-    from auto_news_engine import _build_providers, _call_gemini_direct, _call_openai_compat
+        st = snap_map.get(sym) or {}
+        dma_200 = float(st.get("dma_200") or 0.0)
+        dma_50 = float(st.get("dma_50") or 0.0)
+        roce = float(st.get("roce") or 0.0)
+        pe = float(st.get("pe") or 0.0)
+        peg = float(st.get("peg") or 0.0)
+        de = float(st.get("debt_to_equity") or 0.0)
+        pledge = float(st.get("promoter_pledge_pct") or 0.0)
+        sales_g = float(st.get("yoy_sales_growth") or 0.0)
+        prof_g = float(st.get("yoy_profit_growth") or 0.0)
+        cfo = float(st.get("cfo_last_year") or 0.0)
+        pat = float(st.get("pat_last_year") or 0.0)
+        other_inc = float(st.get("other_income") or 0.0)
+        pbt = float(st.get("pbt") or 1.0)
 
-    v2_output = {}
-    async with httpx.AsyncClient() as client:
-        for prov_name, kind, endpoint, key, model in _build_providers():
+        cfo_pat = round(cfo / pat, 2) if pat > 0 else 0.0
+        other_inc_pct = round((other_inc / pbt) * 100.0, 1) if pbt > 0 else 0.0
+
+        # Stage 1: Police Charge Sheet (Deterministic Rulebook v2.0 Flags)
+        police_flags: List[str] = []
+        if wt_pct > max_wt_pct:
+            police_flags.append(f"OVERWEIGHT: {wt_pct}% of corpus (exceeds {max_wt_pct}% cap)")
+        if dma_200 > 0 and cmp_val < dma_200:
+            pct_below = round(((dma_200 - cmp_val) / dma_200) * 100.0, 1)
+            police_flags.append(f"TREND_BREAK: Trading {pct_below}% below 200-DMA (₹{dma_200})")
+        if cfo_pat < 0.70 and pat > 0:
+            police_flags.append(f"CASH_CONVERSION_LAG: CFO/PAT is {cfo_pat} (below 0.70 standard)")
+        if other_inc_pct > 15.0:
+            police_flags.append(f"OTHER_INCOME_HEAVY: Other income is {other_inc_pct}% of PBT (>15% threshold)")
+        if pledge > 0:
+            police_flags.append(f"PROMOTER_PLEDGE: {pledge}% shares pledged")
+        if roce < 16.0 and roce > 0:
+            police_flags.append(f"LOW_ROCE: ROCE is {roce}% (<16% compounder floor)")
+        if de > 0.8:
+            police_flags.append(f"HIGH_DEBT: Debt/Equity is {de}")
+
+        # Stage 2: Lawyer Defense (Tier-3 Context Audit from snapshot)
+        lawyer_defense = st.get("tier3_reason") or (
+            "No forensic exceptions flagged by hard rules." if not police_flags else "Requires Judge review of growth context."
+        )
+
+        # 10%-Capped Ideal Position Sizing
+        structural_sl = round(min(dma_200 * 0.98, cmp_val * 0.89), 2) if dma_200 > 0 else round(cmp_val * 0.89, 2)
+        slippage = cmp_val * 0.0025
+        unit_risk = abs(cmp_val - structural_sl) + slippage
+        risk_budget = corpus * (risk_pct / 100.0)
+        qty_by_risk = int(risk_budget // unit_risk) if unit_risk > 0 else 1
+        qty_by_cap = int((corpus * (max_wt_pct / 100.0)) // cmp_val) if cmp_val > 0 else 1
+        ideal_max_qty = max(1, min(qty_by_risk, qty_by_cap))
+
+        # Stage 3: Judge Final Verdict
+        case_file = {
+            "symbol": sym,
+            "holding_metrics": {
+                "qty": qty,
+                "avg_buy": avg_buy,
+                "cmp": cmp_val,
+                "pnl_pct": pnl_pct,
+                "weight_pct": wt_pct,
+                "current_sl": curr_sl,
+                "suggested_200dma_sl": structural_sl,
+                "target": curr_tgt,
+                "thesis_note": h.get("thesis_note", ""),
+            },
+            "live_fundamentals": {
+                "roce_pct": roce,
+                "yoy_sales_growth_pct": sales_g,
+                "yoy_profit_growth_pct": prof_g,
+                "cfo_to_pat": cfo_pat,
+                "other_income_pct_of_pbt": other_inc_pct,
+                "pe": pe,
+                "peg": peg,
+                "debt_to_equity": de,
+                "promoter_pledge_pct": pledge,
+                "dma_50": dma_50,
+                "dma_200": dma_200,
+            },
+            "police_charge_sheet": police_flags if police_flags else ["CLEAN_SHEET"],
+            "lawyer_context_defense": lawyer_defense,
+        }
+
+        judge_verdict: Dict[str, Any] = {}
+        for prov_name, kind, endpoint, key, model in providers:
             try:
                 if kind == "gemini":
-                    v2_output = await _call_gemini_direct(
-                        client, key, model, rulebook_v2_prompt, json.dumps(test_context), 0.1, 28.0
+                    judge_verdict = await _call_gemini_direct(
+                        client, key, model, judge_system_prompt, json.dumps(case_file), 0.1, 25.0
                     )
                 else:
-                    v2_output = await _call_openai_compat(
-                        client, endpoint, key, model, rulebook_v2_prompt, json.dumps(test_context), 0.1, 28.0
+                    judge_verdict = await _call_openai_compat(
+                        client, endpoint, key, model, judge_system_prompt, json.dumps(case_file), 0.1, 25.0
                     )
-                if v2_output:
-                    v2_output["_provider_used"] = f"{prov_name}/{model}"
+                if judge_verdict:
+                    judge_verdict["_judge_model"] = f"{prov_name}/{model}"
                     break
             except Exception:
                 continue
 
-    return {
-        "mode": "SHADOW_DRY_RUN (NO DB WRITES)",
-        "symbol": symbol,
-        "deterministic_sizing_and_rr": test_context["proposed_structure"],
-        "rulebook_v2_analysis": v2_output,
+        return {
+            "symbol": sym,
+            "pnl_pct": pnl_pct,
+            "weight_pct": wt_pct,
+            "held_qty": qty,
+            "ideal_10pct_capped_qty": ideal_max_qty,
+            "cmp": cmp_val,
+            "avg_buy": avg_buy,
+            "dma_200": dma_200,
+            "current_sl": curr_sl,
+            "suggested_200dma_sl": structural_sl,
+            "key_ratios": {
+                "roce": roce,
+                "cfo_pat": cfo_pat,
+                "other_inc_pct_pbt": other_inc_pct,
+                "pe": pe,
+                "peg": peg,
+                "pledge": pledge,
+            },
+            "police_flags": police_flags if police_flags else ["NONE"],
+            "judge_verdict": judge_verdict,
+        }
+
+    async with httpx.AsyncClient() as client:
+        audited_holdings = await asyncio.gather(*[_audit_one_holding(client, h) for h in holdings])
+
+    # Portfolio-level scoreboard
+    verdict_counts = {
+        "GENUINE_COMPOUNDER": 0,
+        "HOLD_WITH_CAUTION": 0,
+        "FISHY_OR_WEAK": 0,
+        "EXIT_NOW": 0,
     }
+    for item in audited_holdings:
+        v = str((item.get("judge_verdict") or {}).get("final_judgment") or "HOLD_WITH_CAUTION").upper()
+        if v in verdict_counts:
+            verdict_counts[v] += 1
 
-
-application = app
-
+    return {
+        "mode": "ONE_CLICK_WHOLE_PMS_AUDIT (NO DB WRITES)",
+        "portfolio_summary": summary,
+        "verdict_scoreboard": verdict_counts,
+        "total_holdings_audited": len(audited_holdings),
+        "holdings_audit": audited_holdings,
+    }
 
