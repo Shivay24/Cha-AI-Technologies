@@ -1428,7 +1428,11 @@ async def run_auto_news_pulse(request: Request, force: bool = False):
                             "forensic_badge": str(item.get("forensic_badge", "PASS")),
                             "catalyst_thesis": bullet_thesis,
                             "invalidation_trigger": str(item.get("invalidation_trigger", "200-DMA breakdown")),
+                            "recommended_horizon": str(setup.get("recommended_horizon") or "1Y").upper(),
+                            "observed_facts": setup.get("observed_facts") or [],
+                            "assumptions_to_verify": setup.get("assumptions_to_verify") or [],
                         },
+                        
                     )
                     saved_to_alerts = bool(ins_resp is not None)
                 else:
