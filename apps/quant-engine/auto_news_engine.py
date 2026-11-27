@@ -384,22 +384,22 @@ def _build_providers() -> list[tuple[str, str, str, str, dict]]:
     gemini_url = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
 
     if gemini_key:
-        providers.append(("Gemini-2.5-Flash", gemini_url, gemini_key, "gemini-2.5-flash", {}))
-        providers.append(("Gemini-2.5-Flash-Lite", gemini_url, gemini_key, "gemini-2.5-flash-lite", {}))
+        providers.append(("Gemini-2.5-Flash", "gemini-2.5-flash", gemini_key, gemini_url, {}))
+        providers.append(("Gemini-2.5-Flash-Lite", "gemini-2.5-flash-lite", gemini_key, gemini_url, {}))
 
     groq_key = (os.getenv("GROQ_API_KEY") or "").strip()
     groq_url = "https://api.groq.com/openai/v1/chat/completions"
     if groq_key:
-        providers.append(("Groq-Llama-3.3-70B", groq_url, groq_key, "llama-3.3-70b-versatile", {}))
-        providers.append(("Groq-OSS-120B", groq_url, groq_key, "openai/gpt-oss-120b", {}))
+        providers.append(("Groq-Llama-3.3-70B", "llama-3.3-70b-versatile", groq_key, groq_url, {}))
+        providers.append(("Groq-OSS-120B", "openai/gpt-oss-120b", groq_key, groq_url, {}))
 
     openrouter_key = (os.getenv("OPENROUTER_API_KEY") or "").strip()
     if openrouter_key:
         providers.append((
             "OpenRouter-Auto",
-            "https://openrouter.ai/api/v1/chat/completions",
-            openrouter_key,
             os.getenv("OPENROUTER_MODEL", "google/gemini-2.5-flash"),
+            openrouter_key,
+            "https://openrouter.ai/api/v1/chat/completions",
             {},
         ))
 
