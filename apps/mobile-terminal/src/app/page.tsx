@@ -1629,8 +1629,7 @@ export default function ChaAiPmsTechWorkstation() {
     setActiveTab("AUDIT");
     setAuditLoading(true);
     setAuditResult(null);
-    setAuditResult(data);
-    setSelectedHorizon(String(data?.recommended_horizon || "").toUpperCase());
+    setSelectedHorizon("");
     setStressTestResult(null);
     pushLog(`AUDIT :: DEEP_FORENSIC_SCAN --symbol=${stock.symbol}`);
     try {
