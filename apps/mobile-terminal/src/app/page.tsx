@@ -3,6 +3,18 @@
 import React, { useState, useEffect, useCallback, useRef } from "react";
 
 const ENGINE_URL = "https://quant-engine-final.vercel.app";
+const getOrCreateDeviceId = (): string => {
+  if (typeof window === "undefined") return "";
+  let devId = localStorage.getItem("CHA_AI_DEVICE_ID");
+  if (!devId) {
+    devId =
+      typeof crypto !== "undefined" && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `dev_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    localStorage.setItem("CHA_AI_DEVICE_ID", devId);
+  }
+  return devId;
+};
 const DEFAULT_OWNER_ID = "00000000-0000-0000-0000-000000000001";
 
 interface StockRow {
@@ -156,7 +168,7 @@ function urlBase64ToUint8Array(base64String: string) {
 }
 
 const TERMINAL_CSS = `
-  * { box-sizing: border-box; margin: 0; padding: 0; }
+- { box-sizing: border-box; margin: 0; padding: 0; }
   body { background: #07090C; color: #E2E8F0; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
   .cha-app {
     min-height: 100vh;
@@ -470,6 +482,7 @@ const TERMINAL_CSS = `
 `;
 
 type TabKey = "SCREENER" | "PMS" | "AUDIT" | "VAULT" | "WATCHLIST" | "NEWS" | "ALERTS" | "INSTITUTIONAL" | "RESEARCH";
+
 export default function ChaAiPmsTechWorkstation() {
   const [authUser, setAuthUser] = useState<{ email: string; full_name: string; role: string; owner_id: string } | null>(null);
   const [authChecking, setAuthChecking] = useState<boolean>(true);
@@ -477,6 +490,9 @@ export default function ChaAiPmsTechWorkstation() {
   const [loginPass, setLoginPass] = useState<string>("");
   const [loginError, setLoginError] = useState<string>("");
   const [loginSubmitting, setLoginSubmitting] = useState<boolean>(false);
+  const [isMobileBiometricDevice, setIsMobileBiometricDevice] = useState<boolean>(false);
+  const [biometricPending, setBiometricPending] = useState<boolean>(false);
+
   const [liveCoreRules, setLiveCoreRules] = useState<any[]>([]);
   const [ruleProposals, setRuleProposals] = useState<any[]>([]);
   const [ruleFeedbackInput, setRuleFeedbackInput] = useState("");
@@ -528,26 +544,111 @@ export default function ChaAiPmsTechWorkstation() {
     } catch {}
   };
 
-  const getOrCreateDeviceId = () => {
-    if (typeof window === "undefined") return "";
-    let devId = localStorage.getItem("CHA_AI_DEVICE_ID");
-    if (!devId) {
-      devId = "dev_" + Math.random().toString(36).slice(2) + Date.now().toString(36);
-      localStorage.setItem("CHA_AI_DEVICE_ID", devId);
+  const triggerHardwareBiometric = useCallback(async (emailLabel: string): Promise<boolean> => {
+    try {
+      if (typeof window === "undefined" || !window.PublicKeyCredential) return false;
+      const challenge = new Uint8Array(32);
+      crypto.getRandomValues(challenge);
+      const cred = await navigator.credentials.create({
+        publicKey: {
+          challenge,
+          rp: { name: "Cha-AI PMS Tech" },
+          user: {
+            id: new TextEncoder().encode(emailLabel || "cha-ai-user"),
+            name: emailLabel || "cha-ai-user",
+            displayName: emailLabel || "Cha-AI User",
+          },
+          pubKeyCredParams: [{ type: "public-key", alg: -7 }],
+          authenticatorSelection: {
+            authenticatorAttachment: "platform",
+            userVerification: "required",
+          },
+          timeout: 60000,
+        },
+      });
+      return Boolean(cred);
+    } catch {
+      return false;
     }
-    return devId;
-  };
+  }, []);
 
-  // On page load: Check if saved email + same device exists & is active in Supabase profiles table
+  const verifySavedMobileBiometric = useCallback(
+    async (savedEmail: string, devId: string) => {
+      setBiometricPending(true);
+      setLoginError("");
+      try {
+        const bioOk = await triggerHardwareBiometric(savedEmail);
+        if (!bioOk) {
+          setBiometricPending(false);
+          setAuthChecking(false);
+          setLoginError("Fingerprint verification cancelled. Tap Fingerprint Unlock or enter password.");
+          return;
+        }
+
+        const res = await fetch(`${ENGINE_URL}/auth/verify-device`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email: savedEmail, device_id: devId }),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data.authenticated && data.profile) {
+            setAuthUser(data.profile);
+            setBiometricPending(false);
+            setAuthChecking(false);
+            return;
+          }
+        }
+        localStorage.removeItem("CHA_AI_SAVED_EMAIL");
+        localStorage.removeItem("CHA_AI_BIO_TRUSTED");
+        setLoginError("Account access changed or removed. Please sign in with Email & Password.");
+      } catch {
+        setLoginError("Unable to verify device with server. Please sign in.");
+      } finally {
+        setBiometricPending(false);
+        setAuthChecking(false);
+      }
+    },
+    [triggerHardwareBiometric]
+  );
+
+  // Smart Device-Aware Auth:
+  // - Mobile/Tablet with Fingerprint sensor: Single fingerprint prompt -> verify email & device_id -> Direct Login
+  // - PC/Laptop: Standard email/password or trusted session check (no fingerprint prompt)
   useEffect(() => {
-    const checkReturningProfile = async () => {
+    const initDeviceAuth = async () => {
       if (typeof window === "undefined") return;
-      const savedEmail = localStorage.getItem("CHA_AI_SAVED_EMAIL") || "";
+      const savedEmail = (localStorage.getItem("CHA_AI_SAVED_EMAIL") || "").trim().toLowerCase();
       const devId = getOrCreateDeviceId();
+
+      let mobileBioAvailable = false;
+      try {
+        const isMobileOrTablet =
+          /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || navigator.maxTouchPoints > 1;
+        if (
+          isMobileOrTablet &&
+          window.PublicKeyCredential &&
+          typeof PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable === "function"
+        ) {
+          mobileBioAvailable = await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
+        }
+      } catch {
+        mobileBioAvailable = false;
+      }
+      setIsMobileBiometricDevice(mobileBioAvailable);
+
       if (!savedEmail || !devId) {
         setAuthChecking(false);
         return;
       }
+
+      setLoginEmail(savedEmail);
+
+      if (mobileBioAvailable) {
+        await verifySavedMobileBiometric(savedEmail, devId);
+        return;
+      }
+
       try {
         const res = await fetch(`${ENGINE_URL}/auth/verify-device`, {
           method: "POST",
@@ -562,13 +663,12 @@ export default function ChaAiPmsTechWorkstation() {
             return;
           }
         }
-        // Not found in profiles or revoked -> clear local cache and ask for ID/Password again
         localStorage.removeItem("CHA_AI_SAVED_EMAIL");
       } catch {}
       setAuthChecking(false);
     };
-    checkReturningProfile();
-  }, []);
+    initDeviceAuth();
+  }, [verifySavedMobileBiometric]);
 
   const handleProfileLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -583,6 +683,7 @@ export default function ChaAiPmsTechWorkstation() {
           email: loginEmail.trim().toLowerCase(),
           password: loginPass,
           device_id: devId,
+          device_label: navigator.userAgent.slice(0, 60),
         }),
       });
       const data = await res.json();
@@ -590,6 +691,9 @@ export default function ChaAiPmsTechWorkstation() {
         setLoginError(data.detail || "Invalid Email or Password.");
       } else {
         localStorage.setItem("CHA_AI_SAVED_EMAIL", data.profile.email);
+        if (isMobileBiometricDevice) {
+          localStorage.setItem("CHA_AI_BIO_TRUSTED", "1");
+        }
         setAuthUser(data.profile);
       }
     } catch (err: any) {
@@ -601,17 +705,21 @@ export default function ChaAiPmsTechWorkstation() {
 
   const handleManualLock = () => {
     if (typeof window !== "undefined") {
-      localStorage.removeItem("CHA_AI_SAVED_EMAIL");
+      if (!isMobileBiometricDevice) {
+        localStorage.removeItem("CHA_AI_SAVED_EMAIL");
+      }
     }
     setAuthUser(null);
     setLoginPass("");
   };
+
   const [activeTab, setActiveTab] = useState<TabKey>("SCREENER");
   const [focusedItemId, setFocusedItemId] = useState<string>("");
   const [inspectAlert, setInspectAlert] = useState<CioApprovedSetup | null>(null);
   const [inspectProfile, setInspectProfile] = useState<any>(null);
   const [inspectCleanSummary, setInspectCleanSummary] = useState<string>("");
   const [inspectLoading, setInspectLoading] = useState(false);
+
   // [F9] RESEARCH & MULTI-HORIZON STATE
   const [selectedHorizon, setSelectedHorizon] = useState<string>("");
   const [stressTestResult, setStressTestResult] = useState<any>(null);
@@ -967,7 +1075,7 @@ export default function ChaAiPmsTechWorkstation() {
     }
     setSubmittingSell(true);
     try {
-      const res = await fetch(`https://quant-engine-final.vercel.app/portfolio/partial-sell/${h.id}`, {
+      const res = await fetch(`${ENGINE_URL}/portfolio/partial-sell/${h.id}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -1073,7 +1181,6 @@ export default function ChaAiPmsTechWorkstation() {
         setPushStatus("ACTIVE");
       }
 
-      // 1. Check URL query params (?tab=F7&symbol=CDSL&open_dossier=1) on launch
       const sp = new URLSearchParams(window.location.search);
       const qTab = (sp.get("tab") || "").toUpperCase();
       const qFocus = (sp.get("symbol") || sp.get("focus") || "").toUpperCase();
@@ -1096,7 +1203,6 @@ export default function ChaAiPmsTechWorkstation() {
         }
       }
 
-      // 2. Auto-arm High-Importance Channel & Deep-Link Tap Listener on Android APK
       const cap = (window as any).Capacitor;
       if (cap && cap.isNativePlatform && cap.isNativePlatform()) {
         import("@capacitor/push-notifications").then(async ({ PushNotifications }) => {
@@ -1540,10 +1646,8 @@ export default function ChaAiPmsTechWorkstation() {
   );
 
   useEffect(() => {
-    // STAGE A (0ms - Instant): Sirf Top Bar AUM/MTM, [F2] PMS aur [F7] Alerts turant load honge
     Promise.allSettled([fetchPmsSummary(), fetchPersistedAlerts()]);
 
-    // STAGE B (600ms Background): Screener (cached), [F9] Research aur Rulebook background mein load honge
     const bgTimer = setTimeout(() => {
       if (typeof window !== "undefined") {
         const savedWl = localStorage.getItem("CHA_AI_WATCHLIST");
@@ -1602,6 +1706,7 @@ export default function ChaAiPmsTechWorkstation() {
       pushLog,
     ]
   );
+
   useEffect(() => {
     runAutoNewsPulse(false);
     if (!autoPulseEnabled) return;
@@ -1655,6 +1760,7 @@ export default function ChaAiPmsTechWorkstation() {
       setAuditLoading(false);
     }
   };
+
   const openAllocateTicket = (stock: StockRow) => {
     const corpus = pms.summary.total_corpus || 1000000;
     const maxWt = pms.config.max_stock_weight_pct || 10;
@@ -1985,22 +2091,56 @@ export default function ChaAiPmsTechWorkstation() {
     { key: "RESEARCH", label: `[F9] RESEARCH (${researchData.telemetry.active_trades})`, short: `F9(${researchData.telemetry.active_trades})` },
   ];
 
-if (authChecking) {
+  if (authChecking) {
     return (
       <div style={{ minHeight: "100vh", background: "#07090C", color: "#38BDF8", fontFamily: "monospace", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 12 }}>
-        VERIFYING DEVICE &amp; SUPABASE PROFILE...
+        {biometricPending ? "VERIFYING FINGERPRINT & SUPABASE PROFILE..." : "VERIFYING DEVICE & SUPABASE PROFILE..."}
       </div>
     );
   }
 
   if (!authUser) {
+    const savedMobileEmail =
+      isMobileBiometricDevice && typeof window !== "undefined"
+        ? (localStorage.getItem("CHA_AI_SAVED_EMAIL") || "").trim().toLowerCase()
+        : "";
+
     return (
       <div style={{ minHeight: "100vh", background: "#07090C", color: "#E2E8F0", fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace", display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}>
         <form onSubmit={handleProfileLogin} style={{ width: "100%", maxWidth: 380, background: "#0C1016", border: "1px solid #1E293B", borderRadius: 10, padding: 24, display: "flex", flexDirection: "column", gap: 14 }}>
           <div style={{ textAlign: "center" }}>
             <div style={{ fontSize: 16, fontWeight: 800, letterSpacing: "0.12em", color: "#38BDF8" }}>CHA-AI PMS TECH</div>
-            <div style={{ fontSize: 10, color: "#64748B", marginTop: 4 }}>ENTER REGISTERED EMAIL &amp; PASSWORD</div>
+            <div style={{ fontSize: 10, color: "#64748B", marginTop: 4 }}>
+              {savedMobileEmail ? "FINGERPRINT OR REGISTERED PASSWORD" : "ENTER REGISTERED EMAIL & PASSWORD"}
+            </div>
           </div>
+
+          {savedMobileEmail && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              <button
+                type="button"
+                disabled={biometricPending}
+                onClick={() => verifySavedMobileBiometric(savedMobileEmail, getOrCreateDeviceId())}
+                style={{
+                  background: "#38BDF8",
+                  color: "#07090C",
+                  border: "none",
+                  borderRadius: 4,
+                  padding: "11px 14px",
+                  fontWeight: 800,
+                  fontSize: 12,
+                  cursor: "pointer",
+                }}
+              >
+                {biometricPending
+                  ? "SCANNING FINGERPRINT..."
+                  : `👆 UNLOCK WITH FINGERPRINT (${savedMobileEmail})`}
+              </button>
+              <div style={{ textAlign: "center", fontSize: 10, color: "#64748B" }}>
+                OR SIGN IN WITH PASSWORD BELOW
+              </div>
+            </div>
+          )}
 
           {loginError && (
             <div style={{ background: "#270B14", border: "1px solid #F43F5E", color: "#FDA4AF", padding: "8px 10px", borderRadius: 4, fontSize: 11 }}>
@@ -2100,7 +2240,7 @@ if (authChecking) {
               cursor: "pointer",
               marginRight: 10,
             }}
-            title="Lock Terminal & Require Password Next Time"
+            title="Lock Terminal"
           >
             🔒 LOCK
           </button>
@@ -2596,6 +2736,7 @@ if (authChecking) {
             )}
           </>
         )}
+
         {/* ==================== [F3] FORENSIC AUDIT LAB ==================== */}
         {activeTab === "AUDIT" && (
           <div className="cha-audit-grid">
@@ -2660,7 +2801,6 @@ if (authChecking) {
 
                     return (
                       <div style={{ display: "flex", flexDirection: "column", gap: 8, paddingTop: 4 }}>
-                        {/* HORIZON SELECTOR & SYSTEM OVERRIDE TESTER */}
                         <div style={{ background: "#070B14", border: "1px solid rgba(56,189,248,0.4)", borderRadius: 6, padding: 10, display: "flex", flexDirection: "column", gap: 8 }}>
                           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
                             <span style={{ fontSize: 11, fontWeight: 800, color: "#38BDF8" }}>
@@ -2752,6 +2892,7 @@ if (authChecking) {
             </div>
           </div>
         )}
+
         {/* ==================== [F4] VAULT ==================== */}
         {activeTab === "VAULT" && (
           <div className="cha-holdings-grid">
@@ -3621,6 +3762,7 @@ if (authChecking) {
             </div>
           </div>
         )}
+
         {/* ==================== [F9] RESEARCH SANDBOX & SELF-LEARNING LAB ==================== */}
         {activeTab === "RESEARCH" && (
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
@@ -3645,7 +3787,7 @@ if (authChecking) {
               </div>
               {researchData.trades.length === 0 ? (
                 <div style={{ fontSize: 12, color: "#64748B", textAlign: "center", padding: "24px 0" }}>
-                  NO LOCKED RESEARCH TRADES YET. OPEN ANY SETUP IN [F7] ALERTS OR [F3] AUDIT AND CLICK &quot;LOCK TO [F9] RESEARCH&quot;.
+                  NO LOCKED RESEARCH TRADES YET. OPEN ANY SETUP IN [F3] AUDIT AND CLICK &quot;LOCK TO [F9] RESEARCH&quot;.
                 </div>
               ) : (
                 <div className="cha-holdings-grid">
@@ -3766,93 +3908,90 @@ if (authChecking) {
                 </div>
               )}
             </div>
-          </div>
-        )}
-      {activeTab === "RESEARCH" && (
-          <div id="RULEBOOK-GATE" className="cha-panel" style={{ display: "flex", flexDirection: "column", gap: 12, border: ruleProposals.length > 0 ? "1px solid #F59E0B" : "1px solid #1E293B" }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
-              <span style={{ fontSize: 11, fontWeight: 800, color: ruleProposals.length > 0 ? "#F59E0B" : "#38BDF8" }}>
-                CORE TRADING RULEBOOK v2.x // PENDING PERMISSION REQUESTS ({ruleProposals.length})
-              </span>
-              <button onClick={fetchLiveRulesAndProposals} className="cha-btn cha-btn-ghost" style={{ padding: "4px 10px", fontSize: 10 }}>
-                ↻ SYNC RULES
-              </button>
-            </div>
 
-            {/* PENDING AI RULE PROPOSALS (REQUIRES EXPLICIT APPROVAL) */}
-            {ruleProposals.length > 0 && (
-              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                {ruleProposals.map((prop) => (
-                  <div key={prop.id} style={{ background: "rgba(245, 158, 11, 0.10)", border: "1px solid #F59E0B", borderRadius: 6, padding: 12, display: "flex", flexDirection: "column", gap: 6 }}>
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
-                      <strong style={{ color: "#F59E0B", fontSize: 12 }}>
-                        ⚠ AI PERMISSION REQUEST: {prop.proposed_title} ({prop.proposed_category})
-                      </strong>
-                      <span style={{ fontSize: 10, color: "#94A3B8" }}>SOURCE: {prop.trigger_source}</span>
-                    </div>
-                    {prop.current_statement && (
-                      <div style={{ fontSize: 11, color: "#94A3B8" }}>
-                        <strong>Current Rule:</strong> {prop.current_statement}
+            {/* HUMAN-IN-THE-LOOP CORE RULEBOOK & PERMISSION GATE */}
+            <div id="RULEBOOK-GATE" className="cha-panel" style={{ display: "flex", flexDirection: "column", gap: 12, border: ruleProposals.length > 0 ? "1px solid #F59E0B" : "1px solid #1E293B" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+                <span style={{ fontSize: 11, fontWeight: 800, color: ruleProposals.length > 0 ? "#F59E0B" : "#38BDF8" }}>
+                  CORE TRADING RULEBOOK v2.x // PENDING PERMISSION REQUESTS ({ruleProposals.length})
+                </span>
+                <button onClick={fetchLiveRulesAndProposals} className="cha-btn cha-btn-ghost" style={{ padding: "4px 10px", fontSize: 10 }}>
+                  ↻ SYNC RULES
+                </button>
+              </div>
+
+              {ruleProposals.length > 0 && (
+                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                  {ruleProposals.map((prop) => (
+                    <div key={prop.id} style={{ background: "rgba(245, 158, 11, 0.10)", border: "1px solid #F59E0B", borderRadius: 6, padding: 12, display: "flex", flexDirection: "column", gap: 6 }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
+                        <strong style={{ color: "#F59E0B", fontSize: 12 }}>
+                          ⚠ AI PERMISSION REQUEST: {prop.proposed_title} ({prop.proposed_category})
+                        </strong>
+                        <span style={{ fontSize: 10, color: "#94A3B8" }}>SOURCE: {prop.trigger_source}</span>
                       </div>
-                    )}
-                    <div style={{ fontSize: 12, color: "#10B981" }}>
-                      <strong>Proposed Update:</strong> {prop.proposed_statement}
+                      {prop.current_statement && (
+                        <div style={{ fontSize: 11, color: "#94A3B8" }}>
+                          <strong>Current Rule:</strong> {prop.current_statement}
+                        </div>
+                      )}
+                      <div style={{ fontSize: 12, color: "#10B981" }}>
+                        <strong>Proposed Update:</strong> {prop.proposed_statement}
+                      </div>
+                      <div style={{ fontSize: 11, color: "#CBD5E1" }}>
+                        <strong>AI Reasoning:</strong> {prop.ai_reasoning}
+                      </div>
+                      <div style={{ display: "flex", gap: 8, marginTop: 4 }}>
+                        <button
+                          onClick={() => handleResolveRuleProposal(prop.id, "APPROVED")}
+                          className="cha-btn cha-btn-green"
+                          style={{ padding: "5px 12px", fontSize: 11, fontWeight: 800 }}
+                        >
+                          ✅ GRANT PERMISSION &amp; UPDATE RULEBOOK
+                        </button>
+                        <button
+                          onClick={() => handleResolveRuleProposal(prop.id, "REJECTED")}
+                          className="cha-btn cha-btn-ghost"
+                          style={{ padding: "5px 12px", fontSize: 11, color: "#F87171", borderColor: "#F87171" }}
+                        >
+                          ✖ DENY
+                        </button>
+                      </div>
                     </div>
-                    <div style={{ fontSize: 11, color: "#CBD5E1" }}>
-                      <strong>AI Reasoning:</strong> {prop.ai_reasoning}
+                  ))}
+                </div>
+              )}
+
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                <input
+                  type="text"
+                  value={ruleFeedbackInput}
+                  onChange={(e) => setRuleFeedbackInput(e.target.value)}
+                  placeholder="Give trading feedback (e.g., Avoid high-PE capital goods stocks when VIX > 17)..."
+                  style={{ flex: 1, minWidth: 240, background: "#070B14", border: "1px solid #334155", color: "#E2E8F0", padding: "8px 10px", borderRadius: 6, fontSize: 12 }}
+                />
+                <button
+                  onClick={handleProposeRuleFromFeedback}
+                  disabled={ruleProposing || !ruleFeedbackInput.trim()}
+                  className="cha-btn cha-btn-green"
+                  style={{ padding: "8px 14px", fontSize: 11 }}
+                >
+                  {ruleProposing ? "DRAFTING PROPOSAL..." : "+ PROPOSE RULE UPDATE"}
+                </button>
+              </div>
+
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: 8 }}>
+                {liveCoreRules.map((r) => (
+                  <div key={r.rule_code} style={{ background: "#070B14", border: "1px solid #1E293B", borderRadius: 6, padding: 10, fontSize: 11.5 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", color: "#38BDF8", fontWeight: 700, fontSize: 10.5, marginBottom: 4 }}>
+                      <span>{r.rule_code}</span>
+                      <span>v{r.version || 1} • {r.category}</span>
                     </div>
-                    <div style={{ display: "flex", gap: 8, marginTop: 4 }}>
-                      <button
-                        onClick={() => handleResolveRuleProposal(prop.id, "APPROVED")}
-                        className="cha-btn cha-btn-green"
-                        style={{ padding: "5px 12px", fontSize: 11, fontWeight: 800 }}
-                      >
-                        ✅ GRANT PERMISSION &amp; UPDATE RULEBOOK
-                      </button>
-                      <button
-                        onClick={() => handleResolveRuleProposal(prop.id, "REJECTED")}
-                        className="cha-btn cha-btn-ghost"
-                        style={{ padding: "5px 12px", fontSize: 11, color: "#F87171", borderColor: "#F87171" }}
-                      >
-                        ✖ DENY
-                      </button>
-                    </div>
+                    <div style={{ fontWeight: 700, color: "#E2E8F0", marginBottom: 2 }}>{r.rule_title}</div>
+                    <div style={{ color: "#94A3B8", fontSize: 11 }}>{r.rule_statement}</div>
                   </div>
                 ))}
               </div>
-            )}
-
-            {/* DIRECT FEEDBACK -> AI RULE PROPOSAL GENERATOR */}
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-              <input
-                type="text"
-                value={ruleFeedbackInput}
-                onChange={(e) => setRuleFeedbackInput(e.target.value)}
-                placeholder="Give trading feedback (e.g., Avoid high-PE capital goods stocks when VIX > 17)..."
-                style={{ flex: 1, minWidth: 240, background: "#070B14", border: "1px solid #334155", color: "#E2E8F0", padding: "8px 10px", borderRadius: 6, fontSize: 12 }}
-              />
-              <button
-                onClick={handleProposeRuleFromFeedback}
-                disabled={ruleProposing || !ruleFeedbackInput.trim()}
-                className="cha-btn cha-btn-green"
-                style={{ padding: "8px 14px", fontSize: 11 }}
-              >
-                {ruleProposing ? "DRAFTING PROPOSAL..." : "+ PROPOSE RULE UPDATE"}
-              </button>
-            </div>
-
-            {/* ACTIVE LIVE SUPABASE RULES LIST */}
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: 8 }}>
-              {liveCoreRules.map((r) => (
-                <div key={r.rule_code} style={{ background: "#070B14", border: "1px solid #1E293B", borderRadius: 6, padding: 10, fontSize: 11.5 }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", color: "#38BDF8", fontWeight: 700, fontSize: 10.5, marginBottom: 4 }}>
-                    <span>{r.rule_code}</span>
-                    <span>v{r.version || 1} • {r.category}</span>
-                  </div>
-                  <div style={{ fontWeight: 700, color: "#E2E8F0", marginBottom: 2 }}>{r.rule_title}</div>
-                  <div style={{ color: "#94A3B8", fontSize: 11 }}>{r.rule_statement}</div>
-                </div>
-              ))}
             </div>
           </div>
         )}
@@ -4076,7 +4215,8 @@ if (authChecking) {
           </div>
         )}
       </main>
-      {/* MOBILE BOTTOM DOCK (F1..F8) */}
+
+      {/* MOBILE BOTTOM DOCK (F1..F9) */}
       <nav className="cha-dock">
         {TABS.map((t, idx) => (
           <button
