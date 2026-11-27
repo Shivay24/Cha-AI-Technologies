@@ -381,27 +381,25 @@ def _build_providers() -> list[tuple[str, str, str, str, dict]]:
     providers: list[tuple[str, str, str, str, dict]] = []
 
     gemini_key = (os.getenv("GEMINI_API_KEY") or "").strip()
-    gemini_base = (os.getenv("GEMINI_BASE_URL") or "https://generativelanguage.googleapis.com/v1beta/openai").strip()
-    if gemini_base and not gemini_base.startswith(("http://", "https://")):
-        gemini_base = "https://" + gemini_base
-    gemini_base = gemini_base.rstrip("/")
+    gemini_url = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
 
     if gemini_key:
-        providers.append(("Gemini-2.5-Flash", "gemini-2.5-flash", gemini_key, gemini_base, {}))
-        providers.append(("Gemini-2.5-Flash-Lite", "gemini-2.5-flash-lite", gemini_key, gemini_base, {}))
+        providers.append(("Gemini-2.5-Flash", gemini_url, gemini_key, "gemini-2.5-flash", {}))
+        providers.append(("Gemini-2.5-Flash-Lite", gemini_url, gemini_key, "gemini-2.5-flash-lite", {}))
 
     groq_key = (os.getenv("GROQ_API_KEY") or "").strip()
+    groq_url = "https://api.groq.com/openai/v1/chat/completions"
     if groq_key:
-        providers.append(("Groq-Llama-3.3-70B", "llama-3.3-70b-versatile", groq_key, "https://api.groq.com/openai/v1", {}))
-        providers.append(("Groq-OSS-120B", "openai/gpt-oss-120b", groq_key, "https://api.groq.com/openai/v1", {}))
+        providers.append(("Groq-Llama-3.3-70B", groq_url, groq_key, "llama-3.3-70b-versatile", {}))
+        providers.append(("Groq-OSS-120B", groq_url, groq_key, "openai/gpt-oss-120b", {}))
 
     openrouter_key = (os.getenv("OPENROUTER_API_KEY") or "").strip()
     if openrouter_key:
         providers.append((
             "OpenRouter-Auto",
-            os.getenv("OPENROUTER_MODEL", "google/gemini-2.5-flash"),
+            "https://openrouter.ai/api/v1/chat/completions",
             openrouter_key,
-            "https://openrouter.ai/api/v1",
+            os.getenv("OPENROUTER_MODEL", "google/gemini-2.5-flash"),
             {},
         ))
 
