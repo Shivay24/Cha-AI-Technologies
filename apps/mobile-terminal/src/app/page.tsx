@@ -1646,6 +1646,7 @@ export default function ChaAiPmsTechWorkstation() {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       setAuditResult(data);
+      setSelectedHorizon(String(data?.recommended_horizon || "").toUpperCase());
       pushLog(`AUDIT_OK :: ${stock.symbol} CONFIDENCE=${data.confidence ?? "N/A"}%`);
     } catch (e: any) {
       setAlertMsg(`AUDIT ERR: ${e.message}`);
@@ -1654,7 +1655,6 @@ export default function ChaAiPmsTechWorkstation() {
       setAuditLoading(false);
     }
   };
-
   const openAllocateTicket = (stock: StockRow) => {
     const corpus = pms.summary.total_corpus || 1000000;
     const maxWt = pms.config.max_stock_weight_pct || 10;
