@@ -1111,7 +1111,20 @@ async def fetch_any_nse_stock(symbol: str):
 
 @app.post("/screen/master")
 @app.post("/api/screen/master")
-async def run_master_screen(req: Optional[ScreenRequest] = None):
+async def run_master_screen(req: Optional[ScreenRequest] = None, force: bool = False):
+    now_utc = datetime.now(timezone.utc)
+    is_default_universe = not (req and (req.data or req.symbols))
+
+    if not force and is_default_universe:
+        try:
+            cached = await _sb_request("GET", "pulse_sync_state", params={"select": "*", "id": "eq.2"})
+            if cached:
+                last_dt = datetime.fromisoformat(cached[0]["last_scanned_at"].replace("Z", "+00:00"))
+                if (now_utc - last_dt).total_seconds() < SYNC_TTL_SECONDS and cached[0].get("payload"):
+                    return cached[0]["payload"]
+        except Exception:
+            pass
+
     raw_data = req.data if (req and req.data) else await fetch_live_nse_universe(
         (req.symbols if (req and req.symbols) else NSE_UNIVERSE)
     )
@@ -1127,7 +1140,8 @@ async def run_master_screen(req: Optional[ScreenRequest] = None):
         run_tier3_gemini_context_audit(r, evaluate_context_aware_stock(r)) for r in raw_data
     ])
     context_passed = [{**r, **a} for r, a in zip(raw_data, audits) if a["passed"]]
-    return {
+
+    payload = {
         "passed": result.fillna(0).to_dict(orient="records"),
         "context_passed": context_passed,
         "turnaround_bucket": turnaround.fillna(0).to_dict(orient="records"),
@@ -1135,9 +1149,26 @@ async def run_master_screen(req: Optional[ScreenRequest] = None):
         "count": len(result),
         "context_count": len(context_passed),
         "scanned_count": len(df),
-        "timestamp": datetime.now(timezone.utc).isoformat()
+        "timestamp": now_utc.isoformat(),
     }
 
+    if is_default_universe:
+        try:
+            await _sb_request(
+                "POST",
+                "pulse_sync_state",
+                params={"on_conflict": "id"},
+                json_body={
+                    "id": 2,
+                    "last_scanned_at": now_utc.isoformat(),
+                    "payload": payload,
+                },
+                prefer="resolution=merge-duplicates,return=minimal",
+            )
+        except Exception:
+            pass
+
+    return payload
 
 @app.post("/research/deep")
 @app.post("/api/research/deep")
