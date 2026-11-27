@@ -1152,7 +1152,7 @@ async def run_master_screen(req: Optional[ScreenRequest] = None, force: bool = F
         "timestamp": now_utc.isoformat(),
     }
 
-    if is_default_universe:
+    if is_cacheable_universe:
         try:
             await _sb_request(
                 "POST",
