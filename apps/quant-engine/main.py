@@ -2318,6 +2318,14 @@ async def lock_trade_to_research_sandbox(req: ResearchLockRequest):
     qty_by_risk = int(risk_budget // unit_risk) if unit_risk > 0 else 1
     qty_by_cap = int((corpus * (max_wt_pct / 100.0)) // req.entry_price) if req.entry_price > 0 else 1
     capped_qty = max(1, min(qty_by_risk, qty_by_cap))
+    # Sanity Guardrail: Ensure SL is always below entry_price and Target is always above entry_price
+    clean_sl = float(req.stop_loss or 0.0)
+    clean_tgt = float(req.target_price or 0.0)
+    if clean_sl <= 0 or clean_sl >= req.entry_price:
+        clean_sl = round(req.entry_price * (0.93 if sel_h in ("1M", "3M") else 0.89), 2)
+    if clean_tgt <= req.entry_price:
+        mult = 1.15 if sel_h == "1M" else (1.22 if sel_h == "3M" else (1.28 if sel_h == "6M" else 1.35))
+        clean_tgt = round(req.entry_price * mult, 2)
 
     hold_until_dt = datetime.now(timezone.utc) + timedelta(days=days)
 
