@@ -2527,6 +2527,72 @@ async def submit_research_post_trade_debrief(trade_id: str, req: ResearchDebrief
         },
         prefer="return=minimal",
     )
+    # Check if this debrief warrants proposing a Core Rulebook update (Human Permission Required)
+    try:
+        existing_rules = await _sb_request(
+            "GET",
+            "core_trading_rules",
+            params={"select": "rule_code,category,rule_title,rule_statement,numeric_threshold", "is_active": "eq.true"},
+        ) or []
+        prop_prompt = (
+            "You are the Chief Quant Architect auditing whether a completed trade debrief requires updating a Core Trading Rule.\n"
+            "If the outcome/debrief reveals a systemic edge or flaw in existing rules, propose ONE rule update.\n"
+            "If no core rule change is needed, return {\"should_propose\": false}.\n"
+            "Otherwise reply strictly in JSON:\n"
+            "{\n"
+            '  "should_propose": true,\n'
+            '  "target_rule_code": "EXISTING_CODE_OR_NULL",\n'
+            '  "proposed_category": "FORENSIC | VALUATION | TECHNICAL | RISK | HORIZON",\n'
+            '  "proposed_title": "Concise Rule Title",\n'
+            '  "proposed_statement": "Exact updated rule wording",\n'
+            '  "proposed_threshold": null,\n'
+            '  "ai_reasoning": "Why this update prevents future losses or captures edge"\n'
+            "}"
+        )
+        prop_input = {
+            "symbol": sym,
+            "status": req.status.upper(),
+            "pnl_pct": pnl_pct,
+            "debrief_note": req.debrief_note,
+            "extracted_lesson": extracted_rule,
+            "current_core_rules": existing_rules,
+        }
+        async with httpx.AsyncClient() as client:
+            for prov_name, kind, endpoint, key, model in providers:
+                try:
+                    if kind == "gemini":
+                        p_res = await _call_gemini_direct(client, key, model, prop_prompt, json.dumps(prop_input), 0.1, 20.0)
+                    else:
+                        p_res = await _call_openai_compat(client, endpoint, key, model, prop_prompt, json.dumps(prop_input), 0.1, 20.0)
+                    if p_res and p_res.get("should_propose") and p_res.get("proposed_statement"):
+                        matched_old = next((r for r in existing_rules if r.get("rule_code") == p_res.get("target_rule_code")), None)
+                        await _sb_request(
+                            "POST",
+                            "rule_update_proposals",
+                            json_body={
+                                "target_rule_code": p_res.get("target_rule_code"),
+                                "proposed_category": str(p_res.get("proposed_category") or "FORENSIC").upper(),
+                                "proposed_title": str(p_res.get("proposed_title") or f"{sym} Rule Refinement"),
+                                "current_statement": matched_old.get("rule_statement") if matched_old else None,
+                                "proposed_statement": str(p_res["proposed_statement"]),
+                                "proposed_threshold": p_res.get("proposed_threshold"),
+                                "ai_reasoning": str(p_res.get("ai_reasoning") or ""),
+                                "trigger_source": f"DEBRIEF:{sym}",
+                                "status": "PENDING",
+                            },
+                            prefer="return=minimal",
+                        )
+                        await _broadcast_urgent_push(
+                            "Cha-AI Rulebook Update Proposal",
+                            f"AI proposed updating rule '{p_res.get('proposed_title')}' after {sym} debrief • Open [F9] to Approve/Reject.",
+                            tab="F9",
+                            focus_id="RULEBOOK-GATE",
+                        )
+                        break
+                except Exception:
+                    continue
+    except Exception:
+        pass
 
     return {
         "status": "DEBRIEF_LOGGED_AND_RULE_LEARNED",
