@@ -1407,7 +1407,7 @@ export default function ChaAiPmsTechWorkstation() {
   }, [pushLog]);
 
   const runScreener = useCallback(
-    async (overrideTickers?: string) => {
+    async (overrideTickers?: string, forceFresh: boolean = false) => {
       setLoadingScan(true);
       setAlertMsg(null);
       const sourceStr = overrideTickers ?? customTickers;
@@ -1415,12 +1415,13 @@ export default function ChaAiPmsTechWorkstation() {
         .split(",")
         .map((s) => s.trim().toUpperCase())
         .filter(Boolean);
-      pushLog(`EXEC :: /screen/master --universe=${symbols.length}`);
+      const isCustom = Boolean(overrideTickers && overrideTickers.trim());
+      pushLog(`EXEC :: /screen/master --universe=${symbols.length}${forceFresh ? " --force" : ""}`);
       try {
-        const res = await fetch(`${ENGINE_URL}/screen/master`, {
+        const res = await fetch(`${ENGINE_URL}/screen/master${forceFresh ? "?force=true" : ""}`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ symbols }),
+          body: JSON.stringify(isCustom ? { symbols } : {}),
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
