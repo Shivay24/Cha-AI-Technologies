@@ -2530,3 +2530,91 @@ async def submit_research_post_trade_debrief(trade_id: str, req: ResearchDebrief
         "extracted_rule": extracted_rule,
         "trade": updated[0] if updated else {},
     }
+
+
+class TerminalLoginRequest(BaseModel):
+    email: str
+    password: str
+    device_id: str
+
+
+class DeviceAutoVerifyRequest(BaseModel):
+    email: str
+    device_id: str
+
+
+@app.post("/auth/login")
+async def terminal_email_login(req: TerminalLoginRequest):
+    email_clean = req.email.strip().lower()
+    rows = await _sb_request(
+        "GET",
+        "profiles",
+        params={"select": "*", "email": f"eq.{email_clean}"},
+    ) or []
+
+    if not rows:
+        raise HTTPException(status_code=401, detail="Profile not found in profiles table.")
+
+    prof = rows[0]
+    if not prof.get("is_active", True):
+        raise HTTPException(status_code=403, detail="Access revoked by administrator.")
+
+    if str(prof.get("password_hash") or "") != req.password:
+        raise HTTPException(status_code=401, detail="Invalid email or password.")
+
+    # Bind this device_id to the user's profile in Supabase
+    await _sb_request(
+        "PATCH",
+        "profiles",
+        params={"id": f"eq.{prof['id']}"},
+        json_body={
+            "trusted_device_id": req.device_id,
+            "last_login_at": datetime.now(timezone.utc).isoformat(),
+        },
+        prefer="return=minimal",
+    )
+
+    return {
+        "authenticated": True,
+        "profile": {
+            "id": prof["id"],
+            "email": prof["email"],
+            "full_name": prof.get("full_name") or prof["email"],
+            "role": prof.get("role") or "GUEST",
+            "owner_id": prof.get("owner_id") or "00000000-0000-0000-0000-000000000099",
+        },
+    }
+
+
+@app.post("/auth/verify-device")
+async def verify_returning_device(req: DeviceAutoVerifyRequest):
+    email_clean = req.email.strip().lower()
+    if not email_clean or not req.device_id:
+        return {"authenticated": False}
+
+    rows = await _sb_request(
+        "GET",
+        "profiles",
+        params={"select": "*", "email": f"eq.{email_clean}"},
+    ) or []
+
+    if not rows:
+        return {"authenticated": False, "reason": "Profile deleted"}
+
+    prof = rows[0]
+    if not prof.get("is_active", True):
+        return {"authenticated": False, "reason": "Profile deactivated"}
+
+    if str(prof.get("trusted_device_id") or "") != req.device_id:
+        return {"authenticated": False, "reason": "Unrecognized device"}
+
+    return {
+        "authenticated": True,
+        "profile": {
+            "id": prof["id"],
+            "email": prof["email"],
+            "full_name": prof.get("full_name") or prof["email"],
+            "role": prof.get("role") or "GUEST",
+            "owner_id": prof.get("owner_id") or "00000000-0000-0000-0000-000000000099",
+        },
+    }
