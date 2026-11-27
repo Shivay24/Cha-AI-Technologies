@@ -613,7 +613,7 @@ export default function ChaAiPmsTechWorkstation() {
   const [inspectCleanSummary, setInspectCleanSummary] = useState<string>("");
   const [inspectLoading, setInspectLoading] = useState(false);
   // [F9] RESEARCH & MULTI-HORIZON STATE
-  const [selectedHorizon, setSelectedHorizon] = useState<string>("1Y");
+  const [selectedHorizon, setSelectedHorizon] = useState<string>("");
   const [stressTestResult, setStressTestResult] = useState<any>(null);
   const [stressTestLoading, setStressTestLoading] = useState<boolean>(false);
   const [researchData, setResearchData] = useState<{
@@ -1629,6 +1629,9 @@ export default function ChaAiPmsTechWorkstation() {
     setActiveTab("AUDIT");
     setAuditLoading(true);
     setAuditResult(null);
+    setAuditResult(data);
+    setSelectedHorizon(String(data?.recommended_horizon || "").toUpperCase());
+    setStressTestResult(null);
     pushLog(`AUDIT :: DEEP_FORENSIC_SCAN --symbol=${stock.symbol}`);
     try {
       const res = await fetch(`${ENGINE_URL}/research/deep`, {
@@ -4064,42 +4067,15 @@ if (authChecking) {
                     handleAddAlertToWatchlist(target);
                   }}
                   className="cha-btn cha-btn-amber"
-                  style={{ padding: "10px 14px", fontSize: 12 }}
+                  style={{ flex: 1, padding: "10px 14px", fontSize: 12 }}
                 >
                   + ADD TO WATCHLIST
-                </button>
-                <button
-                  onClick={() => {
-                    const entryP = Number(inspectProfile?.current_price || inspectAlert.cmp || parseInrNumber(inspectAlert.buy_zone));
-                    const slP = stressTestResult?.calibrated_sl || parseInrNumber(inspectAlert.hard_stop_loss) || Math.round(entryP * 0.9 * 100) / 100;
-                    const tgtP = stressTestResult?.calibrated_target || parseInrNumber(inspectAlert.target_1y) || Math.round(entryP * 1.32 * 100) / 100;
-                    lockSetupToF9Research({
-                      symbol: inspectAlert.symbol,
-                      company_name: inspectAlert.company_name,
-                      recommended_horizon: String((inspectAlert as any).recommended_horizon || "1Y").toUpperCase(),
-                      selected_horizon: selectedHorizon,
-                      entry_price: entryP,
-                      stop_loss: slP,
-                      target_price: tgtP,
-                      verdict: inspectAlert.verdict,
-                      thesis_summary: inspectCleanSummary || inspectAlert.catalyst_thesis,
-                      observed_facts: (inspectAlert as any).observed_facts || [],
-                      assumptions_to_verify: (inspectAlert as any).assumptions_to_verify || [],
-                      invalidation_condition: inspectAlert.invalidation_trigger,
-                      horizon_override_warning: stressTestResult?.stress_test?.horizon_fit_verdict || "",
-                    });
-                  }}
-                  className="cha-btn cha-btn-green"
-                  style={{ padding: "10px 14px", fontSize: 12 }}
-                >
-                  🔒 LOCK TO [F9] RESEARCH
                 </button>
               </div>
             </div>
           </div>
         )}
       </main>
-
       {/* MOBILE BOTTOM DOCK (F1..F8) */}
       <nav className="cha-dock">
         {TABS.map((t, idx) => (
