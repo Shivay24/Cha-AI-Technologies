@@ -1880,7 +1880,84 @@ async def close_pms_position(position_id: str, exit_price: float = 0.0):
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Supabase Close Error: {str(e)}")
 
+class PartialSellRequest(BaseModel):
+    sell_qty: int
+    sell_price: float
+    note: str = ""
 
+
+@app.post("/portfolio/partial-sell/{position_id}")
+@app.post("/api/portfolio/partial-sell/{position_id}")
+async def partial_sell_pms_position(position_id: str, req: PartialSellRequest):
+    if req.sell_qty <= 0 or req.sell_price <= 0:
+        raise HTTPException(status_code=400, detail="sell_qty and sell_price must be positive")
+
+    rows = await _sb_request("GET", "pms_positions", params={"select": "*", "id": f"eq.{position_id}"})
+    if not rows:
+        raise HTTPException(status_code=404, detail="Position not found")
+
+    pos = rows[0]
+    curr_qty = int(pos.get("quantity") or 0)
+    if req.sell_qty > curr_qty:
+        raise HTTPException(status_code=400, detail=f"Cannot sell {req.sell_qty}; only {curr_qty} shares held")
+
+    avg_buy = float(pos.get("avg_buy_price") or 0.0)
+    prev_realized = float(pos.get("realized_pnl") or 0.0)
+    prev_sold_qty = int(pos.get("sold_qty") or 0)
+
+    booked_pnl = round((req.sell_price - avg_buy) * req.sell_qty, 2)
+    remaining_qty = curr_qty - req.sell_qty
+    action_type = "FULL_EXIT" if remaining_qty == 0 else "PARTIAL_SELL"
+
+    patch_body: Dict[str, Any] = {
+        "quantity": remaining_qty,
+        "sold_qty": prev_sold_qty + req.sell_qty,
+        "realized_pnl": round(prev_realized + booked_pnl, 2),
+    }
+    if remaining_qty == 0:
+        patch_body["status"] = "CLOSED"
+        patch_body["exit_price"] = req.sell_price
+        patch_body["closed_at"] = datetime.now(timezone.utc).isoformat()
+
+    updated = await _sb_request(
+        "PATCH",
+        "pms_positions",
+        params={"id": f"eq.{position_id}"},
+        json_body=patch_body,
+    )
+
+    try:
+        await _sb_request(
+            "POST",
+            "pms_trade_history",
+            json_body={
+                "owner_id": pos.get("owner_id") or "00000000-0000-0000-0000-000000000001",
+                "position_id": position_id,
+                "symbol": pos["symbol"],
+                "action": action_type,
+                "qty_sold": req.sell_qty,
+                "avg_buy_price": avg_buy,
+                "sell_price": req.sell_price,
+                "realized_pnl": booked_pnl,
+                "note": req.note or f"{action_type} of {req.sell_qty} shares @ ₹{req.sell_price}",
+            },
+            prefer="return=minimal",
+        )
+    except Exception:
+        pass
+
+    return {
+        "status": "ok",
+        "action": action_type,
+        "symbol": pos["symbol"],
+        "qty_sold": req.sell_qty,
+        "remaining_qty": remaining_qty,
+        "booked_realized_pnl": booked_pnl,
+        "total_position_realized_pnl": round(prev_realized + booked_pnl, 2),
+        "position": updated[0] if updated else {},
+    }
+@app.get("/portfolio/summary")
+@app.get("/api/portfolio/summary")
 @app.get("/portfolio/summary")
 @app.get("/api/portfolio/summary")
 async def get_pms_summary(owner_id: str = "00000000-0000-0000-0000-000000000001"):
@@ -1905,24 +1982,41 @@ async def get_pms_summary(owner_id: str = "00000000-0000-0000-0000-000000000001"
                 "order": "opened_at.desc"
             }
         )
+        all_pos_rows = await _sb_request(
+            "GET",
+            "pms_positions",
+            params={"select": "realized_pnl", "owner_id": f"eq.{owner_id}"}
+        ) or []
+        total_realized_pnl = round(sum(float(r.get("realized_pnl") or 0.0) for r in all_pos_rows), 2)
+
+        trade_logs = await _sb_request(
+            "GET",
+            "pms_trade_history",
+            params={"select": "*", "owner_id": f"eq.{owner_id}", "order": "executed_at.desc", "limit": "25"}
+        ) or []
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Supabase Summary Error: {str(e)}")
+
+    total_corpus = float(cfg["total_corpus_inr"])
 
     if not positions:
         return {
             "config": cfg,
             "summary": {
-                "total_corpus": float(cfg["total_corpus_inr"]),
+                "total_corpus": round(total_corpus, 2),
                 "invested_value": 0.0,
                 "current_value": 0.0,
-                "cash_available": float(cfg["total_corpus_inr"]),
+                "cash_available": round(total_corpus + total_realized_pnl, 2),
                 "unrealized_pnl": 0.0,
                 "unrealized_pnl_pct": 0.0,
+                "realized_pnl": total_realized_pnl,
+                "net_total_pnl": total_realized_pnl,
                 "day_pnl": 0.0,
                 "day_pnl_pct": 0.0,
                 "open_positions": 0
             },
-            "holdings": []
+            "holdings": [],
+            "trade_history": trade_logs
         }
 
     unique_syms = list({p["symbol"] for p in positions})
@@ -1952,7 +2046,6 @@ async def get_pms_summary(owner_id: str = "00000000-0000-0000-0000-000000000001"
     async with httpx.AsyncClient(timeout=5.0, headers=headers, http2=False) as client:
         await asyncio.gather(*[_fetch_cmp(client, s) for s in unique_syms])
 
-    total_corpus = float(cfg["total_corpus_inr"])
     max_wt = float(cfg["max_stock_weight_pct"])
     total_invested = 0.0
     total_current = 0.0
@@ -2017,16 +2110,18 @@ async def get_pms_summary(owner_id: str = "00000000-0000-0000-0000-000000000001"
             "total_corpus": round(total_corpus, 2),
             "invested_value": round(total_invested, 2),
             "current_value": round(total_current, 2),
-            "cash_available": round(total_corpus - total_invested, 2),
+            "cash_available": round(total_corpus - total_invested + total_realized_pnl, 2),
             "unrealized_pnl": round(total_pnl, 2),
             "unrealized_pnl_pct": round(total_pnl_pct, 2),
+            "realized_pnl": total_realized_pnl,
+            "net_total_pnl": round(total_pnl + total_realized_pnl, 2),
             "day_pnl": round(total_day_pnl, 2),
             "day_pnl_pct": round(total_day_pnl_pct, 2),
             "open_positions": len(enriched_holdings)
         },
-        "holdings": enriched_holdings
+        "holdings": enriched_holdings,
+        "trade_history": trade_logs
     }
-
 @app.post("/api/cron/run-scan")
 async def run_cron_scan(authorization: Optional[str] = Header(None)):
     cron_secret = os.getenv("CRON_SECRET")
