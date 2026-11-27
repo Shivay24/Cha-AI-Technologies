@@ -1586,7 +1586,7 @@ export default function ChaAiPmsTechWorkstation() {
             fetchPersistedAlerts(),
             fetchResearchTrades(),
             fetchLiveRulesAndProposals(),
-            runScreener(true),
+            runScreener(undefined, true),
           ]);
           pushLog("SYNC_OK :: ALL SCREENS, RULES & LEDGER SYNCHRONIZED");
         }
