@@ -382,14 +382,15 @@ def _build_providers() -> list[tuple[str, str, str, str, str]]:
 
     gemini_key = (os.getenv("GEMINI_API_KEY") or "").strip()
     if gemini_key:
-        providers.append(("Gemini-2.5-Flash", "gemini", "", gemini_key, "gemini-2.5-flash"))
-        providers.append(("Gemini-2.5-Flash-Lite", "gemini", "", gemini_key, "gemini-2.5-flash-lite"))
+        providers.append(("Gemini-3.8-Flash", "gemini", "", gemini_key, "gemini-3.8-flash"))
+        providers.append(("Gemini-3.5-Flash-Lite", "gemini", "", gemini_key, "gemini-3.5-flash-lite"))
 
     groq_key = (os.getenv("GROQ_API_KEY") or "").strip()
     groq_url = "https://api.groq.com/openai/v1/chat/completions"
     if groq_key:
-        providers.append(("Groq-Llama-3.3-70B", "openai", groq_url, groq_key, "llama-3.3-70b-versatile"))
+        providers.append(("Groq-Qwen3.6-27B", "openai", groq_url, groq_key, "qwen/qwen3.6-27b"))
         providers.append(("Groq-OSS-120B", "openai", groq_url, groq_key, "openai/gpt-oss-120b"))
+        providers.append(("Groq-OSS-20B", "openai", groq_url, groq_key, "openai/gpt-oss-20b"))
 
     openrouter_key = (os.getenv("OPENROUTER_API_KEY") or "").strip()
     if openrouter_key:
@@ -398,7 +399,7 @@ def _build_providers() -> list[tuple[str, str, str, str, str]]:
             "openai",
             "https://openrouter.ai/api/v1/chat/completions",
             openrouter_key,
-            os.getenv("OPENROUTER_MODEL", "google/gemini-2.5-flash"),
+            os.getenv("OPENROUTER_MODEL", "google/gemini-3.8-flash"),
         ))
 
     return providers
