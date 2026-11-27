@@ -2623,3 +2623,202 @@ async def verify_returning_device(req: DeviceAutoVerifyRequest):
             "owner_id": prof.get("owner_id") or "00000000-0000-0000-0000-000000000099",
         },
     }
+class RuleProposalActionRequest(BaseModel):
+    decision: str  # "APPROVED" | "REJECTED"
+    edited_statement: Optional[str] = None
+    edited_threshold: Optional[float] = None
+
+
+class ManualRuleProposeRequest(BaseModel):
+    target_rule_code: Optional[str] = None
+    category: str = "FORENSIC"
+    title: str
+    feedback_context: str
+
+
+@app.get("/rules/live")
+@app.get("/api/rules/live")
+async def get_live_rules_and_proposals():
+    rules = await _sb_request(
+        "GET",
+        "core_trading_rules",
+        params={"select": "*", "is_active": "eq.true", "order": "category.asc,rule_code.asc"},
+    ) or []
+    proposals = await _sb_request(
+        "GET",
+        "rule_update_proposals",
+        params={"select": "*", "status": "eq.PENDING", "order": "created_at.desc", "limit": "20"},
+    ) or []
+    return {
+        "active_rules": rules,
+        "pending_proposals": proposals,
+        "pending_count": len(proposals),
+    }
+
+
+@app.post("/rules/propose")
+@app.post("/api/rules/propose")
+async def generate_rule_update_proposal(req: ManualRuleProposeRequest):
+    """
+    AI analyzes user feedback or trade outcome against existing core_trading_rules
+    and creates a PENDING proposal in rule_update_proposals (requires user approval).
+    """
+    existing_rules = await _sb_request(
+        "GET",
+        "core_trading_rules",
+        params={"select": "rule_code,category,rule_title,rule_statement,numeric_threshold", "is_active": "eq.true"},
+    ) or []
+
+    from auto_news_engine import _build_providers, _call_gemini_direct, _call_openai_compat
+    providers = _build_providers()
+
+    sys_prompt = (
+        "You are the Chief Quant Architect for Cha-AI PMS Tech.\n"
+        "Based on the manager's feedback or trade realization and the current live rules, draft ONE precise rule update or new rule proposal.\n"
+        "IMPORTANT: You cannot apply this directly; it goes into a human approval queue.\n"
+        "Reply ONLY in strict JSON:\n"
+        "{\n"
+        '  "target_rule_code": "EXISTING_CODE_OR_NULL",\n'
+        '  "proposed_category": "FORENSIC | VALUATION | TECHNICAL | RISK | HORIZON",\n'
+        '  "proposed_title": "Short Rule Title",\n'
+        '  "proposed_statement": "Exact quantitative & actionable rule wording",\n'
+        '  "proposed_threshold": null,\n'
+        '  "ai_reasoning": "1-2 sentence data-backed explanation of why this improves the system"\n'
+        "}"
+    )
+    user_payload = {
+        "requested_target_code": req.target_rule_code,
+        "feedback_or_realization": req.feedback_context,
+        "current_core_rules": existing_rules,
+    }
+
+    draft = {
+        "target_rule_code": req.target_rule_code,
+        "proposed_category": req.category.upper(),
+        "proposed_title": req.title,
+        "proposed_statement": req.feedback_context,
+        "proposed_threshold": None,
+        "ai_reasoning": "Generated from manager feedback for Rulebook v2.x calibration.",
+    }
+
+    async with httpx.AsyncClient() as client:
+        for prov_name, kind, endpoint, key, model in providers:
+            try:
+                if kind == "gemini":
+                    res = await _call_gemini_direct(client, key, model, sys_prompt, json.dumps(user_payload), 0.1, 22.0)
+                else:
+                    res = await _call_openai_compat(client, endpoint, key, model, sys_prompt, json.dumps(user_payload), 0.1, 22.0)
+                if res and res.get("proposed_statement"):
+                    draft = {**draft, **res}
+                    break
+            except Exception:
+                continue
+
+    matched_old = next((r for r in existing_rules if r.get("rule_code") == draft.get("target_rule_code")), None)
+
+    inserted = await _sb_request(
+        "POST",
+        "rule_update_proposals",
+        json_body={
+            "target_rule_code": draft.get("target_rule_code"),
+            "proposed_category": str(draft.get("proposed_category") or req.category).upper(),
+            "proposed_title": str(draft.get("proposed_title") or req.title),
+            "current_statement": matched_old.get("rule_statement") if matched_old else None,
+            "proposed_statement": str(draft["proposed_statement"]),
+            "proposed_threshold": draft.get("proposed_threshold"),
+            "ai_reasoning": str(draft.get("ai_reasoning") or ""),
+            "trigger_source": "USER_FEEDBACK",
+            "status": "PENDING",
+        },
+    )
+    return {"status": "PROPOSAL_QUEUED_FOR_PERMISSION", "proposal": inserted[0] if inserted else draft}
+
+
+@app.post("/rules/proposals/{proposal_id}/resolve")
+@app.post("/api/rules/proposals/{proposal_id}/resolve")
+async def resolve_rule_proposal(proposal_id: str, req: RuleProposalActionRequest):
+    """
+    User grants or denies permission. Only on APPROVED does core_trading_rules update.
+    """
+    rows = await _sb_request("GET", "rule_update_proposals", params={"select": "*", "id": f"eq.{proposal_id}"}) or []
+    if not rows:
+        raise HTTPException(status_code=404, detail="Proposal not found")
+
+    prop = rows[0]
+    decision = req.decision.strip().upper()
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    if decision != "APPROVED":
+        await _sb_request(
+            "PATCH",
+            "rule_update_proposals",
+            params={"id": f"eq.{proposal_id}"},
+            json_body={"status": "REJECTED", "reviewed_at": now_iso},
+            prefer="return=minimal",
+        )
+        return {"status": "REJECTED", "proposal_id": proposal_id}
+
+    final_statement = (req.edited_statement or prop.get("proposed_statement") or "").strip()
+    final_threshold = req.edited_threshold if req.edited_threshold is not None else prop.get("proposed_threshold")
+    target_code = (prop.get("target_rule_code") or "").strip().upper()
+
+    if target_code:
+        existing = await _sb_request("GET", "core_trading_rules", params={"select": "*", "rule_code": f"eq.{target_code}"}) or []
+        if existing:
+            next_ver = int(existing[0].get("version") or 1) + 1
+            await _sb_request(
+                "PATCH",
+                "core_trading_rules",
+                params={"rule_code": f"eq.{target_code}"},
+                json_body={
+                    "rule_title": prop.get("proposed_title") or existing[0].get("rule_title"),
+                    "rule_statement": final_statement,
+                    "numeric_threshold": final_threshold,
+                    "version": next_ver,
+                    "updated_at": now_iso,
+                },
+                prefer="return=minimal",
+            )
+        else:
+            await _sb_request(
+                "POST",
+                "core_trading_rules",
+                json_body={
+                    "rule_code": target_code,
+                    "category": prop.get("proposed_category") or "FORENSIC",
+                    "rule_title": prop.get("proposed_title") or target_code,
+                    "rule_statement": final_statement,
+                    "numeric_threshold": final_threshold,
+                    "version": 1,
+                },
+                prefer="return=minimal",
+            )
+    else:
+        auto_code = f"CUSTOM_{int(datetime.now(timezone.utc).timestamp())}"
+        await _sb_request(
+            "POST",
+            "core_trading_rules",
+            json_body={
+                "rule_code": auto_code,
+                "category": prop.get("proposed_category") or "FORENSIC",
+                "rule_title": prop.get("proposed_title") or "Custom Learned Rule",
+                "rule_statement": final_statement,
+                "numeric_threshold": final_threshold,
+                "version": 1,
+            },
+            prefer="return=minimal",
+        )
+
+    await _sb_request(
+        "PATCH",
+        "rule_update_proposals",
+        params={"id": f"eq.{proposal_id}"},
+        json_body={
+            "status": "APPROVED",
+            "proposed_statement": final_statement,
+            "reviewed_at": now_iso,
+        },
+        prefer="return=minimal",
+    )
+
+    return {"status": "APPROVED_AND_APPLIED", "proposal_id": proposal_id}
