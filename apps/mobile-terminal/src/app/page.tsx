@@ -699,7 +699,7 @@ export default function ChaAiPmsTechWorkstation() {
     }
     setSubmittingSell(true);
     try {
-      const res = await fetch(`${QUANT_API}/portfolio/partial-sell/${h.id}`, {
+      const res = await fetch(`https://quant-engine-final.vercel.app/portfolio/partial-sell/${h.id}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
