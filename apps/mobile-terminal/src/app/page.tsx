@@ -1539,14 +1539,22 @@ export default function ChaAiPmsTechWorkstation() {
   );
 
   useEffect(() => {
-    fetchPmsSummary();
-    fetchPersistedAlerts();
-    if (typeof window !== "undefined") {
-      const savedWl = localStorage.getItem("CHA_AI_WATCHLIST");
-      if (!savedWl) {
-        runScreener();
+    // STAGE A (0ms - Instant): Sirf Top Bar AUM/MTM, [F2] PMS aur [F7] Alerts turant load honge
+    Promise.allSettled([fetchPmsSummary(), fetchPersistedAlerts()]);
+
+    // STAGE B (600ms Background): Screener (cached), [F9] Research aur Rulebook background mein load honge
+    const bgTimer = setTimeout(() => {
+      if (typeof window !== "undefined") {
+        const savedWl = localStorage.getItem("CHA_AI_WATCHLIST");
+        if (!savedWl) {
+          runScreener();
+        }
       }
-    }
+      fetchResearchSandboxTrades();
+      fetchLiveRulesAndProposals();
+    }, 600);
+
+    return () => clearTimeout(bgTimer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -1572,15 +1580,27 @@ export default function ChaAiPmsTechWorkstation() {
           }
         }
         if (manualClick) {
-          await fetchPmsSummary();
-          await fetchPersistedAlerts();
-          pushLog("SYNC_OK :: ALL SCREENS & LEDGER SYNCHRONIZED");
+          await Promise.allSettled([
+            fetchPmsSummary(),
+            fetchPersistedAlerts(),
+            fetchResearchSandboxTrades(),
+            fetchLiveRulesAndProposals(),
+            runScreener(true),
+          ]);
+          pushLog("SYNC_OK :: ALL SCREENS, RULES & LEDGER SYNCHRONIZED");
         }
       } catch {}
     },
-    [persistedAlerts.length, fetchPersistedAlerts, fetchPmsSummary, pushLog]
+    [
+      persistedAlerts.length,
+      fetchPersistedAlerts,
+      fetchPmsSummary,
+      fetchResearchSandboxTrades,
+      fetchLiveRulesAndProposals,
+      runScreener,
+      pushLog,
+    ]
   );
-
   useEffect(() => {
     runAutoNewsPulse(false);
     if (!autoPulseEnabled) return;
