@@ -1112,64 +1112,68 @@ async def fetch_any_nse_stock(symbol: str):
 @app.post("/screen/master")
 @app.post("/api/screen/master")
 async def run_master_screen(req: Optional[ScreenRequest] = None, force: bool = False):
-    now_utc = datetime.now(timezone.utc)
-    is_default_universe = not (req and (req.data or req.symbols))
+    try:
+        now_utc = datetime.now(timezone.utc)
+        req_syms = sorted([s.strip().upper() for s in (req.symbols or []) if s.strip()]) if req else []
+        default_syms = sorted(NSE_UNIVERSE)
+        is_cacheable_universe = not (req and req.data) and (not req_syms or req_syms == default_syms)
 
-    if not force and is_default_universe:
-        try:
-            cached = await _sb_request("GET", "pulse_sync_state", params={"select": "*", "id": "eq.2"})
-            if cached:
-                last_dt = datetime.fromisoformat(cached[0]["last_scanned_at"].replace("Z", "+00:00"))
-                if (now_utc - last_dt).total_seconds() < SYNC_TTL_SECONDS and cached[0].get("payload"):
-                    return cached[0]["payload"]
-        except Exception:
-            pass
+        if not force and is_cacheable_universe:
+            try:
+                cached = await _sb_request("GET", "pulse_sync_state", params={"select": "*", "id": "eq.2"})
+                if cached and isinstance(cached, list) and cached[0].get("last_scanned_at"):
+                    last_dt = datetime.fromisoformat(str(cached[0]["last_scanned_at"]).replace("Z", "+00:00"))
+                    if (now_utc - last_dt).total_seconds() < SYNC_TTL_SECONDS and cached[0].get("payload"):
+                        return cached[0]["payload"]
+            except Exception:
+                pass
 
-    raw_data = req.data if (req and req.data) else await fetch_live_nse_universe(
-        (req.symbols if (req and req.symbols) else NSE_UNIVERSE)
-    )
-    if not raw_data:
-        return {"passed": [], "turnaround_bucket": [], "universe_scanned": [], "count": 0, "scanned_count": 0}
+        raw_data = req.data if (req and req.data) else await fetch_live_nse_universe(
+            (req.symbols if (req and req.symbols) else NSE_UNIVERSE)
+        )
+        if not raw_data:
+            return {"passed": [], "context_passed": [], "turnaround_bucket": [], "universe_scanned": [], "count": 0, "scanned_count": 0}
 
-    df = pd.DataFrame(raw_data)
-    params = ScreenerParams(**((req.params if req else None) or {}))
-    result = apply_master_forensic_screen(df.copy(), params)
-    turnaround = post_merger_turnaround_bucket(df.copy())
+        df = pd.DataFrame(raw_data)
+        params = ScreenerParams(**((req.params if req else None) or {}))
+        result = apply_master_forensic_screen(df.copy(), params)
+        turnaround = post_merger_turnaround_bucket(df.copy())
 
-    audits = await asyncio.gather(*[
-        run_tier3_gemini_context_audit(r, evaluate_context_aware_stock(r)) for r in raw_data
-    ])
-    context_passed = [{**r, **a} for r, a in zip(raw_data, audits) if a["passed"]]
+        audits = await asyncio.gather(*[
+            run_tier3_gemini_context_audit(r, evaluate_context_aware_stock(r)) for r in raw_data
+        ])
+        context_passed = [{**r, **a} for r, a in zip(raw_data, audits) if a["passed"]]
 
-    payload = {
-        "passed": result.fillna(0).to_dict(orient="records"),
-        "context_passed": context_passed,
-        "turnaround_bucket": turnaround.fillna(0).to_dict(orient="records"),
-        "universe_scanned": df.fillna(0).to_dict(orient="records"),
-        "count": len(result),
-        "context_count": len(context_passed),
-        "scanned_count": len(df),
-        "timestamp": now_utc.isoformat(),
-    }
+        payload = {
+            "passed": result.fillna(0).to_dict(orient="records"),
+            "context_passed": context_passed,
+            "turnaround_bucket": turnaround.fillna(0).to_dict(orient="records"),
+            "universe_scanned": df.fillna(0).to_dict(orient="records"),
+            "count": len(result),
+            "context_count": len(context_passed),
+            "scanned_count": len(df),
+            "timestamp": now_utc.isoformat(),
+        }
 
-    if is_cacheable_universe:
-        try:
-            await _sb_request(
-                "POST",
-                "pulse_sync_state",
-                params={"on_conflict": "id"},
-                json_body={
-                    "id": 2,
-                    "last_scanned_at": now_utc.isoformat(),
-                    "payload": payload,
-                },
-                prefer="resolution=merge-duplicates,return=minimal",
-            )
-        except Exception:
-            pass
+        if is_cacheable_universe:
+            try:
+                await _sb_request(
+                    "POST",
+                    "pulse_sync_state",
+                    params={"on_conflict": "id"},
+                    json_body={
+                        "id": 2,
+                        "last_scanned_at": now_utc.isoformat(),
+                        "payload": payload,
+                    },
+                    prefer="resolution=merge-duplicates,return=minimal",
+                )
+            except Exception:
+                pass
 
-    return payload
-
+        return payload
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Screener Runtime Error: {str(e)}")
 @app.post("/research/deep")
 @app.post("/api/research/deep")
 async def deep_research(req: ResearchRequest, background_tasks: BackgroundTasks):
