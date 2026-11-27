@@ -635,7 +635,13 @@ export default function ChaAiPmsTechWorkstation() {
       ]);
 
       if (profRes.status === "fulfilled" && profRes.value.ok) {
-        setInspectProfile(await profRes.value.json());
+        const prof = await profRes.value.json();
+        setInspectProfile(prof);
+        if (!(setup as any).recommended_horizon) {
+          const autoH = (prof.pe > 42 || prof.roce < 20) ? "3M" : (prof.roce >= 22 && prof.peg <= 1.5 ? "1Y" : "6M");
+          setSelectedHorizon(autoH);
+          setInspectAlert((prev) => (prev ? { ...prev, recommended_horizon: autoH } as any : prev));
+        }
       }
       if (sumRes.status === "fulfilled" && sumRes.value.ok) {
         const sData = await sumRes.value.json();
