@@ -24,21 +24,21 @@ EXCHANGE_HEADERS = {
     ),
     "Accept": "application/xml, text/xml, application/rss+xml, */*;q=0.8",
     "Accept-Language": "en-US,en;q=0.9",
-    "Referer": "https://" + "www.bseindia.com/",
+    "Referer": "https://www.bseindia.com/",
 }
 
 BSE_FEEDS = {
-    "BSE_ANNOUNCEMENTS": "https://" + "www.bseindia.com/data/xml/announcements.aspx",
-    "BSE_INSIDER_TRADING": "https://" + "www.bseindia.com/data/xml/InsiderTradingFeed.aspx",
-    "BSE_FINANCIAL_RESULTS": "https://" + "www.bseindia.com/data/xml/FinancialResultsFeed.aspx",
+    "BSE_ANNOUNCEMENTS": "https://www.bseindia.com/data/xml/announcements.aspx",
+    "BSE_INSIDER_TRADING": "https://www.bseindia.com/data/xml/InsiderTradingFeed.aspx",
+    "BSE_FINANCIAL_RESULTS": "https://www.bseindia.com/data/xml/FinancialResultsFeed.aspx",
 }
 
 NSE_FEEDS = {
-    "NSE_ANNOUNCEMENTS": "https://" + "nsearchives.nseindia.com/content/RSS/Online_announcements.xml",
+    "NSE_ANNOUNCEMENTS": "https://nsearchives.nseindia.com/content/RSS/Online_announcements.xml",
 }
 
 GOOGLE_NEWS_INDIA_RSS = (
-    "https://" + "news.google.com/rss/search?"
+    "https://news.google.com/rss/search?"
     "q=(NSE+OR+BSE+OR+earnings+OR+order+win+OR+capex+OR+SEBI)+when:1d&hl=en-IN&gl=IN&ceid=IN:en"
 )
 
@@ -116,7 +116,7 @@ async def _fetch_xml_feed(client: httpx.AsyncClient, source: str, url: str) -> L
         clean_u = _sanitize_url(url)
         headers = dict(EXCHANGE_HEADERS)
         if "nseindia.com" in clean_u:
-            headers["Referer"] = "https://" + "www.nseindia.com/"
+            headers["Referer"] = "https://www.nseindia.com/"
         resp = await client.get(clean_u, headers=headers, timeout=12.0, follow_redirects=True)
         if resp.status_code == 200:
             return _parse_xml_items(resp.text, source, limit=25)
@@ -129,7 +129,7 @@ async def _fetch_marketaux(client: httpx.AsyncClient) -> List[Dict[str, Any]]:
     api_key = os.getenv("MARKETAUX_API_KEY", "").strip()
     if not api_key:
         return []
-    url = "https://" + "api.marketaux.com/v1/news/all"
+    url = "https://api.marketaux.com/v1/news/all"
     params = {
         "api_token": api_key,
         "countries": "in",
@@ -166,7 +166,7 @@ async def _fetch_newsdata(client: httpx.AsyncClient) -> List[Dict[str, Any]]:
     api_key = os.getenv("NEWSDATA_API_KEY", "").strip()
     if not api_key:
         return []
-    url = "https://" + "newsdata.io/api/1/latest"
+    url = "https://newsdata.io/api/1/latest"
     params = {
         "apikey": api_key,
         "country": "in",
@@ -201,7 +201,7 @@ async def _fetch_gnews(client: httpx.AsyncClient) -> List[Dict[str, Any]]:
     api_key = os.getenv("GNEWS_API_KEY", "").strip()
     if not api_key:
         return []
-    url = "https://" + "gnews.io/api/v4/search"
+    url = "https://gnews.io/api/v4/search"
     params = {
         "token": api_key,
         "q": "NSE OR BSE stocks earnings",
@@ -346,8 +346,7 @@ async def _call_gemini_direct(
     temperature: float = 0.15,
     timeout: float = 30.0,
 ) -> Dict[str, Any]:
-    base_url = _sanitize_url("https://" + "[generativelanguage.googleapis.com/v1beta/models](https://generativelanguage.googleapis.com/v1beta/models)")
-    url = f"{base_url}/{model}:generateContent?key={api_key}"
+    url = f"[https://generativelanguage.googleapis.com/v1beta/models/](https://generativelanguage.googleapis.com/v1beta/models/){model}:generateContent?key={api_key}"
     resp = await client.post(
         url,
         headers={"Content-Type": "application/json"},
@@ -381,8 +380,8 @@ def _build_providers() -> List[tuple]:
     gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
     openrouter_key = os.getenv("OPENROUTER_API_KEY", "").strip()
 
-    groq_endpoint = "https://" + "api.groq.com/openai/v1/chat/completions"
-    openrouter_endpoint = "https://" + "openrouter.ai/api/v1/chat/completions"
+    groq_endpoint = "[https://api.groq.com/openai/v1/chat/completions](https://api.groq.com/openai/v1/chat/completions)"
+    openrouter_endpoint = "[https://openrouter.ai/api/v1/chat/completions](https://openrouter.ai/api/v1/chat/completions)"
 
     providers = []
     if gemini_key:
@@ -394,6 +393,33 @@ def _build_providers() -> List[tuple]:
     if openrouter_key:
         providers.append(("OpenRouter-Free", "openai", openrouter_endpoint, openrouter_key, "openrouter/free"))
     return providers
+
+
+async def _fetch_learned_precedents() -> str:
+    """Loads self-learning post-trade debrief lessons from Supabase cio_learned_rules."""
+    sb_url = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
+    sb_key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+    if not sb_url or not sb_key:
+        return ""
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            resp = await client.get(
+                f"{sb_url}/rest/v1/cio_learned_rules",
+                params={"select": "symbol,horizon_used,extracted_rule", "order": "created_at.desc", "limit": "12"},
+                headers={"apikey": sb_key, "Authorization": f"Bearer {sb_key}"},
+            )
+            if resp.status_code == 200:
+                rows = resp.json() or []
+                if rows:
+                    bullets = "\n".join(
+                        f"- [{r.get('symbol')} | {r.get('horizon_used', '1Y')}]: {r.get('extracted_rule')}"
+                        for r in rows
+                        if r.get("extracted_rule")
+                    )
+                    return f"\n\nSELF-LEARNING PRECEDENT BOOK (Apply these past post-trade audit lessons strictly):\n{bullets}\n"
+    except Exception:
+        pass
+    return ""
 
 
 async def run_stage1_gemini_forensic(
@@ -409,12 +435,14 @@ async def run_stage1_gemini_forensic(
         }
 
     system_prompt = (
-        "You are Stage-1 Quantitative & Forensic Analyst for Cha-AI PMS Tech (Indian NSE/BSE Direct Equity Desk). "
-        "STRICT MANDATE: Direct Indian equities ONLY (no F&O), 1-Year holding horizon, >30% return potential. "
-        "FORENSIC GUARDRAILS: ROCE >= 20%, Debt/Equity <= 0.5, 0% Promoter Pledge, CFO/PAT >= 0.70. "
-        "PRACTICAL EXCEPTION RULE: Do NOT auto-reject high-ROCE growth compounders if CFO/PAT or CFO/EBITDA is "
-        "temporarily below 0.70 strictly due to documented brownfield/greenfield Capex or order-book working capital scaling. "
-        "Flag the exact reason clearly.\n\n"
+        "You are Stage-1 Police & Defense Lawyer (Quantitative & Forensic Triage) for Cha-AI PMS Tech (Indian NSE/BSE Direct Equity Desk). "
+        "STRICT MANDATE: Direct Indian equities ONLY (no F&O). Evaluate catalysts across Multi-Horizons (1M, 3M, 6M, 9M, 1Y).\n"
+        "CALIBRATED RULEBOOK v2.0 GUARDRAILS:\n"
+        "1. ROCE >= 20%, Debt/Equity <= 0.5, 0% Promoter Pledge, CFO/PAT >= 0.70.\n"
+        "2. OTHER INCOME THRESHOLD: Flag only if Other Income > 20% of PBT (15-20% on zero-debt cash-rich firms is benign treasury yield).\n"
+        "3. 200-DMA PULLBACK BUFFER: If ROCE >= 25% and CFO/PAT >= 0.70 and CMP is within 5% below 200-DMA, classify as PULLBACK_ACCUMULATION (do NOT reject).\n"
+        "4. CAPEX / WC EXCEPTION: Allow CFO/PAT < 0.70 if ROCE >= 20% and working capital is tied to verified order-book/capex expansion.\n"
+        "5. Separate OBSERVED FACTS (hard numbers) from ASSUMPTIONS (future growth claims).\n\n"
         "Output ONLY valid raw JSON (no markdown fences) matching this exact schema:\n"
         "{\n"
         '  "market_pulse_summary": "2-sentence crisp Indian market & filing pulse",\n'
@@ -425,13 +453,16 @@ async def run_stage1_gemini_forensic(
         '      "company_name": "Full Company Name",\n'
         '      "is_watchlist": true,\n'
         '      "catalyst_type": "Earnings / Order Win / Capex / Insider Buy / Policy",\n'
+        '      "recommended_horizon": "1M | 3M | 6M | 9M | 1Y",\n'
         '      "headline": "Exact verified catalyst headline",\n'
         '      "source": "BSE_ANNOUNCEMENTS / NSE_ANNOUNCEMENTS / etc",\n'
         '      "cmp": 0.0,\n'
         '      "dma_200": 0.0,\n'
-        '      "forensic_status": "PASS | EXCEPTION_CAPEX_WC | FAIL",\n'
-        '      "forensic_notes": "ROCE, D/E, Pledge, CFO/PAT check & practical business context",\n'
-        '      "estimated_1y_upside_pct": 35.0\n'
+        '      "forensic_status": "PASS | PULLBACK_ACCUMULATION | EXCEPTION_CAPEX_WC | FAIL",\n'
+        '      "observed_facts": ["Verified metric 1", "Verified metric 2"],\n'
+        '      "assumptions_to_verify": ["Unproven growth/margin assumption 1"],\n'
+        '      "forensic_notes": "ROCE, D/E, Pledge, CFO/PAT, Other Income/PBT & business context",\n'
+        '      "estimated_upside_pct": 32.0\n'
         "    }\n"
         "  ]\n"
         "}"
@@ -512,40 +543,46 @@ async def run_stage2_grok_cio(stage1_dossier: Dict[str, Any]) -> Dict[str, Any]:
             {
                 "symbol": c["symbol"],
                 "company_name": c.get("company_name", c["symbol"]),
-                "verdict": "ACCUMULATE (STAGE-1)",
+                "verdict": "READY_WITH_CONDITIONS",
+                "recommended_horizon": c.get("recommended_horizon", "1Y"),
                 "conviction_score": 82,
                 "cmp": c.get("cmp", 0.0),
                 "buy_zone": f"₹{c.get('cmp', 0.0)}",
                 "hard_stop_loss": f"₹{round(float(c.get('dma_200') or float(c.get('cmp') or 0) * 0.90), 2)}",
-                "target_1y": f"₹{round(float(c.get('cmp') or 0) * 1.35, 2)}",
-                "expected_upside_pct": c.get("estimated_1y_upside_pct", 35.0),
-                "risk_reward": "1 : 3.0",
-                "forensic_badge": c.get("forensic_status", "PASS"),
-                "catalyst_thesis": f"{c.get('headline', '')} — {c.get('forensic_notes', '')}",
-                "invalidation_trigger": "Close below 200-DMA or forensic ratio breach",
+                "target_1y": f"₹{round(float(c.get('cmp') or 0) * 1.32, 2)}",
+                "expected_upside_pct": c.get("estimated_upside_pct", 32.0),
+                "risk_reward": "1 : 2.8",
+                "forensic_badge": f"{c.get('recommended_horizon', '1Y')} | {c.get('forensic_status', 'PASS')}",
+                "observed_facts": c.get("observed_facts", []),
+                "assumptions_to_verify": c.get("assumptions_to_verify", []),
+                "catalyst_thesis": f"[{c.get('recommended_horizon', '1Y')} HORIZON] {c.get('headline', '')} — {c.get('forensic_notes', '')}",
+                "invalidation_trigger": "Close below structural DMA or forensic ratio breach",
             }
             for c in candidates
-            if c.get("forensic_status") in ("PASS", "EXCEPTION_CAPEX_WC")
+            if c.get("forensic_status") in ("PASS", "PULLBACK_ACCUMULATION", "EXCEPTION_CAPEX_WC")
         ]
         return {
             "cio_regime_note": "Running on Stage-1 Forensic Screening (Add GROQ_API_KEY or GEMINI_API_KEY in Vercel).",
             "approved_setups": fallback_setups,
         }
 
+    learned_precedents = await _fetch_learned_precedents()
+
     system_prompt = (
-        "You are Chief Investment Officer (Stage-2 Checker) for Cha-AI PMS Tech (Indian NSE/BSE Direct Equity Desk). "
-        "You audit Stage-1 forensic dossiers.\n\n"
+        "You are Chief Investment Officer & Final Judge (Stage-2) for Cha-AI PMS Tech (Indian NSE/BSE Direct Equity Desk). "
+        "You weigh Police charges and Stage-1 Lawyer context under Calibrated Rulebook v2.0.\n\n"
         "STRICT PORTFOLIO MANDATE:\n"
-        "1. Direct Indian NSE/BSE equities ONLY (zero F&O).\n"
-        "2. 1-Year (12-Month) holding horizon.\n"
-        "3. Minimum target return MUST exceed +30% (+32% to +48% realistic fundamental re-rating + EPS growth).\n"
-        "4. Reject any candidate with promoter pledging > 0%, D/E > 0.5, or unverified hype.\n"
-        "5. Allow Capex/Working-Capital CFO exceptions ONLY when ROCE >= 20% and order-book visibility is concrete.\n"
-        "6. For every approved stock, compute exact INR price levels based on its CMP & 200-DMA:\n"
-        "   - Buy Rate Zone (e.g., '₹1,420 - ₹1,465')\n"
-        "   - Hard Stop-Loss (structural invalidation below 200-DMA / key support, max 10%-14% risk)\n"
-        "   - 1-Year Target Price (must be >= +32% above midpoint of Buy Zone)\n"
-        "   - Risk-Reward Ratio (minimum 1:2.5)\n\n"
+        "1. Direct Indian NSE/BSE equities ONLY (zero F&O). Enforce max 10% corpus weight cap per stock.\n"
+        "2. Assign the natural Catalyst Holding Horizon (`1M`, `3M`, `6M`, `9M`, or `1Y`) and realistic target return for that horizon:\n"
+        "   - 1M (Tactical Breakout / Order Spike): +10% to +15% target, tight SL (4-6% risk, below 20/50-DMA)\n"
+        "   - 3M (Quarterly Earnings Cycle): +16% to +22% target, SL below 50-DMA (6-8% risk)\n"
+        "   - 6M (2-Quarter Capex / Order Execution): +22% to +28% target, SL 8-10% risk\n"
+        "   - 9M (Pre-Annual Re-rating): +28% to +32% target, SL below 200-DMA (10-12% risk)\n"
+        "   - 1Y (Core Compounder): +32% to +48% target, SL below 200-DMA (10-13% risk)\n"
+        "3. Reject any candidate with promoter pledging > 0%, D/E > 0.5, Other Income > 20% of PBT without treasury justification, or weak cash conversion (CFO/PAT < 0.70 without capex proof).\n"
+        "4. Approve ONLY setups with Thesis Readiness = READY or READY_WITH_CONDITIONS (minimum R:R 1:2.2 for 1M-3M, 1:2.8 for 6M-1Y).\n"
+        "5. Include explicit `observed_facts`, `assumptions_to_verify`, `blocking_gaps`, and `invalidation_trigger`.\n"
+        f"{learned_precedents}\n"
         "Output ONLY valid raw JSON (no markdown fences):\n"
         "{\n"
         '  "cio_regime_note": "Sharp 1-2 sentence portfolio stance",\n'
@@ -553,21 +590,25 @@ async def run_stage2_grok_cio(stage1_dossier: Dict[str, Any]) -> Dict[str, Any]:
         "    {\n"
         '      "symbol": "NSE_SYMBOL",\n'
         '      "company_name": "Full Name",\n'
-        '      "verdict": "STRONG BUY | ACCUMULATE",\n'
-        '      "conviction_score": 92,\n'
+        '      "verdict": "STRONG BUY | READY_WITH_CONDITIONS",\n'
+        '      "recommended_horizon": "1M | 3M | 6M | 9M | 1Y",\n'
+        '      "conviction_score": 90,\n'
         '      "cmp": 1450.0,\n'
         '      "buy_zone": "₹1,420 - ₹1,465",\n'
         '      "hard_stop_loss": "₹1,275",\n'
-        '      "target_1y": "₹1,980",\n'
-        '      "expected_upside_pct": 37.3,\n'
-        '      "risk_reward": "1 : 3.2",\n'
-        '      "forensic_badge": "ROCE 26% | D/E 0.08 | 0% Pledge",\n'
-        '      "catalyst_thesis": "Concise 2-line institutional thesis explaining the >30% 1Y re-rating path",\n'
-        '      "invalidation_trigger": "What breaks the thesis"\n'
+        '      "target_1y": "₹1,950",\n'
+        '      "expected_upside_pct": 34.5,\n'
+        '      "risk_reward": "1 : 3.0",\n'
+        '      "forensic_badge": "1Y | ROCE 26% | CFO/PAT 1.05 | 0% Pledge",\n'
+        '      "observed_facts": ["Verified number 1", "Verified number 2"],\n'
+        '      "assumptions_to_verify": ["Key assumption to watch"],\n'
+        '      "blocking_gaps": ["NONE or minor condition"],\n'
+        '      "catalyst_thesis": "[1Y HORIZON] Concise 2-line institutional thesis with facts vs assumptions",\n'
+        '      "invalidation_trigger": "Exact price or quarterly fundamental invalidation trigger"\n'
         "    }\n"
         "  ],\n"
         '  "rejected_tickers": [\n'
-        '    {"symbol": "TICKER", "reason": "Why CIO rejected it"}\n'
+        '    {"symbol": "TICKER", "reason": "Why Judge rejected it"}\n'
         "  ]\n"
         "}"
     )
@@ -599,7 +640,7 @@ async def run_stage2_grok_cio(stage1_dossier: Dict[str, Any]) -> Dict[str, Any]:
                     )
                 if isinstance(parsed, dict):
                     parsed.setdefault("approved_setups", [])
-                    parsed.setdefault("cio_regime_note", f"Stage-2 {prov_name} ({model}) Institutional Review Complete.")
+                    parsed.setdefault("cio_regime_note", f"Stage-2 Judge {prov_name} ({model}) Rulebook v2.0 Review Complete.")
                     return parsed
             except Exception as ex:
                 errors.append(f"{prov_name}/{model}: {str(ex)[:110]}")
@@ -625,13 +666,19 @@ async def execute_auto_news_pulse(
                 if isinstance(res, dict) and res.get("current_price"):
                     pat = float(res.get("pat_last_year") or 0)
                     cfo = float(res.get("cfo_last_year") or 0)
+                    other_inc = float(res.get("other_income") or 0)
+                    pbt = float(res.get("pbt") or 1.0)
                     live_fundamentals[sym] = {
                         "cmp": res.get("current_price"),
+                        "dma_50": res.get("dma_50"),
                         "dma_200": res.get("dma_200"),
                         "roce": res.get("roce"),
                         "cfo_pat": round(cfo / pat, 2) if pat > 0 else 0,
+                        "other_inc_pct_pbt": round((other_inc / pbt) * 100.0, 1) if pbt > 0 else 0,
                         "de_ratio": res.get("debt_to_equity"),
                         "pledge_pct": res.get("promoter_pledge_pct"),
+                        "pe": res.get("pe"),
+                        "peg": res.get("peg"),
                     }
         except Exception:
             pass
@@ -643,9 +690,9 @@ async def execute_auto_news_pulse(
         "status": "OK",
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
         "pipeline": {
-            "stage_1_maker": "groq-llama-4-scout -> gemini-2.5-flash -> openrouter",
-            "stage_2_checker": "groq-llama-4-scout -> gemini-2.5-flash -> openrouter",
-            "mandate": "NSE/BSE Direct Equity | 1-Year Horizon | >30% Target",
+            "stage_1_police_lawyer": "Calibrated Rulebook v2.0 + Gemini/Groq Triage",
+            "stage_2_judge": "Rulebook v2.0 Multi-Horizon Judge + Self-Learning Precedents",
+            "mandate": "NSE/BSE Direct Equity | Multi-Horizon (1M/3M/6M/9M/1Y) | 10% Corpus Cap",
         },
         "feed_telemetry": {
             "total_raw_items": feed_bundle["total_raw"],
