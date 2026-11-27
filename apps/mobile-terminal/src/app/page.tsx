@@ -1551,7 +1551,7 @@ export default function ChaAiPmsTechWorkstation() {
           runScreener();
         }
       }
-      fetchResearchSandboxTrades();
+      fetchResearchTrades();
       fetchLiveRulesAndProposals();
     }, 600);
 
@@ -1584,7 +1584,7 @@ export default function ChaAiPmsTechWorkstation() {
           await Promise.allSettled([
             fetchPmsSummary(),
             fetchPersistedAlerts(),
-            fetchResearchSandboxTrades(),
+            fetchResearchTrades(),
             fetchLiveRulesAndProposals(),
             runScreener(true),
           ]);
@@ -1596,7 +1596,7 @@ export default function ChaAiPmsTechWorkstation() {
       persistedAlerts.length,
       fetchPersistedAlerts,
       fetchPmsSummary,
-      fetchResearchSandboxTrades,
+      fetchResearchTrades,
       fetchLiveRulesAndProposals,
       runScreener,
       pushLog,
