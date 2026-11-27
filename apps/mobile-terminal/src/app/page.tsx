@@ -471,6 +471,91 @@ const TERMINAL_CSS = `
 
 type TabKey = "SCREENER" | "PMS" | "AUDIT" | "VAULT" | "WATCHLIST" | "NEWS" | "ALERTS" | "INSTITUTIONAL" | "RESEARCH";
 export default function ChaAiPmsTechWorkstation() {
+  const [authUser, setAuthUser] = useState<{ email: string; full_name: string; role: string; owner_id: string } | null>(null);
+  const [authChecking, setAuthChecking] = useState<boolean>(true);
+  const [loginEmail, setLoginEmail] = useState<string>("");
+  const [loginPass, setLoginPass] = useState<string>("");
+  const [loginError, setLoginError] = useState<string>("");
+  const [loginSubmitting, setLoginSubmitting] = useState<boolean>(false);
+
+  const getOrCreateDeviceId = () => {
+    if (typeof window === "undefined") return "";
+    let devId = localStorage.getItem("CHA_AI_DEVICE_ID");
+    if (!devId) {
+      devId = "dev_" + Math.random().toString(36).slice(2) + Date.now().toString(36);
+      localStorage.setItem("CHA_AI_DEVICE_ID", devId);
+    }
+    return devId;
+  };
+
+  // On page load: Check if saved email + same device exists & is active in Supabase profiles table
+  useEffect(() => {
+    const checkReturningProfile = async () => {
+      if (typeof window === "undefined") return;
+      const savedEmail = localStorage.getItem("CHA_AI_SAVED_EMAIL") || "";
+      const devId = getOrCreateDeviceId();
+      if (!savedEmail || !devId) {
+        setAuthChecking(false);
+        return;
+      }
+      try {
+        const res = await fetch(`${ENGINE_URL}/auth/verify-device`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email: savedEmail, device_id: devId }),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data.authenticated && data.profile) {
+            setAuthUser(data.profile);
+            setAuthChecking(false);
+            return;
+          }
+        }
+        // Not found in profiles or revoked -> clear local cache and ask for ID/Password again
+        localStorage.removeItem("CHA_AI_SAVED_EMAIL");
+      } catch {}
+      setAuthChecking(false);
+    };
+    checkReturningProfile();
+  }, []);
+
+  const handleProfileLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoginSubmitting(true);
+    setLoginError("");
+    try {
+      const devId = getOrCreateDeviceId();
+      const res = await fetch(`${ENGINE_URL}/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: loginEmail.trim().toLowerCase(),
+          password: loginPass,
+          device_id: devId,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.authenticated) {
+        setLoginError(data.detail || "Invalid Email or Password.");
+      } else {
+        localStorage.setItem("CHA_AI_SAVED_EMAIL", data.profile.email);
+        setAuthUser(data.profile);
+      }
+    } catch (err: any) {
+      setLoginError(`Auth Server Error: ${err.message}`);
+    } finally {
+      setLoginSubmitting(false);
+    }
+  };
+
+  const handleManualLock = () => {
+    if (typeof window !== "undefined") {
+      localStorage.removeItem("CHA_AI_SAVED_EMAIL");
+    }
+    setAuthUser(null);
+    setLoginPass("");
+  };
   const [activeTab, setActiveTab] = useState<TabKey>("SCREENER");
   const [focusedItemId, setFocusedItemId] = useState<string>("");
   const [inspectAlert, setInspectAlert] = useState<CioApprovedSetup | null>(null);
@@ -1827,6 +1912,61 @@ export default function ChaAiPmsTechWorkstation() {
     { key: "RESEARCH", label: `[F9] RESEARCH (${researchData.telemetry.active_trades})`, short: `F9(${researchData.telemetry.active_trades})` },
   ];
 
+if (authChecking) {
+    return (
+      <div style={{ minHeight: "100vh", background: "#07090C", color: "#38BDF8", fontFamily: "monospace", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 12 }}>
+        VERIFYING DEVICE &amp; SUPABASE PROFILE...
+      </div>
+    );
+  }
+
+  if (!authUser) {
+    return (
+      <div style={{ minHeight: "100vh", background: "#07090C", color: "#E2E8F0", fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace", display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}>
+        <form onSubmit={handleProfileLogin} style={{ width: "100%", maxWidth: 380, background: "#0C1016", border: "1px solid #1E293B", borderRadius: 10, padding: 24, display: "flex", flexDirection: "column", gap: 14 }}>
+          <div style={{ textAlign: "center" }}>
+            <div style={{ fontSize: 16, fontWeight: 800, letterSpacing: "0.12em", color: "#38BDF8" }}>CHA-AI PMS TECH</div>
+            <div style={{ fontSize: 10, color: "#64748B", marginTop: 4 }}>ENTER REGISTERED EMAIL &amp; PASSWORD</div>
+          </div>
+
+          {loginError && (
+            <div style={{ background: "#270B14", border: "1px solid #F43F5E", color: "#FDA4AF", padding: "8px 10px", borderRadius: 4, fontSize: 11 }}>
+              {loginError}
+            </div>
+          )}
+
+          <div>
+            <label style={{ fontSize: 10, color: "#94A3B8", display: "block", marginBottom: 4 }}>REGISTERED EMAIL</label>
+            <input
+              required
+              type="email"
+              placeholder="name@example.com"
+              value={loginEmail}
+              onChange={(e) => setLoginEmail(e.target.value)}
+              style={{ width: "100%", background: "#07090C", border: "1px solid #334155", borderRadius: 4, padding: "9px 10px", color: "#E2E8F0", fontFamily: "inherit", fontSize: 13 }}
+            />
+          </div>
+
+          <div>
+            <label style={{ fontSize: 10, color: "#94A3B8", display: "block", marginBottom: 4 }}>PASSWORD</label>
+            <input
+              required
+              type="password"
+              placeholder="••••••••••••"
+              value={loginPass}
+              onChange={(e) => setLoginPass(e.target.value)}
+              style={{ width: "100%", background: "#07090C", border: "1px solid #334155", borderRadius: 4, padding: "9px 10px", color: "#E2E8F0", fontFamily: "inherit", fontSize: 13 }}
+            />
+          </div>
+
+          <button type="submit" disabled={loginSubmitting} style={{ background: "#10B981", color: "#07090C", border: "none", borderRadius: 4, padding: "10px 14px", fontWeight: 800, fontSize: 12, cursor: "pointer" }}>
+            {loginSubmitting ? "VERIFYING PROFILE..." : "🔓 SIGN IN & TRUST THIS DEVICE"}
+          </button>
+        </form>
+      </div>
+    );
+  }
+
   return (
     <div className={`cha-app ${terminalTheme === "light" ? "theme-light" : ""}`}>
       <style dangerouslySetInnerHTML={{ __html: TERMINAL_CSS }} />
@@ -1873,6 +2013,23 @@ export default function ChaAiPmsTechWorkstation() {
             title="Switch White / Black Mode"
           >
             {terminalTheme === "dark" ? "☀ WHITE" : "🌙 BLACK"}
+          </button>
+          <button
+            onClick={handleManualLock}
+            style={{
+              padding: "5px 10px",
+              borderRadius: 6,
+              border: "1px solid rgba(244, 63, 94, 0.45)",
+              background: "rgba(39, 11, 20, 0.8)",
+              color: "#FDA4AF",
+              fontSize: 11,
+              fontWeight: 700,
+              cursor: "pointer",
+              marginRight: 10,
+            }}
+            title="Lock Terminal & Require Password Next Time"
+          >
+            🔒 LOCK
           </button>
 
           <nav className="cha-nav-desktop">
