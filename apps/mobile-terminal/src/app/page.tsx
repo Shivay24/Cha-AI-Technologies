@@ -2809,13 +2809,51 @@ export default function ChaAiPmsTechWorkstation() {
                   {selectedStock && (() => {
                     const aiRecH = String(auditResult.recommended_horizon || "1Y").toUpperCase();
                     const activeH = (selectedHorizon || aiRecH).toUpperCase();
+                    const cmpNow = Number(selectedStock.current_price || 0);
+                    const dma200 = Number(selectedStock.dma_200 || 0);
+                    const roceVal = Number(selectedStock.roce || 15);
+                    const profG = Number(selectedStock.yoy_profit_growth || 15);
+                    const peVal = Number(selectedStock.pe || 25);
+
                     const baseSl =
-                      selectedStock.dma_200 > 0
-                        ? Math.round(Math.min(selectedStock.dma_200 * 0.98, selectedStock.current_price * 0.89) * 100) / 100
-                        : Math.round(selectedStock.current_price * 0.89 * 100) / 100;
-                    const baseTgt = Math.round(selectedStock.current_price * 1.32 * 100) / 100;
+                      dma200 > 0
+                        ? Math.round(Math.min(dma200 * 0.98, cmpNow * 0.89) * 100) / 100
+                        : Math.round(cmpNow * 0.89 * 100) / 100;
+
+                    // Dynamic Math-Based Profit Target (Growth Velocity * Time Fraction, capped by Fair P/E Ceiling)
+                    const horizonDaysMap: Record<string, number> = {
+                      "1M": 30,
+                      "3M": 90,
+                      "6M": 180,
+                      "9M": 270,
+                      "1Y": 365,
+                    };
+                    const days = horizonDaysMap[activeH] || 180;
+                    const annualVelocityPct = Math.min(45, Math.max(12, profG > 0 ? (profG * 0.6 + roceVal * 0.4) : roceVal * 0.85));
+                    const rawTimeUpsidePct = annualVelocityPct * (days / 365);
+
+                    const fairPe = Math.min(38, Math.max(18, roceVal * 0.95));
+                    const epsEst = peVal > 0 ? cmpNow / peVal : 0;
+                    const fairCeiling = epsEst > 0 ? epsEst * fairPe : cmpNow * 1.45;
+                    const ceilingUpsidePct = cmpNow > 0 ? Math.max(6, ((fairCeiling - cmpNow) / cmpNow) * 100) : 35;
+
+                    const slRiskPct = cmpNow > 0 ? Math.max(3, ((cmpNow - baseSl) / cmpNow) * 100) : 8;
+                    const minRrUpsidePct = slRiskPct * (days <= 90 ? 1.5 : 2.2);
+
+                    const dynamicUpsidePct = Math.round(
+                      Math.min(Math.max(rawTimeUpsidePct, minRrUpsidePct), Math.max(ceilingUpsidePct, minRrUpsidePct)) * 10
+                    ) / 10;
+                    const dynamicBaseTgt = Math.round(cmpNow * (1 + dynamicUpsidePct / 100) * 100) / 100;
+
                     const finalSl = stressTestResult?.calibrated_sl ? Number(stressTestResult.calibrated_sl) : baseSl;
-                    const finalTgt = stressTestResult?.calibrated_target ? Number(stressTestResult.calibrated_target) : baseTgt;
+                    const finalTgt = stressTestResult?.calibrated_target ? Number(stressTestResult.calibrated_target) : dynamicBaseTgt;
+                    const finalUpsidePct = cmpNow > 0 ? Math.round(((finalTgt - cmpNow) / cmpNow) * 1000) / 10 : dynamicUpsidePct;
+
+                    const alreadyActiveInF9 = researchData.trades.some(
+                      (t: any) =>
+                        String(t.symbol || "").toUpperCase() === String(selectedStock.symbol || "").toUpperCase() &&
+                        String(t.status || "").toUpperCase() === "ACTIVE"
+                    );
 
                     return (
                       <div style={{ display: "flex", flexDirection: "column", gap: 8, paddingTop: 4 }}>
@@ -2865,7 +2903,7 @@ export default function ChaAiPmsTechWorkstation() {
                                 </ul>
                               )}
                               <div style={{ fontSize: 11, color: "#38BDF8" }}>
-                                Recalibrated SL: <strong>₹{finalSl}</strong> | Recalibrated Target: <strong>₹{finalTgt}</strong>
+                                Recalibrated SL: <strong>₹{finalSl}</strong> | Recalibrated Target: <strong>₹{finalTgt} (+{finalUpsidePct}%)</strong>
                               </div>
                             </div>
                           )}
@@ -2873,16 +2911,17 @@ export default function ChaAiPmsTechWorkstation() {
 
                         <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
                           <span style={{ fontSize: 11, color: "#10B981", fontWeight: 700 }}>
-                            SELECTED HORIZON: {activeH} (SL ₹{finalSl} | TGT ₹{finalTgt})
+                            MATH HORIZON: {activeH} ({days}d) | SL ₹{finalSl} | TGT ₹{finalTgt} (+{finalUpsidePct}%)
                           </span>
                           <button
+                            disabled={alreadyActiveInF9}
                             onClick={() =>
                               lockSetupToF9Research({
                                 symbol: selectedStock.symbol,
                                 company_name: selectedStock.symbol,
                                 recommended_horizon: aiRecH,
                                 selected_horizon: activeH,
-                                entry_price: selectedStock.current_price,
+                                entry_price: cmpNow,
                                 stop_loss: finalSl,
                                 target_price: finalTgt,
                                 verdict: auditResult.verdict || "READY",
@@ -2893,9 +2932,11 @@ export default function ChaAiPmsTechWorkstation() {
                                 horizon_override_warning: stressTestResult?.stress_test?.horizon_fit_verdict || "",
                               })
                             }
-                            className="cha-btn cha-btn-green"
+                            className={`cha-btn ${alreadyActiveInF9 ? "cha-btn-ghost" : "cha-btn-green"}`}
                           >
-                            🔒 LOCK TO [F9] RESEARCH SANDBOX ({activeH})
+                            {alreadyActiveInF9
+                              ? `✓ ALREADY ACTIVE IN [F9] (${selectedStock.symbol})`
+                              : `🔒 LOCK TO [F9] SANDBOX (${activeH} • +${finalUpsidePct}%)`}
                           </button>
                         </div>
                       </div>
