@@ -1,6 +1,6 @@
 """
-Rulebook v2.x + Multi-Horizon (1M/3M/6M/9M/1Y) Forensic Audit Engine.
-Combines Live Supabase Rulebook + Groq + SambaNova + xAI Grok + Deterministic Rulebook Anchor.
+Rulebook v2.x + AI-First Multi-Horizon (1M/3M/6M/9M/1Y) Forensic Audit & Target Engine.
+Primary: OpenAI (gpt-4.1) -> Fallbacks: Groq -> SambaNova -> Deterministic Safety Net.
 """
 from __future__ import annotations
 import os
@@ -12,15 +12,26 @@ from config import get_settings
 
 settings = get_settings()
 
-CIO_FORENSIC_SYSTEM = """You are a senior CIO-level forensic equity judge operating under Calibrated Rulebook v2.x for Indian NSE/BSE equities.
+CIO_FORENSIC_SYSTEM = """You are a senior CIO-level forensic equity analyst and quantitative portfolio strategist operating under Calibrated Rulebook v2.x for Indian NSE/BSE equities.
 You never invent numbers. Separate OBSERVED FACTS from ASSUMPTIONS TO VERIFY.
-Strictly enforce all ACTIVE CORE TRADING RULES and LEARNED PRECEDENTS provided in the prompt.
-Honor the quantitative `recommended_horizon` and `do_not_touch_days` anchor passed in the input so horizon classification remains 100% consistent across all terminal entry points.
+Read all ACTIVE CORE TRADING RULES and MANAGER POST-TRADE LEARNED PRECEDENTS provided in the prompt BEFORE making any decision.
+
+Instead of using fixed templates, YOU must independently determine based on the stock's fundamentals, valuation (P/E, PEG, ROCE), growth velocity, and DMA structure:
+1. `recommended_horizon`: Choose the single most natural holding period (`1M`, `3M`, `6M`, `9M`, or `1Y`) required for the thesis/catalyst to play out.
+2. `do_not_touch_days`: Realistic minimum lock-in days matching that horizon (e.g., 15–30 for 1M, 45–60 for 3M, 75–90 for 6M, 120–180 for 9M/1Y).
+3. `ai_stop_loss`: Exact structural stop-loss price in ₹ based on 50-DMA/200-DMA support and horizon volatility (tighter for 1M/3M, wider for 6M/1Y).
+4. `ai_target_price` & `ai_target_upside_pct`: Stock-specific, mathematically realistic target price in ₹ and upside % achievable within `recommended_horizon` (must respect fair P/E ceiling and Risk-to-Reward rules; never use a flat generic percentage).
+5. `decision_rationale`: 1-sentence explanation of why this specific horizon, stop-loss, and target % fit this stock.
+
 Output strictly in this JSON structure:
 {
   "verdict": "READY | READY_WITH_CONDITIONS | NOT_READY_YET | REJECT",
   "recommended_horizon": "1M | 3M | 6M | 9M | 1Y",
-  "do_not_touch_days": 30,
+  "do_not_touch_days": 45,
+  "ai_stop_loss": 1240.50,
+  "ai_target_price": 1485.00,
+  "ai_target_upside_pct": 14.2,
+  "decision_rationale": "1-sentence rationale linking growth velocity, P/E ceiling, and DMA structure to the chosen horizon and target %",
   "bull_thesis": "2-sentence institutional thesis backed by verified numbers",
   "observed_facts": ["Verified metric 1", "Verified metric 2"],
   "assumptions_to_verify": ["Unproven growth/margin assumption 1"],
@@ -31,7 +42,12 @@ Output strictly in this JSON structure:
   "mos_assessment": "Valuation & R:R assessment for the recommended horizon",
   "confidence": 85
 }
-Be concise, skeptical, and focused on cash-flow quality (CFO/PAT >= 0.70), Other Income (<20% PBT), 0% promoter pledge, and structural DMA support."""
+Be concise, skeptical, and focused on cash-flow quality (CFO/PAT >= 0.70, excluding NBFC/Financials), Other Income (<20% PBT), 0% promoter pledge, and structural DMA support."""
+
+
+def _has_valid_openai_key() -> bool:
+    key = (os.getenv("OPENAI_API_KEY", "") or getattr(settings, "OPENAI_API_KEY", "") or "").strip()
+    return key.startswith("sk-") and len(key) >= 20
 
 
 def _has_valid_xai_key() -> bool:
@@ -88,41 +104,45 @@ async def _fetch_live_rulebook_context() -> str:
         return ""
 
 
-def _compute_canonical_horizon(fin: Dict[str, Any]) -> Dict[str, Any]:
-    """Single deterministic source of truth for natural holding horizon across [F1], [F3], [F7], and CLI."""
-    roce = float(fin.get("roce") or 0.0)
-    pe = float(fin.get("pe") or 0.0)
-    peg = float(fin.get("peg") or 9.9)
-    prof_g = float(fin.get("yoy_profit_growth") or 0.0)
-    sales_g = float(fin.get("yoy_sales_growth") or 0.0)
-    cfo = float(fin.get("cfo_last_year") or 0.0)
-    pat = float(fin.get("pat_last_year") or 0.0)
+def _sanitize_ai_trade_levels(dossier: Dict[str, Any], fin: Dict[str, Any]) -> Dict[str, Any]:
+    """Ensures AI-outputted horizon, stop-loss, and target price are valid positive numbers matching CMP."""
     cmp_val = float(fin.get("current_price") or 0.0)
     dma_200 = float(fin.get("dma_200") or 0.0)
     dma_50 = float(fin.get("dma_50") or dma_200)
 
-    cfo_pat = (cfo / pat) if pat > 0 else 0.0
+    valid_horizons = {"1M", "3M", "6M", "9M", "1Y"}
+    rec_h = str(dossier.get("recommended_horizon") or "3M").strip().upper()
+    if rec_h not in valid_horizons:
+        rec_h = "3M"
+    dossier["recommended_horizon"] = rec_h
 
-    # 1. High-Valuation Momentum / Earnings Acceleration -> 3M
-    if pe > 42 and prof_g >= 25 and (dma_50 <= 0 or cmp_val >= dma_50 * 0.97):
-        return {"horizon": "3M", "lock_days": 45, "target_mult": 1.18, "basis": "High P/E (>42x) momentum cycle"}
+    if cmp_val > 0:
+        ai_sl = float(dossier.get("ai_stop_loss") or 0.0)
+        if ai_sl <= 0 or ai_sl >= cmp_val or ai_sl < cmp_val * 0.70:
+            if rec_h in ("1M", "3M") and 0 < dma_50 < cmp_val:
+                ai_sl = round(max(dma_50 * 0.98, cmp_val * 0.93), 2)
+            elif 0 < dma_200 < cmp_val:
+                ai_sl = round(min(dma_200 * 0.98, cmp_val * 0.89), 2)
+            else:
+                ai_sl = round(cmp_val * (0.94 if rec_h in ("1M", "3M") else 0.89), 2)
+        dossier["ai_stop_loss"] = round(ai_sl, 2)
 
-    # 2. True Structural Compounder (High ROCE + Reasonable PEG + Strong Cash Conversion) -> 1Y
-    if roce >= 22 and 0 < peg <= 1.55 and cfo_pat >= 0.70 and (dma_200 <= 0 or cmp_val >= dma_200 * 0.95):
-        return {"horizon": "1Y", "lock_days": 90, "target_mult": 1.35, "basis": "High-ROCE cash compounder at fair PEG"}
+        ai_tgt = float(dossier.get("ai_target_price") or 0.0)
+        if ai_tgt <= cmp_val * 1.02 or ai_tgt > cmp_val * 2.5:
+            up_pct = float(dossier.get("ai_target_upside_pct") or 0.0)
+            if 3.0 <= up_pct <= 120.0:
+                ai_tgt = round(cmp_val * (1.0 + up_pct / 100.0), 2)
+            else:
+                default_up = 0.09 if rec_h == "1M" else (0.16 if rec_h == "3M" else (0.24 if rec_h == "6M" else 0.34))
+                ai_tgt = round(cmp_val * (1.0 + default_up), 2)
+        dossier["ai_target_price"] = round(ai_tgt, 2)
+        dossier["ai_target_upside_pct"] = round(((ai_tgt - cmp_val) / cmp_val) * 100.0, 1)
 
-    # 3. Mid-Term Earnings / Capex Re-rating -> 6M
-    if prof_g >= 20 or (roce >= 18 and sales_g >= 15):
-        return {"horizon": "6M", "lock_days": 60, "target_mult": 1.25, "basis": "Mid-term earnings/operating leverage trajectory"}
-
-    # 4. Short-Term Catalyst / Base Breakout -> 3M (or 1M if weak fundamentals)
-    if roce >= 14 or sales_g >= 12:
-        return {"horizon": "3M", "lock_days": 30, "target_mult": 1.16, "basis": "Tactical 1-quarter catalyst window"}
-
-    return {"horizon": "1M", "lock_days": 15, "target_mult": 1.10, "basis": "Short-term event/technical swing only"}
+    return dossier
 
 
 def _deterministic_forensic_dossier(symbol: str, fin: Dict[str, Any], extra_context: str = "") -> Dict[str, Any]:
+    """Safety net only if all LLM APIs fail."""
     mcap = float(fin.get("market_cap_cr") or 0.0)
     roce = float(fin.get("roce") or 0.0)
     pe = float(fin.get("pe") or 0.0)
@@ -137,11 +157,10 @@ def _deterministic_forensic_dossier(symbol: str, fin: Dict[str, Any], extra_cont
     pledge = float(fin.get("promoter_pledge_pct") or 0.0)
     cmp_val = float(fin.get("current_price") or 0.0)
     dma_200 = float(fin.get("dma_200") or 0.0)
-    high_52w = float(fin.get("high_52w") or cmp_val)
+    dma_50 = float(fin.get("dma_50") or dma_200)
 
     cfo_pat = round(cfo / pat, 2) if pat > 0 else 0.0
     other_inc_pct = round((other_inc / pbt) * 100.0, 1) if pbt > 0 else 0.0
-    drawdown_52w = round(((high_52w - cmp_val) / high_52w) * 100.0, 1) if high_52w > 0 else 0.0
     pct_from_200 = round(((cmp_val - dma_200) / dma_200) * 100.0, 1) if dma_200 > 0 else 0.0
 
     observed_facts: List[str] = [
@@ -172,8 +191,6 @@ def _deterministic_forensic_dossier(symbol: str, fin: Dict[str, Any], extra_cont
     if other_inc_pct > 20.0:
         score -= 8
         red_flags.append(f"Other Income accounts for {other_inc_pct}% of PBT (>20% non-operating profit risk)")
-    elif other_inc_pct > 15.0:
-        assumptions.append(f"Other Income is {other_inc_pct}% of PBT — verify treasury yield vs one-off gains")
 
     if pledge > 0:
         score -= 15
@@ -181,65 +198,51 @@ def _deterministic_forensic_dossier(symbol: str, fin: Dict[str, Any], extra_cont
     else:
         score += 6
 
-    if sales_g >= 15 and prof_g >= 20:
-        score += 10
-        triggers.append(f"Strong operating momentum: Sales +{sales_g}% YoY, Profit +{prof_g}% YoY, OPM {opm}%")
-
-    is_clean_compounder = roce >= 25.0 and cfo_pat >= 0.70 and pledge == 0
     if cmp_val >= dma_200 and dma_200 > 0:
         score += 6
-        triggers.append(f"Price (₹{cmp_val}) above 200-DMA (₹{dma_200}), {drawdown_52w}% off 52W high")
-    elif is_clean_compounder and pct_from_200 >= -5.0:
-        score += 3
-        triggers.append(f"Clean compounder pullback within 5% of 200-DMA ({pct_from_200}%)")
+        triggers.append(f"Price (₹{cmp_val}) above 200-DMA (₹{dma_200})")
+
+    if pe > 42 and prof_g >= 25:
+        horizon, lock_days, target_mult = "3M", 45, 1.16
+    elif roce >= 22 and peg <= 1.5 and cfo_pat >= 0.70:
+        horizon, lock_days, target_mult = "1Y", 90, 1.34
+    elif prof_g >= 20:
+        horizon, lock_days, target_mult = "6M", 60, 1.24
     else:
-        score -= 6
-        red_flags.append(f"Trading {abs(pct_from_200)}% below 200-DMA (₹{dma_200}) — wait for trend reclaim")
-
-    h_spec = _compute_canonical_horizon(fin)
-    horizon = h_spec["horizon"]
-    lock_days = h_spec["lock_days"]
-    target_mult = h_spec["target_mult"]
-    if horizon == "3M" and pe > 42:
-        assumptions.append("Elevated P/E (>42x) suits 3M momentum/earnings cycle rather than 1Y multiple expansion")
-
-    if pe > 38 or peg > 1.5:
-        score -= 6
-        assumptions.append(f"Valuation stretch (P/E {pe}x, PEG {peg}) requires sustained >20% quarterly EPS delivery")
+        horizon, lock_days, target_mult = "3M", 30, 1.14
 
     fair_pe = min(38.0, max(18.0, roce * 0.95))
     eps_est = (cmp_val / pe) if pe > 0 else 0.0
     ceiling_price = round(eps_est * fair_pe, 2) if eps_est > 0 else round(cmp_val * target_mult, 2)
-    stop_loss = round(min(dma_200 * 0.98, cmp_val * 0.89), 2) if dma_200 > 0 else round(cmp_val * 0.89, 2)
+    stop_loss = (
+        round(max(dma_50 * 0.98, cmp_val * 0.93), 2)
+        if (horizon in ("1M", "3M") and 0 < dma_50 < cmp_val)
+        else (round(min(dma_200 * 0.98, cmp_val * 0.89), 2) if 0 < dma_200 < cmp_val else round(cmp_val * 0.91, 2))
+    )
+    target_price = round(cmp_val * target_mult, 2)
+    upside_pct = round((target_mult - 1.0) * 100.0, 1)
 
     final_conf = max(15, min(95, score))
     verdict = "READY" if (final_conf >= 75 and not red_flags) else ("READY_WITH_CONDITIONS" if final_conf >= 62 else "NOT_READY_YET")
-
-    bull_thesis = (
-        f"[Rulebook v2.x | {horizon} Horizon] {symbol} (MCap ₹{round(mcap):,} Cr) operates at {opm}% OPM and {roce}% ROCE "
-        f"with YoY sales/profit growth of {sales_g}%/{prof_g}% and CFO/PAT conversion of {cfo_pat}x."
-    )
-    if extra_context:
-        bull_thesis += f" Context: {extra_context}"
-
-    mos_text = (
-        f"Recommended Horizon: {horizon} (Do-Not-Touch Lock: {lock_days}d). Current P/E {pe}x (PEG {peg}) vs fair multiple {round(fair_pe, 1)}x. "
-        f"Structural SL: ₹{stop_loss} | Horizon Target: ₹{round(cmp_val * target_mult, 2)}."
-    )
 
     return {
         "verdict": verdict,
         "recommended_horizon": horizon,
         "do_not_touch_days": lock_days,
-        "bull_thesis": bull_thesis,
+        "ai_stop_loss": stop_loss,
+        "ai_target_price": target_price,
+        "ai_target_upside_pct": upside_pct,
+        "decision_rationale": f"Fallback rulebook calibration based on {roce}% ROCE, {prof_g}% PAT growth, and P/E {pe}x.",
+        "bull_thesis": f"[Fallback Rulebook v2.x | {horizon}] {symbol} (MCap ₹{round(mcap):,} Cr) operates at {opm}% OPM and {roce}% ROCE.",
         "observed_facts": observed_facts,
         "assumptions_to_verify": assumptions if assumptions else ["Sustained quarterly order book and margin stability"],
-        "red_flags": red_flags if red_flags else ["No quantitative forensic red flags detected under Rulebook v2.x"],
+        "red_flags": red_flags if red_flags else ["No quantitative forensic red flags detected"],
         "key_triggers": triggers if triggers else ["Monitor quarterly OPM expansion and CFO conversion"],
-        "invalidation_trigger": f"Daily close below ₹{stop_loss} or quarterly CFO/PAT deterioration",
+        "invalidation_trigger": f"Daily close below ₹{stop_loss}",
         "valuation_ceiling": f"₹{ceiling_price:,.2f} (at {round(fair_pe, 1)}x normalized P/E)",
-        "mos_assessment": mos_text,
+        "mos_assessment": f"Horizon: {horizon} | SL: ₹{stop_loss} | Target: ₹{target_price} (+{upside_pct}%).",
         "confidence": final_conf,
+        "ai_engine_used": "Fallback-Rulebook",
     }
 
 
@@ -257,6 +260,27 @@ def _parse_json_safe(raw: str) -> Dict[str, Any]:
         if start != -1 and end > start:
             return json.loads(cleaned[start : end + 1])
         raise
+
+
+async def _call_openai_json(system_prompt: str, user_prompt: str, temperature: float = 0.0) -> Dict[str, Any]:
+    openai_key = (os.getenv("OPENAI_API_KEY", "") or getattr(settings, "OPENAI_API_KEY", "") or "").strip()
+    if not openai_key:
+        raise RuntimeError("OPENAI_API_KEY missing")
+    headers = {"Authorization": f"Bearer {openai_key}", "Content-Type": "application/json"}
+    body = {
+        "model": "gpt-4.1",
+        "temperature": temperature,
+        "response_format": {"type": "json_object"},
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+    }
+    async with httpx.AsyncClient(timeout=35.0, http2=False) as client:
+        resp = await client.post("[https://api.openai.com/v1/chat/completions](https://api.openai.com/v1/chat/completions)", headers=headers, json=body)
+        resp.raise_for_status()
+        raw_text = resp.json()["choices"][0]["message"]["content"]
+        return _parse_json_safe(raw_text)
 
 
 async def call_grok(model: str, messages: List[Dict], temperature: float = 0.0) -> str:
@@ -323,7 +347,7 @@ async def _call_groq_json(system_prompt: str, user_prompt: str, temperature: flo
 
 
 async def triage_news(headline: str, summary: str) -> Dict[str, str]:
-    """Tier 1 – Lightweight routing: SambaNova -> Groq -> Deterministic."""
+    """Tier 1 – Lightweight routing: SambaNova -> Groq -> OpenAI -> Deterministic."""
     sys_prompt = (
         'Classify Indian equity news and summarize its concrete business impact in 1 crisp sentence. '
         'Reply strictly in JSON: {"sentiment": "Bullish|Bearish|Neutral", '
@@ -341,6 +365,12 @@ async def triage_news(headline: str, summary: str) -> Dict[str, str]:
     except Exception:
         pass
 
+    if _has_valid_openai_key():
+        try:
+            return await _call_openai_json(sys_prompt, usr_prompt, temperature=0.0)
+        except Exception:
+            pass
+
     text = f"{headline} {summary}".lower()
     if any(w in text for w in ["fraud", "pledge", "resign", "sebi", "default", "raid", "penalty"]):
         return {"sentiment": "Bearish", "materiality": "Governance Red Flag", "thesis_impact": "Potential governance or compliance overhang detected."}
@@ -355,8 +385,7 @@ async def deep_forensic_audit(
     prior_dossier: Optional[str] = None,
     extra_context: str = "",
 ) -> Dict[str, Any]:
-    """[F3] Deep Audit – Live Rulebook Injection + Deterministic Horizon Lock + Groq -> SambaNova -> Grok -> Fallback."""
-    # Self-heal if caller passed a partial/zeroed financial payload (e.g., ROCE and 200-DMA both 0)
+    """[F3] AI-First Deep Audit: OpenAI gpt-4.1 (Primary) -> Groq -> SambaNova -> Grok -> Fallback."""
     if float(financials.get("roce") or 0) == 0.0 and float(financials.get("dma_200") or 0) == 0.0:
         try:
             from main import fetch_live_nse_universe
@@ -366,14 +395,9 @@ async def deep_forensic_audit(
         except Exception:
             pass
 
-    h_spec = _compute_canonical_horizon(financials)
     live_rules_txt = await _fetch_live_rulebook_context()
 
-    context = (
-        f"Symbol: {symbol}\n"
-        f"Deterministic Horizon Anchor: {h_spec['horizon']} (Do-Not-Touch: {h_spec['lock_days']} days — {h_spec['basis']})\n"
-        f"Financial snapshot:\n{json.dumps(financials, indent=2)}\n"
-    )
+    context = f"Symbol: {symbol}\nFinancial snapshot:\n{json.dumps(financials, indent=2)}\n"
     if live_rules_txt:
         context += f"\n{live_rules_txt}\n"
     if prior_dossier:
@@ -381,26 +405,32 @@ async def deep_forensic_audit(
     if extra_context:
         context += f"\nAdditional notes / filings:\n{extra_context}\n"
 
-    def _lock_horizon_fields(dossier_obj: Dict[str, Any]) -> Dict[str, Any]:
-        dossier_obj["recommended_horizon"] = h_spec["horizon"]
-        dossier_obj["do_not_touch_days"] = h_spec["lock_days"]
-        return dossier_obj
+    # 1. Primary: OpenAI gpt-4.1 (AI decides horizon, stop-loss, and target %)
+    if _has_valid_openai_key():
+        try:
+            res = await _call_openai_json(CIO_FORENSIC_SYSTEM, context, temperature=0.0)
+            res["ai_engine_used"] = "OpenAI-gpt-4.1"
+            return _sanitize_ai_trade_levels(res, financials)
+        except Exception:
+            pass
 
-    # 1. Primary: Groq (temperature=0.0 for deterministic output)
+    # 2. Secondary: Groq
     try:
         res = await _call_groq_json(CIO_FORENSIC_SYSTEM, context, temperature=0.0)
-        return _lock_horizon_fields(res)
+        res["ai_engine_used"] = "Groq-GPT-OSS-120B"
+        return _sanitize_ai_trade_levels(res, financials)
     except Exception:
         pass
 
-    # 2. Secondary: SambaNova
+    # 3. Tertiary: SambaNova
     try:
         res = await _call_sambanova_json(CIO_FORENSIC_SYSTEM, context, temperature=0.0)
-        return _lock_horizon_fields(res)
+        res["ai_engine_used"] = "SambaNova-Llama-3.3-70B"
+        return _sanitize_ai_trade_levels(res, financials)
     except Exception:
         pass
 
-    # 3. Tertiary: xAI Grok (if valid XAI_API_KEY is configured)
+    # 4. Quaternary: xAI Grok
     if _has_valid_xai_key():
         messages = [
             {"role": "system", "content": CIO_FORENSIC_SYSTEM},
@@ -409,11 +439,13 @@ async def deep_forensic_audit(
         for grok_model in ("grok-3", "grok-3-mini"):
             try:
                 raw = await call_grok(grok_model, messages, temperature=0.0)
-                return _lock_horizon_fields(_parse_json_safe(raw))
+                parsed = _parse_json_safe(raw)
+                parsed["ai_engine_used"] = f"xAI-{grok_model}"
+                return _sanitize_ai_trade_levels(parsed, financials)
             except Exception:
                 continue
 
-    # 4. Final Safety Net: Deterministic Rulebook Audit
+    # 5. Final Safety Net
     return _deterministic_forensic_dossier(symbol, financials, extra_context)
 
 
