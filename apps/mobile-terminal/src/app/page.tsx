@@ -2816,7 +2816,9 @@ export default function ChaAiPmsTechWorkstation() {
                     const peVal = Number(selectedStock.pe || 25);
 
                     const baseSl =
-                      dma200 > 0
+                      Number(auditResult.ai_stop_loss) > 0
+                        ? Number(auditResult.ai_stop_loss)
+                        : dma200 > 0
                         ? Math.round(Math.min(dma200 * 0.98, cmpNow * 0.89) * 100) / 100
                         : Math.round(cmpNow * 0.89 * 100) / 100;
 
@@ -2843,7 +2845,10 @@ export default function ChaAiPmsTechWorkstation() {
                     const dynamicUpsidePct = Math.round(
                       Math.min(Math.max(rawTimeUpsidePct, minRrUpsidePct), Math.max(ceilingUpsidePct, minRrUpsidePct)) * 10
                     ) / 10;
-                    const dynamicBaseTgt = Math.round(cmpNow * (1 + dynamicUpsidePct / 100) * 100) / 100;
+                    const dynamicBaseTgt =
+                      Number(auditResult.ai_target_price) > cmpNow
+                        ? Number(auditResult.ai_target_price)
+                        : Math.round(cmpNow * (1 + dynamicUpsidePct / 100) * 100) / 100;
 
                     const finalSl = stressTestResult?.calibrated_sl ? Number(stressTestResult.calibrated_sl) : baseSl;
                     const finalTgt = stressTestResult?.calibrated_target ? Number(stressTestResult.calibrated_target) : dynamicBaseTgt;
