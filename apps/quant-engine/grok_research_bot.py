@@ -1,9 +1,10 @@
 """
-Rulebook v2.0 + Multi-Horizon (1M/3M/6M/9M/1Y) Forensic Audit Engine.
-Combines Groq + SambaNova + optional xAI Grok + Deterministic Rulebook v2.0 Fallback.
+Rulebook v2.x + Multi-Horizon (1M/3M/6M/9M/1Y) Forensic Audit Engine.
+Combines Live Supabase Rulebook + Groq + SambaNova + xAI Grok + Deterministic Rulebook Anchor.
 """
 from __future__ import annotations
 import os
+import asyncio
 import httpx
 import json
 from typing import List, Dict, Any, Optional
@@ -11,9 +12,10 @@ from config import get_settings
 
 settings = get_settings()
 
-CIO_FORENSIC_SYSTEM = """You are a senior CIO-level forensic equity judge operating under Calibrated Rulebook v2.0 for Indian NSE/BSE equities.
+CIO_FORENSIC_SYSTEM = """You are a senior CIO-level forensic equity judge operating under Calibrated Rulebook v2.x for Indian NSE/BSE equities.
 You never invent numbers. Separate OBSERVED FACTS from ASSUMPTIONS TO VERIFY.
-Determine the optimal natural holding horizon (`1M`, `3M`, `6M`, `9M`, or `1Y`) based on catalyst speed and valuation, plus a realistic target upside for that horizon.
+Strictly enforce all ACTIVE CORE TRADING RULES and LEARNED PRECEDENTS provided in the prompt.
+Honor the quantitative `recommended_horizon` and `do_not_touch_days` anchor passed in the input so horizon classification remains 100% consistent across all terminal entry points.
 Output strictly in this JSON structure:
 {
   "verdict": "READY | READY_WITH_CONDITIONS | NOT_READY_YET | REJECT",
@@ -57,6 +59,69 @@ async def _sb_rest(
         return resp.json() if resp.text else []
 
 
+async def _fetch_live_rulebook_context() -> str:
+    """Fetches active core_trading_rules and cio_learned_rules from Supabase for [F3] enforcement."""
+    try:
+        core_task = _sb_rest(
+            "GET",
+            "core_trading_rules?select=rule_code,category,rule_title,rule_statement&is_active=eq.true&order=category.asc,rule_code.asc",
+        )
+        learned_task = _sb_rest(
+            "GET",
+            "cio_learned_rules?select=symbol,horizon_used,extracted_rule&order=created_at.desc&limit=15",
+        )
+        core_rows, learned_rows = await asyncio.gather(core_task, learned_task)
+
+        lines: List[str] = []
+        if isinstance(core_rows, list) and core_rows:
+            lines.append("ACTIVE CORE TRADING RULES (MANDATORY ENFORCEMENT):")
+            for r in core_rows:
+                lines.append(f"- [{r.get('rule_code')} | {r.get('category')}] {r.get('rule_title')}: {r.get('rule_statement')}")
+
+        if isinstance(learned_rows, list) and learned_rows:
+            lines.append("\nMANAGER POST-TRADE LEARNED PRECEDENTS:")
+            for lr in learned_rows:
+                lines.append(f"- [{lr.get('symbol')} | {lr.get('horizon_used') or '1Y'}] {lr.get('extracted_rule')}")
+
+        return "\n".join(lines)
+    except Exception:
+        return ""
+
+
+def _compute_canonical_horizon(fin: Dict[str, Any]) -> Dict[str, Any]:
+    """Single deterministic source of truth for natural holding horizon across [F1], [F3], [F7], and CLI."""
+    roce = float(fin.get("roce") or 0.0)
+    pe = float(fin.get("pe") or 0.0)
+    peg = float(fin.get("peg") or 9.9)
+    prof_g = float(fin.get("yoy_profit_growth") or 0.0)
+    sales_g = float(fin.get("yoy_sales_growth") or 0.0)
+    cfo = float(fin.get("cfo_last_year") or 0.0)
+    pat = float(fin.get("pat_last_year") or 0.0)
+    cmp_val = float(fin.get("current_price") or 0.0)
+    dma_200 = float(fin.get("dma_200") or 0.0)
+    dma_50 = float(fin.get("dma_50") or dma_200)
+
+    cfo_pat = (cfo / pat) if pat > 0 else 0.0
+
+    # 1. High-Valuation Momentum / Earnings Acceleration -> 3M
+    if pe > 42 and prof_g >= 25 and (dma_50 <= 0 or cmp_val >= dma_50 * 0.97):
+        return {"horizon": "3M", "lock_days": 45, "target_mult": 1.18, "basis": "High P/E (>42x) momentum cycle"}
+
+    # 2. True Structural Compounder (High ROCE + Reasonable PEG + Strong Cash Conversion) -> 1Y
+    if roce >= 22 and 0 < peg <= 1.55 and cfo_pat >= 0.70 and (dma_200 <= 0 or cmp_val >= dma_200 * 0.95):
+        return {"horizon": "1Y", "lock_days": 90, "target_mult": 1.35, "basis": "High-ROCE cash compounder at fair PEG"}
+
+    # 3. Mid-Term Earnings / Capex Re-rating -> 6M
+    if prof_g >= 20 or (roce >= 18 and sales_g >= 15):
+        return {"horizon": "6M", "lock_days": 60, "target_mult": 1.25, "basis": "Mid-term earnings/operating leverage trajectory"}
+
+    # 4. Short-Term Catalyst / Base Breakout -> 3M (or 1M if weak fundamentals)
+    if roce >= 14 or sales_g >= 12:
+        return {"horizon": "3M", "lock_days": 30, "target_mult": 1.16, "basis": "Tactical 1-quarter catalyst window"}
+
+    return {"horizon": "1M", "lock_days": 15, "target_mult": 1.10, "basis": "Short-term event/technical swing only"}
+
+
 def _deterministic_forensic_dossier(symbol: str, fin: Dict[str, Any], extra_context: str = "") -> Dict[str, Any]:
     mcap = float(fin.get("market_cap_cr") or 0.0)
     roce = float(fin.get("roce") or 0.0)
@@ -72,7 +137,6 @@ def _deterministic_forensic_dossier(symbol: str, fin: Dict[str, Any], extra_cont
     pledge = float(fin.get("promoter_pledge_pct") or 0.0)
     cmp_val = float(fin.get("current_price") or 0.0)
     dma_200 = float(fin.get("dma_200") or 0.0)
-    dma_50 = float(fin.get("dma_50") or dma_200)
     high_52w = float(fin.get("high_52w") or cmp_val)
 
     cfo_pat = round(cfo / pat, 2) if pat > 0 else 0.0
@@ -121,7 +185,6 @@ def _deterministic_forensic_dossier(symbol: str, fin: Dict[str, Any], extra_cont
         score += 10
         triggers.append(f"Strong operating momentum: Sales +{sales_g}% YoY, Profit +{prof_g}% YoY, OPM {opm}%")
 
-    # Calibrated 5% 200-DMA Pullback Buffer for clean compounders
     is_clean_compounder = roce >= 25.0 and cfo_pat >= 0.70 and pledge == 0
     if cmp_val >= dma_200 and dma_200 > 0:
         score += 6
@@ -133,16 +196,12 @@ def _deterministic_forensic_dossier(symbol: str, fin: Dict[str, Any], extra_cont
         score -= 6
         red_flags.append(f"Trading {abs(pct_from_200)}% below 200-DMA (₹{dma_200}) — wait for trend reclaim")
 
-    # Auto-Horizon Calibration
-    if pe > 42 and prof_g >= 25 and cmp_val >= dma_50:
-        horizon, lock_days, target_mult = "3M", 45, 1.18
+    h_spec = _compute_canonical_horizon(fin)
+    horizon = h_spec["horizon"]
+    lock_days = h_spec["lock_days"]
+    target_mult = h_spec["target_mult"]
+    if horizon == "3M" and pe > 42:
         assumptions.append("Elevated P/E (>42x) suits 3M momentum/earnings cycle rather than 1Y multiple expansion")
-    elif roce >= 22 and peg <= 1.5 and cfo_pat >= 0.70:
-        horizon, lock_days, target_mult = "1Y", 90, 1.35
-    elif prof_g >= 20:
-        horizon, lock_days, target_mult = "6M", 60, 1.25
-    else:
-        horizon, lock_days, target_mult = "3M", 30, 1.16
 
     if pe > 38 or peg > 1.5:
         score -= 6
@@ -157,7 +216,7 @@ def _deterministic_forensic_dossier(symbol: str, fin: Dict[str, Any], extra_cont
     verdict = "READY" if (final_conf >= 75 and not red_flags) else ("READY_WITH_CONDITIONS" if final_conf >= 62 else "NOT_READY_YET")
 
     bull_thesis = (
-        f"[Rulebook v2.0 | {horizon} Horizon] {symbol} (MCap ₹{round(mcap):,} Cr) operates at {opm}% OPM and {roce}% ROCE "
+        f"[Rulebook v2.x | {horizon} Horizon] {symbol} (MCap ₹{round(mcap):,} Cr) operates at {opm}% OPM and {roce}% ROCE "
         f"with YoY sales/profit growth of {sales_g}%/{prof_g}% and CFO/PAT conversion of {cfo_pat}x."
     )
     if extra_context:
@@ -175,7 +234,7 @@ def _deterministic_forensic_dossier(symbol: str, fin: Dict[str, Any], extra_cont
         "bull_thesis": bull_thesis,
         "observed_facts": observed_facts,
         "assumptions_to_verify": assumptions if assumptions else ["Sustained quarterly order book and margin stability"],
-        "red_flags": red_flags if red_flags else ["No quantitative forensic red flags detected under Rulebook v2.0"],
+        "red_flags": red_flags if red_flags else ["No quantitative forensic red flags detected under Rulebook v2.x"],
         "key_triggers": triggers if triggers else ["Monitor quarterly OPM expansion and CFO conversion"],
         "invalidation_trigger": f"Daily close below ₹{stop_loss} or quarterly CFO/PAT deterioration",
         "valuation_ceiling": f"₹{ceiling_price:,.2f} (at {round(fair_pe, 1)}x normalized P/E)",
@@ -200,7 +259,7 @@ def _parse_json_safe(raw: str) -> Dict[str, Any]:
         raise
 
 
-async def call_grok(model: str, messages: List[Dict], temperature: float = 0.2) -> str:
+async def call_grok(model: str, messages: List[Dict], temperature: float = 0.0) -> str:
     headers = {
         "Authorization": f"Bearer {settings.XAI_API_KEY}",
         "Content-Type": "application/json",
@@ -221,7 +280,7 @@ async def call_grok(model: str, messages: List[Dict], temperature: float = 0.2) 
         return data["choices"][0]["message"]["content"]
 
 
-async def _call_sambanova_json(system_prompt: str, user_prompt: str, temperature: float = 0.15) -> Dict[str, Any]:
+async def _call_sambanova_json(system_prompt: str, user_prompt: str, temperature: float = 0.0) -> Dict[str, Any]:
     samba_key = os.getenv("SAMBANOVA_API_KEY", "").strip()
     if not samba_key:
         raise RuntimeError("SAMBANOVA_API_KEY missing")
@@ -236,13 +295,13 @@ async def _call_sambanova_json(system_prompt: str, user_prompt: str, temperature
         ],
     }
     async with httpx.AsyncClient(timeout=30.0, http2=False) as client:
-        resp = await client.post("https://api.sambanova.ai/v1/chat/completions", headers=headers, json=body)
+        resp = await client.post("[https://api.sambanova.ai/v1/chat/completions](https://api.sambanova.ai/v1/chat/completions)", headers=headers, json=body)
         resp.raise_for_status()
         raw_text = resp.json()["choices"][0]["message"]["content"]
         return _parse_json_safe(raw_text)
 
 
-async def _call_groq_json(system_prompt: str, user_prompt: str, temperature: float = 0.15) -> Dict[str, Any]:
+async def _call_groq_json(system_prompt: str, user_prompt: str, temperature: float = 0.0) -> Dict[str, Any]:
     groq_key = os.getenv("GROQ_API_KEY", "").strip()
     if not groq_key:
         raise RuntimeError("GROQ_API_KEY missing")
@@ -257,7 +316,7 @@ async def _call_groq_json(system_prompt: str, user_prompt: str, temperature: flo
         ],
     }
     async with httpx.AsyncClient(timeout=30.0, http2=False) as client:
-        resp = await client.post("https://api.groq.com/openai/v1/chat/completions", headers=headers, json=body)
+        resp = await client.post("[https://api.groq.com/openai/v1/chat/completions](https://api.groq.com/openai/v1/chat/completions)", headers=headers, json=body)
         resp.raise_for_status()
         raw_text = resp.json()["choices"][0]["message"]["content"]
         return _parse_json_safe(raw_text)
@@ -273,12 +332,12 @@ async def triage_news(headline: str, summary: str) -> Dict[str, str]:
     usr_prompt = f"Headline: {headline}\nSummary: {summary}"
 
     try:
-        return await _call_sambanova_json(sys_prompt, usr_prompt, temperature=0.1)
+        return await _call_sambanova_json(sys_prompt, usr_prompt, temperature=0.0)
     except Exception:
         pass
 
     try:
-        return await _call_groq_json(sys_prompt, usr_prompt, temperature=0.1)
+        return await _call_groq_json(sys_prompt, usr_prompt, temperature=0.0)
     except Exception:
         pass
 
@@ -296,22 +355,48 @@ async def deep_forensic_audit(
     prior_dossier: Optional[str] = None,
     extra_context: str = "",
 ) -> Dict[str, Any]:
-    """[F3] Deep Audit – Groq -> SambaNova -> xAI Grok -> Deterministic Rulebook v2.0 Fallback."""
-    context = f"Symbol: {symbol}\nFinancial snapshot:\n{json.dumps(financials, indent=2)}\n"
+    """[F3] Deep Audit – Live Rulebook Injection + Deterministic Horizon Lock + Groq -> SambaNova -> Grok -> Fallback."""
+    # Self-heal if caller passed a partial/zeroed financial payload (e.g., ROCE and 200-DMA both 0)
+    if float(financials.get("roce") or 0) == 0.0 and float(financials.get("dma_200") or 0) == 0.0:
+        try:
+            from main import fetch_live_nse_universe
+            live_rows = await fetch_live_nse_universe([symbol])
+            if live_rows:
+                financials = {**financials, **live_rows[0]}
+        except Exception:
+            pass
+
+    h_spec = _compute_canonical_horizon(financials)
+    live_rules_txt = await _fetch_live_rulebook_context()
+
+    context = (
+        f"Symbol: {symbol}\n"
+        f"Deterministic Horizon Anchor: {h_spec['horizon']} (Do-Not-Touch: {h_spec['lock_days']} days — {h_spec['basis']})\n"
+        f"Financial snapshot:\n{json.dumps(financials, indent=2)}\n"
+    )
+    if live_rules_txt:
+        context += f"\n{live_rules_txt}\n"
     if prior_dossier:
         context += f"\nPrior dossier (for comparison):\n{prior_dossier}\n"
     if extra_context:
         context += f"\nAdditional notes / filings:\n{extra_context}\n"
 
-    # 1. Primary: Groq
+    def _lock_horizon_fields(dossier_obj: Dict[str, Any]) -> Dict[str, Any]:
+        dossier_obj["recommended_horizon"] = h_spec["horizon"]
+        dossier_obj["do_not_touch_days"] = h_spec["lock_days"]
+        return dossier_obj
+
+    # 1. Primary: Groq (temperature=0.0 for deterministic output)
     try:
-        return await _call_groq_json(CIO_FORENSIC_SYSTEM, context, temperature=0.15)
+        res = await _call_groq_json(CIO_FORENSIC_SYSTEM, context, temperature=0.0)
+        return _lock_horizon_fields(res)
     except Exception:
         pass
 
     # 2. Secondary: SambaNova
     try:
-        return await _call_sambanova_json(CIO_FORENSIC_SYSTEM, context, temperature=0.15)
+        res = await _call_sambanova_json(CIO_FORENSIC_SYSTEM, context, temperature=0.0)
+        return _lock_horizon_fields(res)
     except Exception:
         pass
 
@@ -323,12 +408,12 @@ async def deep_forensic_audit(
         ]
         for grok_model in ("grok-3", "grok-3-mini"):
             try:
-                raw = await call_grok(grok_model, messages)
-                return _parse_json_safe(raw)
+                raw = await call_grok(grok_model, messages, temperature=0.0)
+                return _lock_horizon_fields(_parse_json_safe(raw))
             except Exception:
                 continue
 
-    # 4. Final Safety Net: Deterministic Rulebook v2.0 Audit
+    # 4. Final Safety Net: Deterministic Rulebook Audit
     return _deterministic_forensic_dossier(symbol, financials, extra_context)
 
 
