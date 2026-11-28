@@ -2333,12 +2333,24 @@ async def run_horizon_stress_test(req: HorizonStressTestRequest):
 @app.post("/research/lock-trade")
 async def lock_trade_to_research_sandbox(req: ResearchLockRequest):
     """
-    Locks an AI-recommended setup into [F9] RESEARCH sandbox with 10%-capped sizing
-    and a Do-Not-Touch hold_until timestamp.
+    Locks an AI-recommended setup into [F9] RESEARCH sandbox with duplicate active prevention,
+    10%-capped sizing, and a Do-Not-Touch hold_until timestamp.
     """
     sym = req.symbol.replace(".NS", "").strip().upper()
     sel_h = req.selected_horizon.strip().upper()
     days = HORIZON_DAYS_MAP.get(sel_h, 365)
+
+    # 0. Prevent duplicate ACTIVE lock for the same company
+    existing_active = await _sb_request(
+        "GET",
+        "research_sandbox_trades",
+        params={"select": "id,symbol,selected_horizon", "symbol": f"eq.{sym}", "status": "eq.ACTIVE"},
+    ) or []
+    if existing_active:
+        raise HTTPException(
+            status_code=409,
+            detail=f"{sym} is already ACTIVE in [F9] Research Sandbox ({existing_active[0].get('selected_horizon')}). Debrief/close it first before re-logging.",
+        )
 
     # 1. Sanity Guardrail (pehle SL aur Target validate karein)
     clean_sl = float(req.stop_loss or 0.0)
@@ -2346,8 +2358,11 @@ async def lock_trade_to_research_sandbox(req: ResearchLockRequest):
     if clean_sl <= 0 or clean_sl >= req.entry_price:
         clean_sl = round(req.entry_price * (0.93 if sel_h in ("1M", "3M") else 0.89), 2)
     if clean_tgt <= req.entry_price:
-        mult = 1.15 if sel_h == "1M" else (1.22 if sel_h == "3M" else (1.28 if sel_h == "6M" else 1.35))
-        clean_tgt = round(req.entry_price * mult, 2)
+        # Time-scaled fallback target if caller omitted a valid target
+        sl_risk = max(0.03, (req.entry_price - clean_sl) / req.entry_price)
+        rr_mult = 1.5 if days <= 90 else 2.2
+        time_upside = max(sl_risk * rr_mult, 0.25 * (days / 365.0))
+        clean_tgt = round(req.entry_price * (1.0 + time_upside), 2)
 
     pms_snap = await get_pms_summary()
     summary = pms_snap.get("summary") or {}
@@ -2390,7 +2405,6 @@ async def lock_trade_to_research_sandbox(req: ResearchLockRequest):
         "status": "LOCKED_TO_F9_RESEARCH",
         "trade": inserted[0] if inserted else row,
     }
-
 @app.get("/research/trades")
 async def get_research_sandbox_trades():
     """
