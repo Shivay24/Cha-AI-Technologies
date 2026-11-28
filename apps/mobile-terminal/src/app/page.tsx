@@ -4186,18 +4186,19 @@ export default function ChaAiPmsTechWorkstation() {
                   WANT FULL FORENSIC DOSSIER &amp; HORIZON STRESS-TEST?
                 </span>
                 <button
-                  onClick={() => {
+                  onClick={async () => {
                     const sym = inspectAlert.symbol;
                     setInspectAlert(null);
                     setStressTestResult(null);
                     setActiveTab("AUDIT");
-                    runForensicAudit({
+                    const liveRow = (await resolveAnyStock(sym)) || ({
                       symbol: sym,
                       current_price: Number(inspectAlert.cmp || 0),
                       dma_200: 0,
                       cfo_last_year: 0,
                       pat_last_year: 0,
                     } as any);
+                    runForensicAudit(liveRow);
                   }}
                   className="cha-btn cha-btn-green"
                   style={{ padding: "6px 14px", fontSize: 11, fontWeight: 800 }}
