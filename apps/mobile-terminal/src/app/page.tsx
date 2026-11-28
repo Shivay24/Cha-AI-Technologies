@@ -585,6 +585,20 @@ export default function ChaAiPmsTechWorkstation() {
           return;
         }
 
+        // 1. Optimistic Instant Unlock if cached profile exists (<100ms)
+        const cachedProfRaw = localStorage.getItem("CHA_AI_SAVED_PROFILE");
+        if (cachedProfRaw) {
+          try {
+            const cachedProf = JSON.parse(cachedProfRaw);
+            if (cachedProf?.email?.toLowerCase() === savedEmail) {
+              setAuthUser(cachedProf);
+              setBiometricPending(false);
+              setAuthChecking(false);
+            }
+          } catch {}
+        }
+
+        // 2. Silent Background Server Verification (revokes if removed from Supabase)
         const res = await fetch(`${ENGINE_URL}/auth/verify-device`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -593,17 +607,22 @@ export default function ChaAiPmsTechWorkstation() {
         if (res.ok) {
           const data = await res.json();
           if (data.authenticated && data.profile) {
+            localStorage.setItem("CHA_AI_SAVED_PROFILE", JSON.stringify(data.profile));
             setAuthUser(data.profile);
-            setBiometricPending(false);
-            setAuthChecking(false);
             return;
           }
         }
+
+        // Revoked or deleted in Supabase -> immediately lock back
         localStorage.removeItem("CHA_AI_SAVED_EMAIL");
+        localStorage.removeItem("CHA_AI_SAVED_PROFILE");
         localStorage.removeItem("CHA_AI_BIO_TRUSTED");
+        setAuthUser(null);
         setLoginError("Account access changed or removed. Please sign in with Email & Password.");
       } catch {
-        setLoginError("Unable to verify device with server. Please sign in.");
+        if (!localStorage.getItem("CHA_AI_SAVED_PROFILE")) {
+          setLoginError("Unable to verify device with server. Please sign in.");
+        }
       } finally {
         setBiometricPending(false);
         setAuthChecking(false);
@@ -611,7 +630,6 @@ export default function ChaAiPmsTechWorkstation() {
     },
     [triggerHardwareBiometric]
   );
-
   // Smart Device-Aware Auth:
   // - Mobile/Tablet with Fingerprint sensor: Single fingerprint prompt -> verify email & device_id -> Direct Login
   // - PC/Laptop: Standard email/password or trusted session check (no fingerprint prompt)
@@ -691,6 +709,7 @@ export default function ChaAiPmsTechWorkstation() {
         setLoginError(data.detail || "Invalid Email or Password.");
       } else {
         localStorage.setItem("CHA_AI_SAVED_EMAIL", data.profile.email);
+        localStorage.setItem("CHA_AI_SAVED_PROFILE", JSON.stringify(data.profile));
         if (isMobileBiometricDevice) {
           localStorage.setItem("CHA_AI_BIO_TRUSTED", "1");
         }
@@ -702,7 +721,6 @@ export default function ChaAiPmsTechWorkstation() {
       setLoginSubmitting(false);
     }
   };
-
   const handleManualLock = () => {
     if (typeof window !== "undefined") {
       if (!isMobileBiometricDevice) {
