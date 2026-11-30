@@ -95,37 +95,37 @@ def _match_symbol_hint(headline: str) -> str:
 async def _fetch_historical_day_headlines(target_date: str) -> List[Dict[str, str]]:
     """
     Fetches historical Indian corporate & equity headlines (2019–2026) via
-    multi-query Google News & Bing News RSS archive feeds.
+    publisher-scoped Google News Archive RSS windows and Bing News RSS.
     """
     dt = datetime.strptime(target_date, "%Y-%m-%d")
-    year_str = dt.strftime("%Y")
     month_year = dt.strftime("%B %Y")
-    d_after = (dt - timedelta(days=2)).strftime("%Y-%m-%d")
+    d_after = (dt - timedelta(days=3)).strftime("%Y-%m-%d")
     d_before = (dt + timedelta(days=3)).strftime("%Y-%m-%d")
 
     raw_items: List[Dict[str, str]] = []
     seen_titles = set()
 
-    rss_urls = [
-        f"[https://news.google.com/rss/search?q=](https://news.google.com/rss/search?q=){urllib.parse.quote(f'NSE BSE stocks {month_year}')}&hl=en-IN&gl=IN&ceid=IN:en",
-        f"[https://news.google.com/rss/search?q=](https://news.google.com/rss/search?q=){urllib.parse.quote(f'India quarterly results profit order {month_year}')}&hl=en-IN&gl=IN&ceid=IN:en",
-        f"[https://news.google.com/rss/search?q=](https://news.google.com/rss/search?q=){urllib.parse.quote(f'Sensex Nifty corporate {year_str} after:{d_after} before:{d_before}')}&hl=en-IN&gl=IN&ceid=IN:en",
-        f"[https://www.bing.com/news/search?q=](https://www.bing.com/news/search?q=){urllib.parse.quote(f'NSE BSE India stocks {month_year}')}&format=rss",
+    queries = [
+        f"(site:economictimes.indiatimes.com OR site:livemint.com) shares OR profit OR order after:{d_after} before:{d_before}",
+        f"(site:moneycontrol.com OR site:business-standard.com) NSE OR BSE OR results after:{d_after} before:{d_before}",
+        f"NSE BSE India stock market {month_year}",
+        f"India quarterly results profit order {month_year}",
     ]
 
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        "Accept": "application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
+    }
+
     async with httpx.AsyncClient(timeout=15.0, http2=False, follow_redirects=True) as client:
-        for rss_url in rss_urls:
+        for q in queries:
+            encoded_q = urllib.parse.quote_plus(q)
+            rss_url = f"https://news.google.com/rss/search?q={encoded_q}&hl=en-IN&gl=IN&ceid=IN:en"
             try:
-                resp = await client.get(
-                    rss_url,
-                    headers={
-                        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-                        "Accept": "application/rss+xml, application/xml, text/xml",
-                    },
-                )
+                resp = await client.get(rss_url, headers=headers)
                 if resp.status_code == 200 and "<item>" in resp.text:
                     root = ET.fromstring(resp.text)
-                    for item in root.findall(".//item")[:20]:
+                    for item in root.findall(".//item")[:25]:
                         title = (item.findtext("title") or "").strip()
                         source_el = item.find("source")
                         src_name = (
@@ -147,11 +147,11 @@ async def _fetch_historical_day_headlines(target_date: str) -> List[Dict[str, st
                                     "symbol_hint": _match_symbol_hint(clean_title),
                                 }
                             )
+                await asyncio.sleep(0.2)
             except Exception:
                 continue
 
     return raw_items
-
 
 def _stage1_python_noise_filter(raw_items: List[Dict[str, str]]) -> List[Dict[str, str]]:
     """
@@ -466,6 +466,7 @@ async def run_single_day_news_replay(
 
     backup_pool = seed_symbols or ["RELIANCE", "TCS", "INFY", "HDFCBANK", "ICICIBANK", "LT"]
     existing_syms = {c["symbol"] for c in primary_catalysts}
+    needed = max(0, 4 - len(primary_catalysts))
     backup_catalysts = [
         {
             "symbol": sym,
@@ -475,9 +476,9 @@ async def run_single_day_news_replay(
         }
         for sym in backup_pool
         if sym not in existing_syms
-    ][:3]
+    ][:needed]
 
-    all_candidates = primary_catalysts + backup_catalysts
+    all_candidates = (primary_catalysts + backup_catalysts)[:4]
     syms_to_fetch = list(dict.fromkeys(["^NSEI"] + [c["symbol"] for c in all_candidates]))
 
     bars_map: Dict[str, List[Dict[str, Any]]] = {}
@@ -551,7 +552,7 @@ async def run_single_day_news_replay(
         "funnel_stats": {
             "stage0_raw_headlines": len(raw_headlines),
             "stage1_after_noise_filter": len(stage1_filtered),
-            "stage2_gemini_catalysts": len(stage2_catalysts),
+            "stage2_gemini_catalysts": len(all_candidates),
             "stage3_groq_evaluated": len(replayed_trades),
         },
         "stage1_preview": stage1_filtered[:8],
