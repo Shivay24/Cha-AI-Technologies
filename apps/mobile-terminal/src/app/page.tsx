@@ -4474,6 +4474,14 @@ export default function ChaAiPmsTechWorkstation() {
                       <span className="px-2 py-0.5 text-[10px] rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">
                         AI HORIZON: {tr.ai_horizon}
                       </span>
+                      <span
+                           className={`px-2 py-0.5 text-[10px] font-bold rounded border ${
+                           tr.verdict === "READY"
+                           ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40"
+                          : "bg-rose-500/20 text-rose-300 border-rose-500/40"
+                           }`}>
+                           {tr.verdict === "READY" ? "✓ CIO BUY (READY)" : "✕ CIO SKIP (NOT READY)"}
+                      </span>
                       <span className="px-2 py-0.5 text-[10px] rounded bg-zinc-800 text-zinc-300">
                         CONF: {tr.confidence}/100
                       </span>
