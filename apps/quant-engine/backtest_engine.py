@@ -306,7 +306,7 @@ async def _stage3_groq_horizon_audit(
         try:
             async with httpx.AsyncClient(timeout=20.0, http2=False) as client:
                 resp = await client.post(
-                    "[https://api.groq.com/openai/v1/chat/completions](https://api.groq.com/openai/v1/chat/completions)",
+                    "https://api.groq.com/openai/v1/chat/completions",
                     headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
                     json={
                         "model": "openai/gpt-oss-120b",
