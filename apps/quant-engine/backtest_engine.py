@@ -49,13 +49,6 @@ SYMBOL_KEYWORDS: Dict[str, List[str]] = {
     "BAJFINANCE": ["bajaj finance"],
 }
 
-CATALYST_NOISE_FILTER = [
-    "order", "contract", "bagged", "wins", "capex", "expansion", "profit",
-    "revenue", "q1", "q2", "q3", "q4", "results", "margin", "acquisition",
-    "demerger", "approval", "usfda", "rating", "upgrade", "dividend", "buyback",
-    "launch", "partnership", "mou", "stake", "surge", "rally", "breakout",
-]
-
 
 def _parse_json_safe(raw: str) -> Dict[str, Any]:
     cleaned = (raw or "").strip()
@@ -72,76 +65,72 @@ def _parse_json_safe(raw: str) -> Dict[str, Any]:
         raise
 
 
+def _match_symbol_hint(headline: str) -> str:
+    low = f" {headline.lower()} "
+    for sym, kws in SYMBOL_KEYWORDS.items():
+        if f" {sym.lower()} " in low or any(kw in low for kw in kws):
+            return sym
+    return "UNKNOWN"
+
+
 async def _fetch_historical_day_headlines(target_date: str) -> List[Dict[str, str]]:
     """
-    Fetches real historical corporate filings from BSE Archive + global financial news from GDELT
-    for the exact target_date (2019 - 2026).
+    Fetches historical Indian corporate & equity headlines (2019–2026) via
+    Google News Archive RSS date windows (bypasses BSE 403 WAF & GDELT 429 limits).
     """
     dt = datetime.strptime(target_date, "%Y-%m-%d")
-    bse_date = dt.strftime("%Y%m%d")
-    gdelt_start = dt.strftime("%Y%m%d000000")
-    gdelt_end = dt.strftime("%Y%m%d235959")
+    d_after = (dt - timedelta(days=1)).strftime("%Y-%m-%d")
+    d_before = (dt + timedelta(days=2)).strftime("%Y-%m-%d")
 
     raw_items: List[Dict[str, str]] = []
     seen_titles = set()
 
-    async with httpx.AsyncClient(timeout=15.0, http2=False, follow_redirects=True) as client:
-        # 1. BSE Official Historical Corporate Announcements (Works back to 2017)
-        bse_url = (
-            f"https://api.bseindia.com/BseIndiaAPI/api/AnnSubCategoryGetData/w"
-            f"?pageno=1&strCat=-1&strPrevDate={bse_date}&strScrip=&strSearch=P&strToDate={bse_date}&strType=C&subcategory=-1"
-        )
-        bse_headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
-            "Referer": "https://www.bseindia.com/",
-            "Origin": "https://www.bseindia.com",
-        }
-        try:
-            resp = await client.get(bse_url, headers=bse_headers)
-            if resp.status_code == 200:
-                table = resp.json().get("Table") or []
-                for row in table[:80]:
-                    comp = (row.get("SLONGNAME") or "").strip()
-                    subj = (row.get("NEWSSUB") or row.get("HEADLINE") or "").strip()
-                    cat = (row.get("CATEGORYNAME") or "Corporate Filing").strip()
-                    headline = f"{comp}: {subj}" if comp else subj
-                    key = headline.lower()[:75]
-                    if headline and key not in seen_titles:
-                        seen_titles.add(key)
-                        raw_items.append({
-                            "headline": headline,
-                            "published_at": target_date,
-                            "source": f"BSE ({cat})",
-                        })
-        except Exception:
-            pass
+    queries = [
+        f"NSE OR BSE stock shares profit order after:{d_after} before:{d_before}",
+        f"India company quarterly results acquisition dividend after:{d_after} before:{d_before}",
+        f"Sensex Nifty corporate announcement SEBI after:{d_after} before:{d_before}",
+    ]
 
-        # 2. GDELT 2.0 Historical News Archive (Exact Date Window)
-        # 2. GDELT 2.0 Historical News Archive (Simplified reliable query)
-        gdelt_q = urllib.parse.quote('("NSE" OR "BSE" OR "Sensex" OR "Nifty" OR "India stock")')
-        gdelt_url = (
-            f"https://api.gdeltproject.org/api/v2/doc/doc?query={gdelt_q}"
-            f"&mode=artlist&maxrecords=45&format=json&startdatetime={gdelt_start}&enddatetime={gdelt_end}"
-        )
-        try:
-            resp = await client.get(gdelt_url, headers={"User-Agent": "Mozilla/5.0"})
-            if resp.status_code == 200:
-                articles = resp.json().get("articles") or []
-                for art in articles:
-                    title = (art.get("title") or "").strip()
-                    domain = (art.get("domain") or "GDELT Archive").strip()
-                    key = title.lower()[:75]
-                    if title and key not in seen_titles:
-                        seen_titles.add(key)
-                        raw_items.append({
-                            "headline": title,
-                            "published_at": target_date,
-                            "source": domain,
-                        })
-        except Exception:
-            pass
+    async with httpx.AsyncClient(timeout=15.0, http2=False, follow_redirects=True) as client:
+        for q in queries:
+            rss_url = (
+                f"[https://news.google.com/rss/search](https://news.google.com/rss/search)?"
+                f"q={urllib.parse.quote(q)}&hl=en-IN&gl=IN&ceid=IN:en"
+            )
+            try:
+                resp = await client.get(
+                    rss_url,
+                    headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
+                )
+                if resp.status_code == 200 and "<item>" in resp.text:
+                    root = ET.fromstring(resp.text)
+                    for item in root.findall(".//item")[:25]:
+                        title = (item.findtext("title") or "").strip()
+                        source_el = item.find("source")
+                        src_name = (
+                            source_el.text if source_el is not None else "Google News IN"
+                        ).strip()
+                        clean_title = (
+                            title.rsplit(" - ", 1)[0].strip()
+                            if " - " in title
+                            else title
+                        )
+                        key = clean_title.lower()[:75]
+                        if clean_title and key not in seen_titles:
+                            seen_titles.add(key)
+                            raw_items.append(
+                                {
+                                    "headline": clean_title,
+                                    "published_at": target_date,
+                                    "source": src_name,
+                                    "symbol_hint": _match_symbol_hint(clean_title),
+                                }
+                            )
+            except Exception:
+                continue
 
     return raw_items
+
 
 def _stage1_python_noise_filter(raw_items: List[Dict[str, str]]) -> List[Dict[str, str]]:
     """
@@ -169,7 +158,7 @@ async def _stage2_gemini_triage(target_date: str, candidates: List[Dict[str, Any
     STAGE 2 (BACKTEST_GEMINI_API_KEY): Filters noise and extracts true stock-specific
     structural catalysts with valid NSE symbols.
     """
-    gemini_key = (os.getenv("BACKTEST_GEMINI_API_KEY") or "").strip()
+    gemini_key = (os.getenv("BACKTEST_GEMINI_API_KEY") or os.getenv("GEMINI_API_KEY") or "").strip()
     if not candidates:
         return []
 
@@ -177,7 +166,7 @@ async def _stage2_gemini_triage(target_date: str, candidates: List[Dict[str, Any
         prompt = (
             f"You are Stage-2 Equity News Triage on date {target_date} (Indian NSE/BSE). "
             "From these pre-filtered headlines, keep ONLY concrete bullish/material company catalysts "
-            "and resolve their exact NSE ticker symbol (e.g., BEL, TCS, RELIANCE, INFY, TRENT). "
+            "and resolve their exact NSE ticker symbol (e.g., BEL, TCS, RELIANCE, INFY, TRENT, MARUTI, HDFCBANK). "
             "Drop generic market commentary or pure macro noise.\n"
             f"Headlines:\n{json.dumps(candidates, indent=2)}\n\n"
             'Return strictly JSON: {"catalysts": [{"symbol": "NSE_TICKER", "headline": "...", '
@@ -195,18 +184,22 @@ async def _stage2_gemini_triage(target_date: str, candidates: List[Dict[str, Any
                     txt = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
                     parsed = _parse_json_safe(txt)
                     cats = parsed.get("catalysts") or []
-                    valid = [c for c in cats if c.get("symbol") and c["symbol"] != "UNKNOWN"]
+                    valid = [
+                        c for c in cats
+                        if c.get("symbol") and str(c["symbol"]).upper() not in ("UNKNOWN", "NONE", "N/A")
+                    ]
                     if valid:
                         return valid[:6]
         except Exception:
             pass
 
-    # Deterministic fallback if no Gemini key or zero RSS hits for an older date
+    # Deterministic fallback if Gemini returns empty
     fallback: List[Dict[str, Any]] = []
     for c in candidates:
-        if c["symbol_hint"] != "UNKNOWN":
+        hint = c.get("symbol_hint") or _match_symbol_hint(c.get("headline", ""))
+        if hint != "UNKNOWN":
             fallback.append({
-                "symbol": c["symbol_hint"],
+                "symbol": hint,
                 "headline": c["headline"],
                 "catalyst_type": "Historical Catalyst",
                 "materiality_score": 78,
@@ -216,34 +209,44 @@ async def _stage2_gemini_triage(target_date: str, candidates: List[Dict[str, Any
 
 async def _fetch_10y_ohlc(symbol: str) -> List[Dict[str, Any]]:
     yf_sym = symbol if symbol.startswith("^") else f"{symbol.replace('.NS', '').strip().upper()}.NS"
-    url = f"[https://query1.finance.yahoo.com/v8/finance/chart/](https://query1.finance.yahoo.com/v8/finance/chart/){yf_sym}?range=10y&interval=1d"
-    try:
-        async with httpx.AsyncClient(timeout=15.0, http2=False) as client:
-            resp = await client.get(url, headers={"User-Agent": "Mozilla/5.0"})
-            if resp.status_code != 200:
-                return []
-            res = resp.json().get("chart", {}).get("result", [])
-            if not res:
-                return []
-            ts_list = res[0].get("timestamp") or []
-            q = (res[0].get("indicators", {}).get("quote") or [{}])[0]
-            highs, lows, closes = q.get("high") or [], q.get("low") or [], q.get("close") or []
-            bars: List[Dict[str, Any]] = []
-            for i, ts in enumerate(ts_list):
-                c = closes[i] if i < len(closes) else None
-                h = highs[i] if i < len(highs) else None
-                l = lows[i] if i < len(lows) else None
-                if c is None or h is None or l is None or c <= 0:
+    urls = [
+        f"[https://query1.finance.yahoo.com/v8/finance/chart/](https://query1.finance.yahoo.com/v8/finance/chart/){yf_sym}?range=10y&interval=1d",
+        f"[https://query2.finance.yahoo.com/v8/finance/chart/](https://query2.finance.yahoo.com/v8/finance/chart/){yf_sym}?range=10y&interval=1d",
+    ]
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "Accept": "application/json",
+    }
+    for url in urls:
+        try:
+            async with httpx.AsyncClient(timeout=15.0, http2=False) as client:
+                resp = await client.get(url, headers=headers)
+                if resp.status_code != 200:
                     continue
-                bars.append({
-                    "date": datetime.utcfromtimestamp(ts).strftime("%Y-%m-%d"),
-                    "high": round(float(h), 2),
-                    "low": round(float(l), 2),
-                    "close": round(float(c), 2),
-                })
-            return bars
-    except Exception:
-        return []
+                res = resp.json().get("chart", {}).get("result", [])
+                if not res:
+                    continue
+                ts_list = res[0].get("timestamp") or []
+                q = (res[0].get("indicators", {}).get("quote") or [{}])[0]
+                highs, lows, closes = q.get("high") or [], q.get("low") or [], q.get("close") or []
+                bars: List[Dict[str, Any]] = []
+                for i, ts in enumerate(ts_list):
+                    c = closes[i] if i < len(closes) else None
+                    h = highs[i] if i < len(highs) else None
+                    l = lows[i] if i < len(lows) else None
+                    if c is None or h is None or l is None or c <= 0:
+                        continue
+                    bars.append({
+                        "date": datetime.utcfromtimestamp(ts).strftime("%Y-%m-%d"),
+                        "high": round(float(h), 2),
+                        "low": round(float(l), 2),
+                        "close": round(float(c), 2),
+                    })
+                if bars:
+                    return bars
+        except Exception:
+            continue
+    return []
 
 
 async def _stage3_groq_horizon_audit(
@@ -282,7 +285,7 @@ async def _stage3_groq_horizon_audit(
         try:
             async with httpx.AsyncClient(timeout=20.0, http2=False) as client:
                 resp = await client.post(
-                    "https://api.groq.com/openai/v1/chat/completions",
+                    "[https://api.groq.com/openai/v1/chat/completions](https://api.groq.com/openai/v1/chat/completions)",
                     headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
                     json={
                         "model": "openai/gpt-oss-120b",
@@ -318,7 +321,7 @@ async def _stage3_groq_horizon_audit(
                     fallback_reason = f"Groq-HTTP-{resp.status_code}"
         except Exception as exc:
             fallback_reason = f"Groq-Err-{type(exc).__name__}"
-    # Deterministic fallback if Groq key is unavailable
+
     swing = snapshot["swing_3m_pct"]
     rec_h = "3M" if swing >= 24 else ("6M" if snapshot["above_200dma"] else "1Y")
     upside = 0.16 if rec_h == "3M" else (0.24 if rec_h == "6M" else 0.32)
@@ -329,7 +332,7 @@ async def _stage3_groq_horizon_audit(
         "ai_target_price": round(cmp_val * (1.0 + upside), 2),
         "confidence": 75 if snapshot["above_200dma"] else 55,
         "rationale": "Fallback point-in-time DMA & volatility calibration.",
-        "engine": "Fallback-Rulebook",
+        "engine": f"Fallback ({fallback_reason})",
     }
 
 
@@ -423,7 +426,6 @@ async def run_single_day_news_replay(
     stage1_filtered = _stage1_python_noise_filter(raw_headlines)
     stage2_catalysts = await _stage2_gemini_triage(target_date, stage1_filtered)
 
-    # If historical RSS returned fewer than 2 mapped tickers for an older date, supplement with active universe movers on that date
     if len(stage2_catalysts) < 2:
         fallback_pool = seed_symbols or ["RELIANCE", "TCS", "INFY", "TRENT", "BEL", "ICICIBANK", "CDSL", "LT"]
         existing_syms = {c["symbol"] for c in stage2_catalysts}
@@ -510,44 +512,3 @@ async def run_single_day_news_replay(
         "stage1_preview": stage1_filtered[:8],
         "trades": replayed_trades,
     }
-
-async def _fetch_10y_ohlc(symbol: str) -> List[Dict[str, Any]]:
-    yf_sym = symbol if symbol.startswith("^") else f"{symbol.replace('.NS', '').strip().upper()}.NS"
-    urls = [
-        f"https://query1.finance.yahoo.com/v8/finance/chart/{yf_sym}?range=10y&interval=1d",
-        f"https://query2.finance.yahoo.com/v8/finance/chart/{yf_sym}?range=10y&interval=1d",
-    ]
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-        "Accept": "application/json",
-    }
-    for url in urls:
-        try:
-            async with httpx.AsyncClient(timeout=15.0, http2=False) as client:
-                resp = await client.get(url, headers=headers)
-                if resp.status_code != 200:
-                    continue
-                res = resp.json().get("chart", {}).get("result", [])
-                if not res:
-                    continue
-                ts_list = res[0].get("timestamp") or []
-                q = (res[0].get("indicators", {}).get("quote") or [{}])[0]
-                highs, lows, closes = q.get("high") or [], q.get("low") or [], q.get("close") or []
-                bars: List[Dict[str, Any]] = []
-                for i, ts in enumerate(ts_list):
-                    c = closes[i] if i < len(closes) else None
-                    h = highs[i] if i < len(highs) else None
-                    l = lows[i] if i < len(lows) else None
-                    if c is None or h is None or l is None or c <= 0:
-                        continue
-                    bars.append({
-                        "date": datetime.utcfromtimestamp(ts).strftime("%Y-%m-%d"),
-                        "high": round(float(h), 2),
-                        "low": round(float(l), 2),
-                        "close": round(float(c), 2),
-                    })
-                if bars:
-                    return bars
-        except Exception:
-            continue
-    return []
