@@ -76,39 +76,41 @@ def _match_symbol_hint(headline: str) -> str:
 async def _fetch_historical_day_headlines(target_date: str) -> List[Dict[str, str]]:
     """
     Fetches historical Indian corporate & equity headlines (2019–2026) via
-    Google News Archive RSS date windows (bypasses BSE 403 WAF & GDELT 429 limits).
+    multi-query Google News & Bing News RSS archive feeds.
     """
     dt = datetime.strptime(target_date, "%Y-%m-%d")
-    d_after = (dt - timedelta(days=1)).strftime("%Y-%m-%d")
-    d_before = (dt + timedelta(days=2)).strftime("%Y-%m-%d")
+    year_str = dt.strftime("%Y")
+    month_year = dt.strftime("%B %Y")
+    d_after = (dt - timedelta(days=2)).strftime("%Y-%m-%d")
+    d_before = (dt + timedelta(days=3)).strftime("%Y-%m-%d")
 
     raw_items: List[Dict[str, str]] = []
     seen_titles = set()
 
-    queries = [
-        f"NSE OR BSE stock shares profit order after:{d_after} before:{d_before}",
-        f"India company quarterly results acquisition dividend after:{d_after} before:{d_before}",
-        f"Sensex Nifty corporate announcement SEBI after:{d_after} before:{d_before}",
+    rss_urls = [
+        f"https://news.google.com/rss/search?q={urllib.parse.quote(f'NSE BSE stocks {month_year}')}&hl=en-IN&gl=IN&ceid=IN:en",
+        f"https://news.google.com/rss/search?q={urllib.parse.quote(f'India quarterly results profit order {month_year}')}&hl=en-IN&gl=IN&ceid=IN:en",
+        f"https://news.google.com/rss/search?q={urllib.parse.quote(f'Sensex Nifty corporate {year_str} after:{d_after} before:{d_before}')}&hl=en-IN&gl=IN&ceid=IN:en",
+        f"https://www.bing.com/news/search?q={urllib.parse.quote(f'NSE BSE India stocks {month_year}')}&format=rss",
     ]
 
     async with httpx.AsyncClient(timeout=15.0, http2=False, follow_redirects=True) as client:
-        for q in queries:
-            rss_url = (
-                f"[https://news.google.com/rss/search](https://news.google.com/rss/search)?"
-                f"q={urllib.parse.quote(q)}&hl=en-IN&gl=IN&ceid=IN:en"
-            )
+        for rss_url in rss_urls:
             try:
                 resp = await client.get(
                     rss_url,
-                    headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
+                    headers={
+                        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                        "Accept": "application/rss+xml, application/xml, text/xml",
+                    },
                 )
                 if resp.status_code == 200 and "<item>" in resp.text:
                     root = ET.fromstring(resp.text)
-                    for item in root.findall(".//item")[:25]:
+                    for item in root.findall(".//item")[:20]:
                         title = (item.findtext("title") or "").strip()
                         source_el = item.find("source")
                         src_name = (
-                            source_el.text if source_el is not None else "Google News IN"
+                            source_el.text if source_el is not None else "Archive RSS"
                         ).strip()
                         clean_title = (
                             title.rsplit(" - ", 1)[0].strip()
@@ -130,7 +132,6 @@ async def _fetch_historical_day_headlines(target_date: str) -> List[Dict[str, st
                 continue
 
     return raw_items
-
 
 def _stage1_python_noise_filter(raw_items: List[Dict[str, str]]) -> List[Dict[str, str]]:
     """
@@ -207,11 +208,20 @@ async def _stage2_gemini_triage(target_date: str, candidates: List[Dict[str, Any
     return fallback[:5]
 
 
-async def _fetch_10y_ohlc(symbol: str) -> List[Dict[str, Any]]:
+async def _fetch_10y_ohlc(symbol: str, anchor_date: str = "2023-01-01") -> List[Dict[str, Any]]:
     yf_sym = symbol if symbol.startswith("^") else f"{symbol.replace('.NS', '').strip().upper()}.NS"
+    try:
+        dt = datetime.strptime(anchor_date, "%Y-%m-%d")
+    except Exception:
+        dt = datetime(2023, 1, 1)
+
+    p1 = int((dt - timedelta(days=320)).timestamp())
+    p2 = int(min(datetime.utcnow(), dt + timedelta(days=400)).timestamp())
+
     urls = [
-        f"[https://query1.finance.yahoo.com/v8/finance/chart/](https://query1.finance.yahoo.com/v8/finance/chart/){yf_sym}?range=10y&interval=1d",
-        f"[https://query2.finance.yahoo.com/v8/finance/chart/](https://query2.finance.yahoo.com/v8/finance/chart/){yf_sym}?range=10y&interval=1d",
+        f"https://query1.finance.yahoo.com/v8/finance/chart/{yf_sym}?period1={p1}&period2={p2}&interval=1d",
+        f"https://query2.finance.yahoo.com/v8/finance/chart/{yf_sym}?period1={p1}&period2={p2}&interval=1d",
+        f"https://query1.finance.yahoo.com/v8/finance/chart/{yf_sym}?range=10y&interval=1d",
     ]
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
@@ -222,6 +232,7 @@ async def _fetch_10y_ohlc(symbol: str) -> List[Dict[str, Any]]:
             async with httpx.AsyncClient(timeout=15.0, http2=False) as client:
                 resp = await client.get(url, headers=headers)
                 if resp.status_code != 200:
+                    await asyncio.sleep(0.35)
                     continue
                 res = resp.json().get("chart", {}).get("result", [])
                 if not res:
@@ -245,9 +256,9 @@ async def _fetch_10y_ohlc(symbol: str) -> List[Dict[str, Any]]:
                 if bars:
                     return bars
         except Exception:
+            await asyncio.sleep(0.35)
             continue
     return []
-
 
 async def _stage3_groq_horizon_audit(
     symbol: str,
