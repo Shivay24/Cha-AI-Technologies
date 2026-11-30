@@ -190,47 +190,49 @@ async def _stage2_gemini_triage(target_date: str, candidates: List[Dict[str, Any
     if gemini_key:
         prompt = (
             f"You are Stage-2 Equity News Triage on date {target_date} (Indian NSE/BSE). "
-            f"From these headlines, extract up to 5 concrete corporate catalysts (earnings, order wins, M&A, capex, regulatory/court rulings, rating upgrades) with valid NSE tickers. "
+            f"From these headlines, extract up to 8 concrete corporate catalysts (earnings, order wins, M&A, capex, regulatory/court rulings, broker upgrades) with valid NSE tickers. "
             f"DROP consumer personal-finance advice, product reviews, or generic market wrap-ups. "
             f"CRITICAL: Only select companies that were ALREADY publicly listed on NSE on {target_date} (do NOT pick post-{target_date[:4]} IPOs).\n"
             f"Headlines:\n{json.dumps(candidates, indent=2)}\n\n"
             'Return strictly JSON: {"catalysts": [{"symbol": "NSE_TICKER", "headline": "...", '
             '"catalyst_type": "Order Win|Earnings|Capex|Corporate Action|Regulatory", "materiality_score": 85}]}'
         )
-        url = f"[https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=](https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=){gemini_key}"
         body = {
             "contents": [{"parts": [{"text": prompt}]}],
             "generationConfig": {"temperature": 0.0, "responseMimeType": "application/json"},
         }
-        try:
-            async with httpx.AsyncClient(timeout=20.0, http2=False) as client:
-                resp = await client.post(url, json=body)
-                if resp.status_code == 200:
-                    txt = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
-                    parsed = _parse_json_safe(txt)
-                    cats = parsed.get("catalysts") or []
-                    valid = [
-                        c for c in cats
-                        if c.get("symbol") and str(c["symbol"]).upper() not in ("UNKNOWN", "NONE", "N/A")
-                    ]
-                    if valid:
-                        return valid[:6]
-        except Exception:
-            pass
+        for model_name in ("gemini-2.5-flash", "gemini-2.0-flash"):
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={gemini_key}"
+            try:
+                async with httpx.AsyncClient(timeout=20.0, http2=False) as client:
+                    resp = await client.post(url, json=body)
+                    if resp.status_code == 200:
+                        txt = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
+                        parsed = _parse_json_safe(txt)
+                        cats = parsed.get("catalysts") or []
+                        valid = [
+                            c for c in cats
+                            if c.get("symbol") and str(c["symbol"]).upper() not in ("UNKNOWN", "NONE", "N/A")
+                        ]
+                        if valid:
+                            return valid[:8]
+            except Exception:
+                continue
 
-    # Deterministic fallback if Gemini returns empty
+    # Keyword-matched real headlines fallback (never invent fake audit headlines if real RSS headlines matched a ticker)
     fallback: List[Dict[str, Any]] = []
+    seen_syms = set()
     for c in candidates:
         hint = c.get("symbol_hint") or _match_symbol_hint(c.get("headline", ""))
-        if hint != "UNKNOWN":
+        if hint != "UNKNOWN" and hint not in seen_syms:
+            seen_syms.add(hint)
             fallback.append({
                 "symbol": hint,
                 "headline": c["headline"],
                 "catalyst_type": "Historical Catalyst",
                 "materiality_score": 78,
             })
-    return fallback[:5]
-
+    return fallback[:8]
 
 async def _fetch_10y_ohlc(symbol: str, anchor_date: str = "2023-01-01") -> List[Dict[str, Any]]:
     yf_sym = symbol if symbol.startswith("^") else f"{symbol.replace('.NS', '').strip().upper()}.NS"
