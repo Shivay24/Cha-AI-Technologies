@@ -15,7 +15,7 @@ const getOrCreateDeviceId = (): string => {
   }
   return devId;
 };
-
+const DEFAULT_OWNER_ID = "00000000-0000-0000-0000-000000000001";
 interface StockRow {
   symbol: string;
   market_cap_cr: number;
