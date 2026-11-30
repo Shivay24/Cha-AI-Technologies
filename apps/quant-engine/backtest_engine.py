@@ -478,3 +478,44 @@ async def run_single_day_news_replay(
         "stage1_preview": stage1_filtered[:8],
         "trades": replayed_trades,
     }
+
+async def _fetch_10y_ohlc(symbol: str) -> List[Dict[str, Any]]:
+    yf_sym = symbol if symbol.startswith("^") else f"{symbol.replace('.NS', '').strip().upper()}.NS"
+    urls = [
+        f"https://query1.finance.yahoo.com/v8/finance/chart/{yf_sym}?range=10y&interval=1d",
+        f"https://query2.finance.yahoo.com/v8/finance/chart/{yf_sym}?range=10y&interval=1d",
+    ]
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "Accept": "application/json",
+    }
+    for url in urls:
+        try:
+            async with httpx.AsyncClient(timeout=15.0, http2=False) as client:
+                resp = await client.get(url, headers=headers)
+                if resp.status_code != 200:
+                    continue
+                res = resp.json().get("chart", {}).get("result", [])
+                if not res:
+                    continue
+                ts_list = res[0].get("timestamp") or []
+                q = (res[0].get("indicators", {}).get("quote") or [{}])[0]
+                highs, lows, closes = q.get("high") or [], q.get("low") or [], q.get("close") or []
+                bars: List[Dict[str, Any]] = []
+                for i, ts in enumerate(ts_list):
+                    c = closes[i] if i < len(closes) else None
+                    h = highs[i] if i < len(highs) else None
+                    l = lows[i] if i < len(lows) else None
+                    if c is None or h is None or l is None or c <= 0:
+                        continue
+                    bars.append({
+                        "date": datetime.utcfromtimestamp(ts).strftime("%Y-%m-%d"),
+                        "high": round(float(h), 2),
+                        "low": round(float(l), 2),
+                        "close": round(float(c), 2),
+                    })
+                if bars:
+                    return bars
+        except Exception:
+            continue
+    return []
