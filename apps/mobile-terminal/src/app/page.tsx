@@ -4306,348 +4306,603 @@ export default function ChaAiPmsTechWorkstation() {
             </div>
           </div>
         )}
-      {activeTab === "BACKTEST" && (
-  <div className="space-y-4 font-mono text-xs text-zinc-200">
-    {/* Header & Date Control Panel */}
-    <div className="border border-zinc-800 bg-zinc-950 p-4 rounded">
-      <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
-        <div>
-          <h2 className="text-sm font-bold text-amber-400 tracking-wider">
-            [F10] 7-YEAR POINT-IN-TIME HISTORICAL NEWS REPLAY (2019–2026)
-          </h2>
-          <p className="text-[11px] text-zinc-400 mt-0.5">
-            Zero Look-Ahead Bias • Stage-1 Noise Filter → Stage-2 Gemini Triage → Stage-3 Groq Horizon Lock
-          </p>
-        </div>
+      {activeTab === "BACKTEST" && (() => {
+  const allTrades: any[] = replayData?.trades || [];
+  const activeTrades = allTrades.filter((t) => t.verdict === "READY");
+  const skippedTrades = allTrades.filter((t) => t.verdict !== "READY");
 
-        <div className="flex items-center gap-2">
-          <input
-            type="date"
-            min="2019-01-01"
-            max="2026-11-30"
-            value={replayDate}
-            onChange={(e) => setReplayDate(e.target.value)}
-            className="bg-zinc-900 border border-zinc-700 text-amber-300 px-2.5 py-1.5 rounded text-xs focus:outline-none focus:border-amber-400"
-          />
-          <button
-            onClick={() => runHistoricalReplay()}
-            disabled={replayLoading}
-            className="bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-black font-bold px-3.5 py-1.5 rounded text-xs transition-colors"
-          >
-            {replayLoading ? "REPLAYING..." : "RUN 3-STAGE REPLAY"}
-          </button>
-        </div>
-      </div>
+  const wins = activeTrades.filter((t) => t.outcome === "TARGET_HIT").length;
+  const winRate = activeTrades.length > 0 ? Math.round((wins / activeTrades.length) * 100) : null;
+  const avgReturn =
+    activeTrades.length > 0
+      ? (activeTrades.reduce((acc, t) => acc + Number(t.actual_return_pct || 0), 0) / activeTrades.length).toFixed(2)
+      : "0.00";
+  const avgDeviation =
+    activeTrades.length > 0
+      ? (activeTrades.reduce((acc, t) => acc + Number(t.profit_line_deviation_pct || 0), 0) / activeTrades.length).toFixed(2)
+      : "0.00";
+  const filterRate = allTrades.length > 0 ? Math.round((skippedTrades.length / allTrades.length) * 100) : 0;
 
-      {/* Quick Market Regime Presets */}
-      <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-zinc-800/80">
-        <span className="text-[10px] text-zinc-500 mr-1">REGIME PRESETS:</span>
-        {[
-          { label: "2 Jan 2019 (Start)", date: "2019-01-02" },
-          { label: "3 Feb 2020 (Pre-Crash)", date: "2020-02-03" },
-          { label: "1 Jun 2020 (Recovery)", date: "2020-06-01" },
-          { label: "1 Apr 2022 (Rate-Hike)", date: "2022-04-01" },
-          { label: "1 Jan 2024 (Bull Run)", date: "2024-01-01" },
-          { label: "1 Apr 2025 (Tariff Reset)", date: "2025-04-01" },
-        ].map((preset) => (
-          <button
-            key={preset.date}
-            onClick={() => {
-              setReplayDate(preset.date);
-              runHistoricalReplay(preset.date);
-            }}
-            className="px-2 py-1 text-[10px] bg-zinc-900 hover:bg-zinc-800 text-zinc-300 border border-zinc-800 rounded"
-          >
-            {preset.label}
-          </button>
-        ))}
-      </div>
-    </div>
+  return (
+    <div
+      className="space-y-4 font-mono text-xs text-zinc-200"
+      style={{ fontFamily: "monospace", color: "#e4e4e7", display: "flex", flexDirection: "column", gap: "16px" }}
+    >
+      {/* Header & Date Control Panel */}
+      <div
+        className="border border-zinc-800 bg-zinc-950 p-4 rounded-lg"
+        style={{ backgroundColor: "#09090b", border: "1px solid #27272a", borderRadius: "8px", padding: "16px" }}
+      >
+        <div
+          className="flex flex-wrap items-center justify-between gap-3 mb-3"
+          style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "12px", marginBottom: "12px" }}
+        >
+          <div>
+            <h2 className="text-sm font-bold text-amber-400 tracking-wider" style={{ color: "#fbbf24", fontWeight: 700, fontSize: "14px" }}>
+              [F10] 7-YEAR POINT-IN-TIME HISTORICAL NEWS REPLAY (2019–2026)
+            </h2>
+            <p className="text-[11px] text-zinc-400 mt-0.5" style={{ color: "#a1a1aa", fontSize: "11px", marginTop: "4px" }}>
+              Zero Look-Ahead Bias • Stage-1 Noise Filter → Stage-2 Gemini Triage → Stage-3 Groq Horizon Lock
+            </p>
+          </div>
 
-    {replayError && (
-      <div className="border border-rose-500/50 bg-rose-950/30 text-rose-300 p-3 rounded">
-        ERROR: {replayError}
-      </div>
-    )}
-
-    {replayData && (
-      <>
-        {/* 3-Stage Funnel Telemetry */}
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-          <div className="border border-zinc-800 bg-zinc-950 p-3 rounded">
-            <div className="text-[10px] text-zinc-500">REPLAY DATE</div>
-            <div className="text-sm font-bold text-amber-400 mt-0.5">
-              {replayData.replay_date}
-            </div>
-            <div
-              className={`text-[10px] mt-0.5 ${
-                replayData.nifty_above_200dma
-                  ? "text-emerald-400"
-                  : "text-rose-400"
-              }`}
+          <div className="flex items-center gap-2" style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+            <input
+              type="date"
+              min="2019-01-01"
+              max="2026-11-30"
+              value={replayDate}
+              onChange={(e) => setReplayDate(e.target.value)}
+              className="bg-zinc-900 border border-zinc-700 text-amber-300 px-2.5 py-1.5 rounded text-xs focus:outline-none focus:border-amber-400"
+              style={{ backgroundColor: "#18181b", border: "1px solid #3f3f46", color: "#fcd34d", padding: "6px 10px", borderRadius: "6px" }}
+            />
+            <button
+              onClick={() => runHistoricalReplay()}
+              disabled={replayLoading}
+              className="bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-black font-bold px-3.5 py-1.5 rounded text-xs transition-colors cursor-pointer"
+              style={{ backgroundColor: "#f59e0b", color: "#000000", fontWeight: 700, padding: "6px 14px", borderRadius: "6px", border: "none", cursor: "pointer" }}
             >
-              NIFTY {replayData.nifty_above_200dma ? "> 200-DMA" : "< 200-DMA"}
-            </div>
-          </div>
-
-          <div className="border border-zinc-800 bg-zinc-950 p-3 rounded">
-            <div className="text-[10px] text-zinc-500">STAGE 0: RAW NEWS</div>
-            <div className="text-sm font-bold text-zinc-200 mt-0.5">
-              {replayData.funnel_stats?.stage0_raw_headlines ?? 0}
-            </div>
-            <div className="text-[10px] text-zinc-500">Fetched on date</div>
-          </div>
-
-          <div className="border border-zinc-800 bg-zinc-950 p-3 rounded">
-            <div className="text-[10px] text-zinc-500">STAGE 1: NOISE CUT</div>
-            <div className="text-sm font-bold text-cyan-400 mt-0.5">
-              {replayData.funnel_stats?.stage1_after_noise_filter ?? 0}
-            </div>
-            <div className="text-[10px] text-zinc-500">Python keyword gate</div>
-          </div>
-
-          <div className="border border-zinc-800 bg-zinc-950 p-3 rounded">
-            <div className="text-[10px] text-zinc-500">STAGE 2: GEMINI</div>
-            <div className="text-sm font-bold text-purple-400 mt-0.5">
-              {replayData.funnel_stats?.stage2_gemini_catalysts ?? 0}
-            </div>
-            <div className="text-[10px] text-zinc-500">Material catalysts</div>
-          </div>
-
-          <div className="border border-zinc-800 bg-zinc-950 p-3 rounded">
-            <div className="text-[10px] text-zinc-500">STAGE 3: GROQ LOCKS</div>
-            <div className="text-sm font-bold text-emerald-400 mt-0.5">
-              {replayData.funnel_stats?.stage3_groq_evaluated ?? 0}
-            </div>
-            <div className="text-[10px] text-zinc-500">Horizons calibrated</div>
+              {replayLoading ? "REPLAYING..." : "RUN 3-STAGE REPLAY"}
+            </button>
           </div>
         </div>
 
-        {/* Replayed Trades + AI vs Actual Profit Deviation Charts */}
-        <div className="space-y-4">
-          {(replayData.trades || []).map((tr: any, idx: number) => {
-            const pts: any[] = tr.trajectory_points || [];
-            const maxDay = Math.max(1, ...pts.map((p) => Number(p.day || 0)));
-            const allVals = pts.flatMap((p) => [
-              Number(p.ai_expected_pct || 0),
-              Number(p.actual_pct || 0),
-            ]);
-            const minY = Math.min(-10, ...allVals);
-            const maxY = Math.max(15, ...allVals);
-            const rangeY = Math.max(1, maxY - minY);
-
-            const toX = (d: number) => 36 + (d / maxDay) * 520;
-            const toY = (v: number) => 145 - ((v - minY) / rangeY) * 125;
-
-            const aiPath = pts
-              .map(
-                (p, i) =>
-                  `${i === 0 ? "M" : "L"} ${toX(p.day).toFixed(1)} ${toY(
-                    p.ai_expected_pct
-                  ).toFixed(1)}`
-              )
-              .join(" ");
-            const actualPath = pts
-              .map(
-                (p, i) =>
-                  `${i === 0 ? "M" : "L"} ${toX(p.day).toFixed(1)} ${toY(
-                    p.actual_pct
-                  ).toFixed(1)}`
-              )
-              .join(" ");
-
-            const isWin = tr.outcome === "TARGET_HIT";
-            const isSl = tr.outcome === "SL_HIT";
-
+        {/* Quick Market Regime Presets */}
+        <div
+          className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-zinc-800/80"
+          style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "6px", paddingTop: "10px", borderTop: "1px solid #27272a" }}
+        >
+          <span className="text-[10px] text-zinc-500 mr-1" style={{ color: "#71717a", fontSize: "10px" }}>
+            REGIME PRESETS:
+          </span>
+          {[
+            { label: "2 Jan 2019 (Start)", date: "2019-01-02" },
+            { label: "3 Feb 2020 (Pre-Crash)", date: "2020-02-03" },
+            { label: "1 Jun 2020 (Recovery)", date: "2020-06-01" },
+            { label: "1 Apr 2022 (Rate-Hike)", date: "2022-04-01" },
+            { label: "1 Jan 2024 (Bull Run)", date: "2024-01-01" },
+            { label: "1 Apr 2025 (Tariff Reset)", date: "2025-04-01" },
+          ].map((preset) => {
+            const isSelected = replayDate === preset.date;
             return (
-              <div
-                key={`${tr.symbol}-${idx}`}
-                className="border border-zinc-800 bg-zinc-950 p-4 rounded space-y-3"
+              <button
+                key={preset.date}
+                onClick={() => {
+                  setReplayDate(preset.date);
+                  runHistoricalReplay(preset.date);
+                }}
+                className="px-2 py-1 text-[10px] rounded transition-colors cursor-pointer"
+                style={{
+                  padding: "4px 8px",
+                  fontSize: "10px",
+                  borderRadius: "4px",
+                  backgroundColor: isSelected ? "rgba(245, 158, 11, 0.2)" : "#18181b",
+                  color: isSelected ? "#fcd34d" : "#d4d4d8",
+                  border: isSelected ? "1px solid rgba(245, 158, 11, 0.5)" : "1px solid #27272a",
+                  cursor: "pointer",
+                }}
               >
-                {/* Top Row: Symbol, Verdict, Outcome Badge */}
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 pb-2.5">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="text-base font-bold text-white">
-                        {tr.symbol}
-                      </span>
-                      <span className="px-2 py-0.5 text-[10px] rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">
-                        AI HORIZON: {tr.ai_horizon}
-                      </span>
-                      <span
-                           className={`px-2 py-0.5 text-[10px] font-bold rounded border ${
-                           tr.verdict === "READY"
-                           ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40"
-                          : "bg-rose-500/20 text-rose-300 border-rose-500/40"
-                           }`}>
-                           {tr.verdict === "READY" ? "✓ CIO BUY (READY)" : "✕ CIO SKIP (NOT READY)"}
-                      </span>
-                      <span className="px-2 py-0.5 text-[10px] rounded bg-zinc-800 text-zinc-300">
-                        CONF: {tr.confidence}/100
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-zinc-400 mt-1">
-                      {tr.headline}
-                    </p>
-                  </div>
-
-                  <div className="text-right">
-                    <span
-                      className={`px-2.5 py-1 text-xs font-bold rounded border ${
-                        isWin
-                          ? "bg-emerald-950/60 text-emerald-400 border-emerald-500/40"
-                          : isSl
-                          ? "bg-rose-950/60 text-rose-400 border-rose-500/40"
-                          : "bg-amber-950/50 text-amber-300 border-amber-500/40"
-                      }`}
-                    >
-                      {tr.outcome} ({tr.exit_date})
-                    </span>
-                    <div className="text-[10px] text-zinc-500 mt-1">
-                      Engine: {tr.engine}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Price & Deviation Metrics Grid */}
-                <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 text-[11px]">
-                  <div className="bg-zinc-900/70 p-2 rounded">
-                    <span className="text-zinc-500 block text-[10px]">
-                      ENTRY ({replayData.replay_date})
-                    </span>
-                    <span className="font-bold text-white">
-                      ₹{tr.entry_price}
-                    </span>
-                  </div>
-                  <div className="bg-zinc-900/70 p-2 rounded">
-                    <span className="text-zinc-500 block text-[10px]">
-                      AI STOP-LOSS
-                    </span>
-                    <span className="font-bold text-rose-400">
-                      ₹{tr.ai_stop_loss}
-                    </span>
-                  </div>
-                  <div className="bg-zinc-900/70 p-2 rounded">
-                    <span className="text-zinc-500 block text-[10px]">
-                      AI TARGET ({tr.ai_horizon})
-                    </span>
-                    <span className="font-bold text-amber-300">
-                      ₹{tr.ai_target_price} (+{tr.ai_target_pct}%)
-                    </span>
-                  </div>
-                  <div className="bg-zinc-900/70 p-2 rounded">
-                    <span className="text-zinc-500 block text-[10px]">
-                      ACTUAL RETURN
-                    </span>
-                    <span
-                      className={`font-bold ${
-                        tr.actual_return_pct >= 0
-                          ? "text-emerald-400"
-                          : "text-rose-400"
-                      }`}
-                    >
-                      {tr.actual_return_pct >= 0 ? "+" : ""}
-                      {tr.actual_return_pct}% (₹{tr.exit_price})
-                    </span>
-                  </div>
-                  <div className="bg-zinc-900/70 p-2 rounded">
-                    <span className="text-zinc-500 block text-[10px]">
-                      PROFIT DEVIATION
-                    </span>
-                    <span
-                      className={`font-bold ${
-                        tr.profit_line_deviation_pct >= 0
-                          ? "text-cyan-400"
-                          : "text-rose-400"
-                      }`}
-                    >
-                      {tr.profit_line_deviation_pct >= 0 ? "+" : ""}
-                      {tr.profit_line_deviation_pct}%
-                    </span>
-                  </div>
-                  <div className="bg-zinc-900/70 p-2 rounded">
-                    <span className="text-zinc-500 block text-[10px]">
-                      PEAK / DRAWDOWN
-                    </span>
-                    <span className="font-bold text-zinc-200">
-                      +{tr.max_favorable_excursion_pct}% /{" "}
-                      {tr.max_adverse_excursion_pct}%
-                    </span>
-                  </div>
-                </div>
-
-                {/* SVG Dual-Line Chart: AI Expected Profit Line vs Actual Market Profit Line */}
-                {pts.length > 1 && (
-                  <div className="bg-zinc-900/40 border border-zinc-800/80 rounded p-3">
-                    <div className="flex items-center justify-between text-[10px] mb-2">
-                      <span className="text-zinc-400 font-bold">
-                        PROFIT TRAJECTORY DEVIATION (DAY 0 → DAY {maxDay})
-                      </span>
-                      <div className="flex items-center gap-4">
-                        <span className="text-amber-400">
-                          --- AI Predicted Line (+{tr.ai_target_pct}%)
-                        </span>
-                        <span className="text-emerald-400">
-                          — Actual Market Line ({tr.actual_return_pct}%)
-                        </span>
-                      </div>
-                    </div>
-
-                    <svg
-                      viewBox="0 0 580 165"
-                      className="w-full h-40 overflow-visible"
-                    >
-                      <line
-                        x1="36"
-                        y1={toY(0)}
-                        x2="556"
-                        y2={toY(0)}
-                        stroke="#3f3f46"
-                        strokeDasharray="3 3"
-                        strokeWidth="1"
-                      />
-                      <text x="4" y={toY(0) + 3} fill="#71717a" fontSize="9">
-                        0%
-                      </text>
-                      <text x="4" y={toY(maxY) + 6} fill="#71717a" fontSize="9">
-                        +{Math.round(maxY)}%
-                      </text>
-                      <text x="4" y={toY(minY)} fill="#71717a" fontSize="9">
-                        {Math.round(minY)}%
-                      </text>
-
-                      {/* AI Expected Trajectory (Dashed Amber) */}
-                      <path
-                        d={aiPath}
-                        fill="none"
-                        stroke="#f59e0b"
-                        strokeWidth="2"
-                        strokeDasharray="5 4"
-                      />
-
-                      {/* Actual Market Trajectory (Solid Emerald / Rose) */}
-                      <path
-                        d={actualPath}
-                        fill="none"
-                        stroke={tr.actual_return_pct >= 0 ? "#10b981" : "#f43f5e"}
-                        strokeWidth="2.2"
-                      />
-                    </svg>
-                  </div>
-                )}
-
-                <div className="text-[11px] text-zinc-400 bg-zinc-900/50 px-3 py-2 rounded border-l-2 border-amber-500">
-                  <span className="text-amber-400 font-bold">AI RATIONALE: </span>
-                  {tr.rationale}
-                </div>
-              </div>
+                {preset.label}
+              </button>
             );
           })}
         </div>
-      </>
-    )}
-  </div>
-)}
+      </div>
+
+      {replayError && (
+        <div
+          className="border border-rose-500/50 bg-rose-950/30 text-rose-300 p-3 rounded"
+          style={{ border: "1px solid rgba(244, 63, 94, 0.5)", backgroundColor: "rgba(76, 5, 25, 0.3)", color: "#fda4af", padding: "12px", borderRadius: "6px" }}
+        >
+          ERROR: {replayError}
+        </div>
+      )}
+
+      {replayData && (
+        <>
+          {/* 3-Stage Funnel Telemetry Bar */}
+          <div
+            className="grid grid-cols-2 sm:grid-cols-5 gap-2"
+            style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: "8px" }}
+          >
+            <div style={{ backgroundColor: "#09090b", border: "1px solid #27272a", borderRadius: "6px", padding: "12px" }}>
+              <div style={{ fontSize: "10px", color: "#71717a" }}>REPLAY DATE</div>
+              <div style={{ fontSize: "14px", fontWeight: 700, color: "#fbbf24", marginTop: "2px" }}>{replayData.replay_date}</div>
+              <div style={{ fontSize: "10px", marginTop: "2px", color: replayData.nifty_above_200dma ? "#34d399" : "#fb7185" }}>
+                NIFTY {replayData.nifty_above_200dma ? "> 200-DMA (BULL)" : "< 200-DMA (BEAR)"}
+              </div>
+            </div>
+
+            <div style={{ backgroundColor: "#09090b", border: "1px solid #27272a", borderRadius: "6px", padding: "12px" }}>
+              <div style={{ fontSize: "10px", color: "#71717a" }}>STAGE 0: RAW NEWS</div>
+              <div style={{ fontSize: "14px", fontWeight: 700, color: "#e4e4e7", marginTop: "2px" }}>
+                {replayData.funnel_stats?.stage0_raw_headlines ?? 0}
+              </div>
+              <div style={{ fontSize: "10px", color: "#71717a" }}>Fetched on date</div>
+            </div>
+
+            <div style={{ backgroundColor: "#09090b", border: "1px solid #27272a", borderRadius: "6px", padding: "12px" }}>
+              <div style={{ fontSize: "10px", color: "#71717a" }}>STAGE 1: NOISE CUT</div>
+              <div style={{ fontSize: "14px", fontWeight: 700, color: "#22d3ee", marginTop: "2px" }}>
+                {replayData.funnel_stats?.stage1_after_noise_filter ?? 0}
+              </div>
+              <div style={{ fontSize: "10px", color: "#71717a" }}>Python keyword gate</div>
+            </div>
+
+            <div style={{ backgroundColor: "#09090b", border: "1px solid #27272a", borderRadius: "6px", padding: "12px" }}>
+              <div style={{ fontSize: "10px", color: "#71717a" }}>STAGE 2: GEMINI</div>
+              <div style={{ fontSize: "14px", fontWeight: 700, color: "#c084fc", marginTop: "2px" }}>
+                {replayData.funnel_stats?.stage2_gemini_catalysts ?? 0}
+              </div>
+              <div style={{ fontSize: "10px", color: "#71717a" }}>Material catalysts</div>
+            </div>
+
+            <div style={{ backgroundColor: "#09090b", border: "1px solid #27272a", borderRadius: "6px", padding: "12px" }}>
+              <div style={{ fontSize: "10px", color: "#71717a" }}>STAGE 3: GROQ LOCKS</div>
+              <div style={{ fontSize: "14px", fontWeight: 700, color: "#34d399", marginTop: "2px" }}>
+                {replayData.funnel_stats?.stage3_groq_evaluated ?? 0}
+              </div>
+              <div style={{ fontSize: "10px", color: "#71717a" }}>Horizons calibrated</div>
+            </div>
+          </div>
+
+          {/* CIO Strategy Scorecard Bar (Measures Approved READY Trades Only) */}
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))",
+              gap: "8px",
+              backgroundColor: "rgba(16, 185, 129, 0.05)",
+              border: "1px solid rgba(16, 185, 129, 0.25)",
+              borderRadius: "8px",
+              padding: "12px",
+            }}
+          >
+            <div>
+              <div style={{ fontSize: "10px", color: "#6ee7b7" }}>CIO APPROVED WIN RATE</div>
+              <div style={{ fontSize: "15px", fontWeight: 700, color: "#ffffff", marginTop: "2px" }}>
+                {winRate !== null ? `${winRate}% (${wins}/${activeTrades.length})` : "N/A (0 Buys)"}
+              </div>
+              <div style={{ fontSize: "10px", color: "#71717a" }}>Target benchmark: 80–85%</div>
+            </div>
+
+            <div>
+              <div style={{ fontSize: "10px", color: "#6ee7b7" }}>AVG APPROVED RETURN</div>
+              <div
+                style={{
+                  fontSize: "15px",
+                  fontWeight: 700,
+                  color: Number(avgReturn) >= 0 ? "#34d399" : "#fb7185",
+                  marginTop: "2px",
+                }}
+              >
+                {Number(avgReturn) >= 0 ? "+" : ""}
+                {avgReturn}%
+              </div>
+              <div style={{ fontSize: "10px", color: "#71717a" }}>Across active CIO buys</div>
+            </div>
+
+            <div>
+              <div style={{ fontSize: "10px", color: "#6ee7b7" }}>AVG PROFIT DEVIATION</div>
+              <div
+                style={{
+                  fontSize: "15px",
+                  fontWeight: 700,
+                  color: Number(avgDeviation) >= -5 ? "#22d3ee" : "#fbbf24",
+                  marginTop: "2px",
+                }}
+              >
+                {Number(avgDeviation) >= 0 ? "+" : ""}
+                {avgDeviation}%
+              </div>
+              <div style={{ fontSize: "10px", color: "#71717a" }}>Actual vs AI trajectory</div>
+            </div>
+
+            <div>
+              <div style={{ fontSize: "10px", color: "#6ee7b7" }}>NOISE REJECTION RATE</div>
+              <div style={{ fontSize: "15px", fontWeight: 700, color: "#fcd34d", marginTop: "2px" }}>
+                {filterRate}% ({skippedTrades.length}/{allTrades.length})
+              </div>
+              <div style={{ fontSize: "10px", color: "#71717a" }}>Weak setups blocked</div>
+            </div>
+          </div>
+
+          {/* Collapsible Stage-1 Headline Inspector */}
+          {(replayData.stage1_preview || []).length > 0 && (
+            <details
+              style={{
+                backgroundColor: "#09090b",
+                border: "1px solid #27272a",
+                borderRadius: "6px",
+                padding: "10px 14px",
+              }}
+            >
+              <summary style={{ cursor: "pointer", fontSize: "11px", fontWeight: 700, color: "#a1a1aa" }}>
+                INSPECT STAGE-1 FILTERED ARCHIVE HEADLINES ({replayData.stage1_preview.length} SAMPLE)
+              </summary>
+              <div style={{ marginTop: "8px", display: "flex", flexDirection: "column", gap: "4px" }}>
+                {replayData.stage1_preview.map((item: any, i: number) => (
+                  <div key={i} style={{ fontSize: "11px", color: "#d4d4d8", borderBottom: "1px solid #18181b", paddingBottom: "4px" }}>
+                    <span style={{ color: "#fbbf24", fontWeight: 700 }}>[{item.symbol_hint || "SCAN"}]</span>{" "}
+                    {item.headline}{" "}
+                    <span style={{ color: "#71717a", fontSize: "10px" }}>({item.source})</span>
+                  </div>
+                ))}
+              </div>
+            </details>
+          )}
+
+          {/* SECTION 1: ACTIVE CIO BUY TRADES (FULL TRAJECTORY CARDS) */}
+          <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+            <div style={{ fontSize: "11px", fontWeight: 700, color: "#34d399", letterSpacing: "0.05em" }}>
+              ACTIVE CIO APPROVED TRADES ({activeTrades.length})
+            </div>
+
+            {activeTrades.length === 0 && (
+              <div
+                style={{
+                  backgroundColor: "#09090b",
+                  border: "1px dashed #27272a",
+                  borderRadius: "8px",
+                  padding: "16px",
+                  color: "#a1a1aa",
+                  fontSize: "11px",
+                }}
+              >
+                Zero trades cleared the Stage-3 CIO BUY gate on {replayData.replay_date}. Capital preserved in cash.
+              </div>
+            )}
+
+            {activeTrades.map((tr: any, idx: number) => {
+              const pts: any[] = tr.trajectory_points || [];
+              const maxDay = Math.max(1, ...pts.map((p) => Number(p.day || 0)));
+              const slPct = tr.entry_price > 0 ? ((tr.ai_stop_loss - tr.entry_price) / tr.entry_price) * 100 : -8;
+              const tgtPct = Number(tr.ai_target_pct || 16);
+
+              const allVals = [
+                slPct,
+                tgtPct,
+                ...pts.flatMap((p) => [Number(p.ai_expected_pct || 0), Number(p.actual_pct || 0)]),
+              ];
+              const minY = Math.min(-10, ...allVals);
+              const maxY = Math.max(15, ...allVals);
+              const rangeY = Math.max(1, maxY - minY);
+
+              const toX = (d: number) => 42 + (d / maxDay) * 514;
+              const toY = (v: number) => 145 - ((v - minY) / rangeY) * 125;
+
+              const aiPath = pts
+                .map((p, i) => `${i === 0 ? "M" : "L"} ${toX(p.day).toFixed(1)} ${toY(p.ai_expected_pct).toFixed(1)}`)
+                .join(" ");
+              const actualPath = pts
+                .map((p, i) => `${i === 0 ? "M" : "L"} ${toX(p.day).toFixed(1)} ${toY(p.actual_pct).toFixed(1)}`)
+                .join(" ");
+
+              const isWin = tr.outcome === "TARGET_HIT";
+              const isSl = tr.outcome === "SL_HIT";
+
+              return (
+                <div
+                  key={`${tr.symbol}-${idx}`}
+                  style={{
+                    backgroundColor: "#09090b",
+                    border: isWin
+                      ? "1px solid rgba(16, 185, 129, 0.45)"
+                      : isSl
+                      ? "1px solid rgba(244, 63, 94, 0.45)"
+                      : "1px solid #27272a",
+                    borderRadius: "8px",
+                    padding: "16px",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "12px",
+                  }}
+                >
+                  {/* Top Row: Symbol, Verdict, Outcome Badge */}
+                  <div
+                    style={{
+                      display: "flex",
+                      flexWrap: "wrap",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: "8px",
+                      borderBottom: "1px solid #27272a",
+                      paddingBottom: "10px",
+                    }}
+                  >
+                    <div>
+                      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px" }}>
+                        <span style={{ fontSize: "16px", fontWeight: 700, color: "#ffffff" }}>{tr.symbol}</span>
+                        <span
+                          style={{
+                            padding: "2px 8px",
+                            fontSize: "10px",
+                            borderRadius: "4px",
+                            backgroundColor: "rgba(245, 158, 11, 0.2)",
+                            color: "#fcd34d",
+                            border: "1px solid rgba(245, 158, 11, 0.35)",
+                          }}
+                        >
+                          AI HORIZON: {tr.ai_horizon}
+                        </span>
+                        <span
+                          style={{
+                            padding: "2px 8px",
+                            fontSize: "10px",
+                            fontWeight: 700,
+                            borderRadius: "4px",
+                            backgroundColor: "rgba(16, 185, 129, 0.2)",
+                            color: "#6ee7b7",
+                            border: "1px solid rgba(16, 185, 129, 0.4)",
+                          }}
+                        >
+                          ✓ CIO BUY (READY)
+                        </span>
+                        <span
+                          style={{
+                            padding: "2px 8px",
+                            fontSize: "10px",
+                            borderRadius: "4px",
+                            backgroundColor: "#27272a",
+                            color: "#d4d4d8",
+                          }}
+                        >
+                          CONF: {tr.confidence}/100
+                        </span>
+                      </div>
+                      <p style={{ fontSize: "11px", color: "#a1a1aa", marginTop: "6px" }}>{tr.headline}</p>
+                    </div>
+
+                    <div style={{ textAlign: "right" }}>
+                      <span
+                        style={{
+                          padding: "4px 10px",
+                          fontSize: "11px",
+                          fontWeight: 700,
+                          borderRadius: "4px",
+                          backgroundColor: isWin
+                            ? "rgba(6, 78, 59, 0.6)"
+                            : isSl
+                            ? "rgba(76, 5, 25, 0.6)"
+                            : "rgba(120, 53, 15, 0.5)",
+                          color: isWin ? "#34d399" : isSl ? "#fb7185" : "#fcd34d",
+                          border: isWin
+                            ? "1px solid rgba(16, 185, 129, 0.4)"
+                            : isSl
+                            ? "1px solid rgba(244, 63, 94, 0.4)"
+                            : "1px solid rgba(245, 158, 11, 0.4)",
+                        }}
+                      >
+                        {tr.outcome} ({tr.exit_date})
+                      </span>
+                      <div style={{ fontSize: "10px", color: "#71717a", marginTop: "4px" }}>Engine: {tr.engine}</div>
+                    </div>
+                  </div>
+
+                  {/* Price & Deviation Metrics Grid */}
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))", gap: "8px", fontSize: "11px" }}>
+                    <div style={{ backgroundColor: "rgba(24, 24, 27, 0.8)", padding: "8px", borderRadius: "6px" }}>
+                      <span style={{ color: "#71717a", display: "block", fontSize: "10px" }}>ENTRY ({replayData.replay_date})</span>
+                      <span style={{ fontWeight: 700, color: "#ffffff" }}>₹{tr.entry_price}</span>
+                    </div>
+                    <div style={{ backgroundColor: "rgba(24, 24, 27, 0.8)", padding: "8px", borderRadius: "6px" }}>
+                      <span style={{ color: "#71717a", display: "block", fontSize: "10px" }}>AI STOP-LOSS</span>
+                      <span style={{ fontWeight: 700, color: "#fb7185" }}>
+                        ₹{tr.ai_stop_loss} ({slPct.toFixed(1)}%)
+                      </span>
+                    </div>
+                    <div style={{ backgroundColor: "rgba(24, 24, 27, 0.8)", padding: "8px", borderRadius: "6px" }}>
+                      <span style={{ color: "#71717a", display: "block", fontSize: "10px" }}>AI TARGET ({tr.ai_horizon})</span>
+                      <span style={{ fontWeight: 700, color: "#fcd34d" }}>
+                        ₹{tr.ai_target_price} (+{tr.ai_target_pct}%)
+                      </span>
+                    </div>
+                    <div style={{ backgroundColor: "rgba(24, 24, 27, 0.8)", padding: "8px", borderRadius: "6px" }}>
+                      <span style={{ color: "#71717a", display: "block", fontSize: "10px" }}>ACTUAL RETURN</span>
+                      <span style={{ fontWeight: 700, color: tr.actual_return_pct >= 0 ? "#34d399" : "#fb7185" }}>
+                        {tr.actual_return_pct >= 0 ? "+" : ""}
+                        {tr.actual_return_pct}% (₹{tr.exit_price})
+                      </span>
+                    </div>
+                    <div style={{ backgroundColor: "rgba(24, 24, 27, 0.8)", padding: "8px", borderRadius: "6px" }}>
+                      <span style={{ color: "#71717a", display: "block", fontSize: "10px" }}>PROFIT DEVIATION</span>
+                      <span style={{ fontWeight: 700, color: tr.profit_line_deviation_pct >= 0 ? "#22d3ee" : "#fb7185" }}>
+                        {tr.profit_line_deviation_pct >= 0 ? "+" : ""}
+                        {tr.profit_line_deviation_pct}%
+                      </span>
+                    </div>
+                    <div style={{ backgroundColor: "rgba(24, 24, 27, 0.8)", padding: "8px", borderRadius: "6px" }}>
+                      <span style={{ color: "#71717a", display: "block", fontSize: "10px" }}>PEAK / DRAWDOWN</span>
+                      <span style={{ fontWeight: 700, color: "#e4e4e7" }}>
+                        +{tr.max_favorable_excursion_pct}% / {tr.max_adverse_excursion_pct}%
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* SVG Trajectory Chart with Target & SL Horizontal Guardrail Lines */}
+                  {pts.length > 1 && (
+                    <div
+                      style={{
+                        backgroundColor: "rgba(24, 24, 27, 0.45)",
+                        border: "1px solid #27272a",
+                        borderRadius: "6px",
+                        padding: "12px",
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: "flex",
+                          flexWrap: "wrap",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          fontSize: "10px",
+                          marginBottom: "8px",
+                          gap: "8px",
+                        }}
+                      >
+                        <span style={{ color: "#a1a1aa", fontWeight: 700 }}>
+                          PROFIT TRAJECTORY DEVIATION (DAY 0 → DAY {maxDay})
+                        </span>
+                        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "12px" }}>
+                          <span style={{ color: "#34d399" }}>┄ Target (+{tgtPct}%)</span>
+                          <span style={{ color: "#fb7185" }}>┄ SL ({slPct.toFixed(1)}%)</span>
+                          <span style={{ color: "#f59e0b" }}>--- AI Slope</span>
+                          <span style={{ color: tr.actual_return_pct >= 0 ? "#10b981" : "#f43f5e" }}>
+                            — Actual ({tr.actual_return_pct}%)
+                          </span>
+                        </div>
+                      </div>
+
+                      <svg viewBox="0 0 580 165" style={{ width: "100%", height: "160px", overflow: "visible" }}>
+                        {/* Target Ceiling Line */}
+                        <line
+                          x1="42"
+                          y1={toY(tgtPct)}
+                          x2="556"
+                          y2={toY(tgtPct)}
+                          stroke="#10b981"
+                          strokeOpacity="0.45"
+                          strokeDasharray="2 4"
+                          strokeWidth="1"
+                        />
+                        <text x="4" y={toY(tgtPct) + 3} fill="#10b981" fontSize="9">
+                          +{Math.round(tgtPct)}%
+                        </text>
+
+                        {/* 0% Baseline */}
+                        <line
+                          x1="42"
+                          y1={toY(0)}
+                          x2="556"
+                          y2={toY(0)}
+                          stroke="#52525b"
+                          strokeDasharray="3 3"
+                          strokeWidth="1"
+                        />
+                        <text x="4" y={toY(0) + 3} fill="#71717a" fontSize="9">
+                          0%
+                        </text>
+
+                        {/* Stop-Loss Floor Line */}
+                        <line
+                          x1="42"
+                          y1={toY(slPct)}
+                          x2="556"
+                          y2={toY(slPct)}
+                          stroke="#f43f5e"
+                          strokeOpacity="0.45"
+                          strokeDasharray="2 4"
+                          strokeWidth="1"
+                        />
+                        <text x="4" y={toY(slPct) + 3} fill="#f43f5e" fontSize="9">
+                          {Math.round(slPct)}%
+                        </text>
+
+                        {/* AI Expected Trajectory (Dashed Amber) */}
+                        <path d={aiPath} fill="none" stroke="#f59e0b" strokeWidth="2" strokeDasharray="5 4" />
+
+                        {/* Actual Market Trajectory (Solid Emerald / Rose) */}
+                        <path
+                          d={actualPath}
+                          fill="none"
+                          stroke={tr.actual_return_pct >= 0 ? "#10b981" : "#f43f5e"}
+                          strokeWidth="2.3"
+                        />
+                      </svg>
+                    </div>
+                  )}
+
+                  <div
+                    style={{
+                      fontSize: "11px",
+                      color: "#d4d4d8",
+                      backgroundColor: "rgba(24, 24, 27, 0.6)",
+                      padding: "8px 12px",
+                      borderRadius: "6px",
+                      borderLeft: "2px solid #f59e0b",
+                    }}
+                  >
+                    <span style={{ color: "#fbbf24", fontWeight: 700 }}>AI RATIONALE: </span>
+                    {tr.rationale}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* SECTION 2: COMPACT CIO SKIPPED AUDITS (NO POSITION TAKEN) */}
+          {skippedTrades.length > 0 && (
+            <div style={{ display: "flex", flexDirection: "column", gap: "8px", marginTop: "8px" }}>
+              <div style={{ fontSize: "11px", fontWeight: 700, color: "#71717a", letterSpacing: "0.05em" }}>
+                CIO REJECTED / SKIPPED SETUPS ({skippedTrades.length} — CAPITAL PROTECTED)
+              </div>
+              {skippedTrades.map((tr: any, idx: number) => (
+                <div
+                  key={`skip-${tr.symbol}-${idx}`}
+                  style={{
+                    backgroundColor: "rgba(9, 9, 11, 0.75)",
+                    border: "1px solid #27272a",
+                    borderRadius: "6px",
+                    padding: "10px 12px",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "4px",
+                    opacity: 0.85,
+                  }}
+                >
+                  <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                      <span style={{ fontWeight: 700, color: "#d4d4d8", fontSize: "12px" }}>{tr.symbol}</span>
+                      <span
+                        style={{
+                          padding: "1px 6px",
+                          fontSize: "10px",
+                          fontWeight: 700,
+                          borderRadius: "4px",
+                          backgroundColor: "rgba(244, 63, 94, 0.15)",
+                          color: "#fda4af",
+                          border: "1px solid rgba(244, 63, 94, 0.3)",
+                        }}
+                      >
+                        ✕ CIO SKIP
+                      </span>
+                      <span style={{ fontSize: "10px", color: "#71717a" }}>Entry Ref: ₹{tr.entry_price}</span>
+                    </div>
+                    <span style={{ fontSize: "10px", color: "#71717a" }}>CONF: {tr.confidence}/100</span>
+                  </div>
+                  <div style={{ fontSize: "11px", color: "#a1a1aa" }}>{tr.headline}</div>
+                  <div style={{ fontSize: "10px", color: "#71717a" }}>
+                    <strong style={{ color: "#a1a1aa" }}>Rejection Reason:</strong> {tr.rationale}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+})()}
       </main>
 
       {/* MOBILE BOTTOM DOCK (F1..F9) */}
