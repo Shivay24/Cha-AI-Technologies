@@ -186,11 +186,12 @@ async def _stage2_gemini_triage(target_date: str, candidates: List[Dict[str, Any
     if gemini_key:
         prompt = (
             f"You are Stage-2 Equity News Triage on date {target_date} (Indian NSE/BSE). "
-            f"From these headlines, extract up to 5 concrete stock-specific catalysts with valid NSE tickers. "
+            f"From these headlines, extract up to 5 concrete corporate catalysts (earnings, order wins, M&A, capex, regulatory/court rulings, rating upgrades) with valid NSE tickers. "
+            f"DROP consumer personal-finance advice, product reviews, or generic market wrap-ups. "
             f"CRITICAL: Only select companies that were ALREADY publicly listed on NSE on {target_date} (do NOT pick post-{target_date[:4]} IPOs).\n"
             f"Headlines:\n{json.dumps(candidates, indent=2)}\n\n"
             'Return strictly JSON: {"catalysts": [{"symbol": "NSE_TICKER", "headline": "...", '
-            '"catalyst_type": "Order Win|Earnings|Capex|Corporate Action|Momentum", "materiality_score": 85}]}'
+            '"catalyst_type": "Order Win|Earnings|Capex|Corporate Action|Regulatory", "materiality_score": 85}]}'
         )
         url = f"[https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=](https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=){gemini_key}"
         body = {
