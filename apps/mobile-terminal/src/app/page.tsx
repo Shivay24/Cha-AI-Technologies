@@ -481,7 +481,7 @@ const TERMINAL_CSS = `
   }
 `;
 
-type TabKey = "SCREENER" | "PMS" | "AUDIT" | "VAULT" | "WATCHLIST" | "NEWS" | "ALERTS" | "INSTITUTIONAL" | "RESEARCH";
+type TabKey = "SCREENER" | "PMS" | "AUDIT" | "VAULT" | "WATCHLIST" | "NEWS" | "ALERTS" | "INSTITUTIONAL" | "RESEARCH" | "BACKTEST" ;
 
 export default function ChaAiPmsTechWorkstation() {
   const [authUser, setAuthUser] = useState<{ email: string; full_name: string; role: string; owner_id: string } | null>(null);
@@ -497,7 +497,11 @@ export default function ChaAiPmsTechWorkstation() {
   const [ruleProposals, setRuleProposals] = useState<any[]>([]);
   const [ruleFeedbackInput, setRuleFeedbackInput] = useState("");
   const [ruleProposing, setRuleProposing] = useState(false);
-
+  const [replayDate, setReplayDate] = useState<string>("2019-01-02");
+  const [replayLoading, setReplayLoading] = useState<boolean>(false);
+  const [replayError, setReplayError] = useState<string | null>(null);
+  const [replayData, setReplayData] = useState<any>(null);
+  
   const fetchLiveRulesAndProposals = async () => {
     try {
       const res = await fetch(`${ENGINE_URL}/rules/live`);
@@ -528,6 +532,27 @@ export default function ChaAiPmsTechWorkstation() {
       }
     } finally {
       setRuleProposing(false);
+    }
+  };
+  const runHistoricalReplay = async (customDate?: string) => {
+    const targetDate = (customDate || replayDate || "2019-01-02").trim();
+    setReplayLoading(true);
+    setReplayError(null);
+    try {
+      const res = await fetch(`${ENGINE_URL}/research/replay-day`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ date: targetDate }),
+      });
+      if (!res.ok) {
+        throw new Error(`Replay API failed (${res.status})`);
+      }
+      const json = await res.json();
+      setReplayData(json);
+    } catch (err: any) {
+      setReplayError(err?.message || "Failed to execute historical replay.");
+    } finally {
+      setReplayLoading(false);
     }
   };
 
@@ -2107,6 +2132,8 @@ export default function ChaAiPmsTechWorkstation() {
     { key: "ALERTS", label: `[F7] ALERTS (${totalAlertBadge})`, short: `CIO(${totalAlertBadge})` },
     { key: "INSTITUTIONAL", label: "[F8] INSTITUTIONAL", short: "INST" },
     { key: "RESEARCH", label: `[F9] RESEARCH (${researchData.telemetry.active_trades})`, short: `F9(${researchData.telemetry.active_trades})` },
+    { key: "BACKTEST", label: "[F10] BACKTEST", short: "BTEST" }
+    
   ];
 
   if (authChecking) {
@@ -4279,6 +4306,340 @@ export default function ChaAiPmsTechWorkstation() {
             </div>
           </div>
         )}
+      {activeTab === "BACKTEST" && (
+  <div className="space-y-4 font-mono text-xs text-zinc-200">
+    {/* Header & Date Control Panel */}
+    <div className="border border-zinc-800 bg-zinc-950 p-4 rounded">
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+        <div>
+          <h2 className="text-sm font-bold text-amber-400 tracking-wider">
+            [F10] 7-YEAR POINT-IN-TIME HISTORICAL NEWS REPLAY (2019–2026)
+          </h2>
+          <p className="text-[11px] text-zinc-400 mt-0.5">
+            Zero Look-Ahead Bias • Stage-1 Noise Filter → Stage-2 Gemini Triage → Stage-3 Groq Horizon Lock
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <input
+            type="date"
+            min="2019-01-01"
+            max="2026-11-30"
+            value={replayDate}
+            onChange={(e) => setReplayDate(e.target.value)}
+            className="bg-zinc-900 border border-zinc-700 text-amber-300 px-2.5 py-1.5 rounded text-xs focus:outline-none focus:border-amber-400"
+          />
+          <button
+            onClick={() => runHistoricalReplay()}
+            disabled={replayLoading}
+            className="bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-black font-bold px-3.5 py-1.5 rounded text-xs transition-colors"
+          >
+            {replayLoading ? "REPLAYING..." : "RUN 3-STAGE REPLAY"}
+          </button>
+        </div>
+      </div>
+
+      {/* Quick Market Regime Presets */}
+      <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-zinc-800/80">
+        <span className="text-[10px] text-zinc-500 mr-1">REGIME PRESETS:</span>
+        {[
+          { label: "2 Jan 2019 (Start)", date: "2019-01-02" },
+          { label: "3 Feb 2020 (Pre-Crash)", date: "2020-02-03" },
+          { label: "1 Jun 2020 (Recovery)", date: "2020-06-01" },
+          { label: "1 Apr 2022 (Rate-Hike)", date: "2022-04-01" },
+          { label: "1 Jan 2024 (Bull Run)", date: "2024-01-01" },
+          { label: "1 Apr 2025 (Tariff Reset)", date: "2025-04-01" },
+        ].map((preset) => (
+          <button
+            key={preset.date}
+            onClick={() => {
+              setReplayDate(preset.date);
+              runHistoricalReplay(preset.date);
+            }}
+            className="px-2 py-1 text-[10px] bg-zinc-900 hover:bg-zinc-800 text-zinc-300 border border-zinc-800 rounded"
+          >
+            {preset.label}
+          </button>
+        ))}
+      </div>
+    </div>
+
+    {replayError && (
+      <div className="border border-rose-500/50 bg-rose-950/30 text-rose-300 p-3 rounded">
+        ERROR: {replayError}
+      </div>
+    )}
+
+    {replayData && (
+      <>
+        {/* 3-Stage Funnel Telemetry */}
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+          <div className="border border-zinc-800 bg-zinc-950 p-3 rounded">
+            <div className="text-[10px] text-zinc-500">REPLAY DATE</div>
+            <div className="text-sm font-bold text-amber-400 mt-0.5">
+              {replayData.replay_date}
+            </div>
+            <div
+              className={`text-[10px] mt-0.5 ${
+                replayData.nifty_above_200dma
+                  ? "text-emerald-400"
+                  : "text-rose-400"
+              }`}
+            >
+              NIFTY {replayData.nifty_above_200dma ? "> 200-DMA" : "< 200-DMA"}
+            </div>
+          </div>
+
+          <div className="border border-zinc-800 bg-zinc-950 p-3 rounded">
+            <div className="text-[10px] text-zinc-500">STAGE 0: RAW NEWS</div>
+            <div className="text-sm font-bold text-zinc-200 mt-0.5">
+              {replayData.funnel_stats?.stage0_raw_headlines ?? 0}
+            </div>
+            <div className="text-[10px] text-zinc-500">Fetched on date</div>
+          </div>
+
+          <div className="border border-zinc-800 bg-zinc-950 p-3 rounded">
+            <div className="text-[10px] text-zinc-500">STAGE 1: NOISE CUT</div>
+            <div className="text-sm font-bold text-cyan-400 mt-0.5">
+              {replayData.funnel_stats?.stage1_after_noise_filter ?? 0}
+            </div>
+            <div className="text-[10px] text-zinc-500">Python keyword gate</div>
+          </div>
+
+          <div className="border border-zinc-800 bg-zinc-950 p-3 rounded">
+            <div className="text-[10px] text-zinc-500">STAGE 2: GEMINI</div>
+            <div className="text-sm font-bold text-purple-400 mt-0.5">
+              {replayData.funnel_stats?.stage2_gemini_catalysts ?? 0}
+            </div>
+            <div className="text-[10px] text-zinc-500">Material catalysts</div>
+          </div>
+
+          <div className="border border-zinc-800 bg-zinc-950 p-3 rounded">
+            <div className="text-[10px] text-zinc-500">STAGE 3: GROQ LOCKS</div>
+            <div className="text-sm font-bold text-emerald-400 mt-0.5">
+              {replayData.funnel_stats?.stage3_groq_evaluated ?? 0}
+            </div>
+            <div className="text-[10px] text-zinc-500">Horizons calibrated</div>
+          </div>
+        </div>
+
+        {/* Replayed Trades + AI vs Actual Profit Deviation Charts */}
+        <div className="space-y-4">
+          {(replayData.trades || []).map((tr: any, idx: number) => {
+            const pts: any[] = tr.trajectory_points || [];
+            const maxDay = Math.max(1, ...pts.map((p) => Number(p.day || 0)));
+            const allVals = pts.flatMap((p) => [
+              Number(p.ai_expected_pct || 0),
+              Number(p.actual_pct || 0),
+            ]);
+            const minY = Math.min(-10, ...allVals);
+            const maxY = Math.max(15, ...allVals);
+            const rangeY = Math.max(1, maxY - minY);
+
+            const toX = (d: number) => 36 + (d / maxDay) * 520;
+            const toY = (v: number) => 145 - ((v - minY) / rangeY) * 125;
+
+            const aiPath = pts
+              .map(
+                (p, i) =>
+                  `${i === 0 ? "M" : "L"} ${toX(p.day).toFixed(1)} ${toY(
+                    p.ai_expected_pct
+                  ).toFixed(1)}`
+              )
+              .join(" ");
+            const actualPath = pts
+              .map(
+                (p, i) =>
+                  `${i === 0 ? "M" : "L"} ${toX(p.day).toFixed(1)} ${toY(
+                    p.actual_pct
+                  ).toFixed(1)}`
+              )
+              .join(" ");
+
+            const isWin = tr.outcome === "TARGET_HIT";
+            const isSl = tr.outcome === "SL_HIT";
+
+            return (
+              <div
+                key={`${tr.symbol}-${idx}`}
+                className="border border-zinc-800 bg-zinc-950 p-4 rounded space-y-3"
+              >
+                {/* Top Row: Symbol, Verdict, Outcome Badge */}
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 pb-2.5">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-base font-bold text-white">
+                        {tr.symbol}
+                      </span>
+                      <span className="px-2 py-0.5 text-[10px] rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                        AI HORIZON: {tr.ai_horizon}
+                      </span>
+                      <span className="px-2 py-0.5 text-[10px] rounded bg-zinc-800 text-zinc-300">
+                        CONF: {tr.confidence}/100
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-zinc-400 mt-1">
+                      {tr.headline}
+                    </p>
+                  </div>
+
+                  <div className="text-right">
+                    <span
+                      className={`px-2.5 py-1 text-xs font-bold rounded border ${
+                        isWin
+                          ? "bg-emerald-950/60 text-emerald-400 border-emerald-500/40"
+                          : isSl
+                          ? "bg-rose-950/60 text-rose-400 border-rose-500/40"
+                          : "bg-amber-950/50 text-amber-300 border-amber-500/40"
+                      }`}
+                    >
+                      {tr.outcome} ({tr.exit_date})
+                    </span>
+                    <div className="text-[10px] text-zinc-500 mt-1">
+                      Engine: {tr.engine}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Price & Deviation Metrics Grid */}
+                <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 text-[11px]">
+                  <div className="bg-zinc-900/70 p-2 rounded">
+                    <span className="text-zinc-500 block text-[10px]">
+                      ENTRY ({replayData.replay_date})
+                    </span>
+                    <span className="font-bold text-white">
+                      ₹{tr.entry_price}
+                    </span>
+                  </div>
+                  <div className="bg-zinc-900/70 p-2 rounded">
+                    <span className="text-zinc-500 block text-[10px]">
+                      AI STOP-LOSS
+                    </span>
+                    <span className="font-bold text-rose-400">
+                      ₹{tr.ai_stop_loss}
+                    </span>
+                  </div>
+                  <div className="bg-zinc-900/70 p-2 rounded">
+                    <span className="text-zinc-500 block text-[10px]">
+                      AI TARGET ({tr.ai_horizon})
+                    </span>
+                    <span className="font-bold text-amber-300">
+                      ₹{tr.ai_target_price} (+{tr.ai_target_pct}%)
+                    </span>
+                  </div>
+                  <div className="bg-zinc-900/70 p-2 rounded">
+                    <span className="text-zinc-500 block text-[10px]">
+                      ACTUAL RETURN
+                    </span>
+                    <span
+                      className={`font-bold ${
+                        tr.actual_return_pct >= 0
+                          ? "text-emerald-400"
+                          : "text-rose-400"
+                      }`}
+                    >
+                      {tr.actual_return_pct >= 0 ? "+" : ""}
+                      {tr.actual_return_pct}% (₹{tr.exit_price})
+                    </span>
+                  </div>
+                  <div className="bg-zinc-900/70 p-2 rounded">
+                    <span className="text-zinc-500 block text-[10px]">
+                      PROFIT DEVIATION
+                    </span>
+                    <span
+                      className={`font-bold ${
+                        tr.profit_line_deviation_pct >= 0
+                          ? "text-cyan-400"
+                          : "text-rose-400"
+                      }`}
+                    >
+                      {tr.profit_line_deviation_pct >= 0 ? "+" : ""}
+                      {tr.profit_line_deviation_pct}%
+                    </span>
+                  </div>
+                  <div className="bg-zinc-900/70 p-2 rounded">
+                    <span className="text-zinc-500 block text-[10px]">
+                      PEAK / DRAWDOWN
+                    </span>
+                    <span className="font-bold text-zinc-200">
+                      +{tr.max_favorable_excursion_pct}% /{" "}
+                      {tr.max_adverse_excursion_pct}%
+                    </span>
+                  </div>
+                </div>
+
+                {/* SVG Dual-Line Chart: AI Expected Profit Line vs Actual Market Profit Line */}
+                {pts.length > 1 && (
+                  <div className="bg-zinc-900/40 border border-zinc-800/80 rounded p-3">
+                    <div className="flex items-center justify-between text-[10px] mb-2">
+                      <span className="text-zinc-400 font-bold">
+                        PROFIT TRAJECTORY DEVIATION (DAY 0 → DAY {maxDay})
+                      </span>
+                      <div className="flex items-center gap-4">
+                        <span className="text-amber-400">
+                          --- AI Predicted Line (+{tr.ai_target_pct}%)
+                        </span>
+                        <span className="text-emerald-400">
+                          — Actual Market Line ({tr.actual_return_pct}%)
+                        </span>
+                      </div>
+                    </div>
+
+                    <svg
+                      viewBox="0 0 580 165"
+                      className="w-full h-40 overflow-visible"
+                    >
+                      <line
+                        x1="36"
+                        y1={toY(0)}
+                        x2="556"
+                        y2={toY(0)}
+                        stroke="#3f3f46"
+                        strokeDasharray="3 3"
+                        strokeWidth="1"
+                      />
+                      <text x="4" y={toY(0) + 3} fill="#71717a" fontSize="9">
+                        0%
+                      </text>
+                      <text x="4" y={toY(maxY) + 6} fill="#71717a" fontSize="9">
+                        +{Math.round(maxY)}%
+                      </text>
+                      <text x="4" y={toY(minY)} fill="#71717a" fontSize="9">
+                        {Math.round(minY)}%
+                      </text>
+
+                      {/* AI Expected Trajectory (Dashed Amber) */}
+                      <path
+                        d={aiPath}
+                        fill="none"
+                        stroke="#f59e0b"
+                        strokeWidth="2"
+                        strokeDasharray="5 4"
+                      />
+
+                      {/* Actual Market Trajectory (Solid Emerald / Rose) */}
+                      <path
+                        d={actualPath}
+                        fill="none"
+                        stroke={tr.actual_return_pct >= 0 ? "#10b981" : "#f43f5e"}
+                        strokeWidth="2.2"
+                      />
+                    </svg>
+                  </div>
+                )}
+
+                <div className="text-[11px] text-zinc-400 bg-zinc-900/50 px-3 py-2 rounded border-l-2 border-amber-500">
+                  <span className="text-amber-400 font-bold">AI RATIONALE: </span>
+                  {tr.rationale}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </>
+    )}
+  </div>
+)}
       </main>
 
       {/* MOBILE BOTTOM DOCK (F1..F9) */}
