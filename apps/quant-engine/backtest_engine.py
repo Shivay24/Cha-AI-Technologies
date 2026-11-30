@@ -229,18 +229,9 @@ async def _stage2_gemini_triage(target_date: str, candidates: List[Dict[str, Any
 
 async def _fetch_10y_ohlc(symbol: str, anchor_date: str = "2023-01-01") -> List[Dict[str, Any]]:
     yf_sym = symbol if symbol.startswith("^") else f"{symbol.replace('.NS', '').strip().upper()}.NS"
-    try:
-        dt = datetime.strptime(anchor_date, "%Y-%m-%d")
-    except Exception:
-        dt = datetime(2023, 1, 1)
-
-    p1 = int((dt - timedelta(days=320)).timestamp())
-    p2 = int(min(datetime.utcnow(), dt + timedelta(days=400)).timestamp())
-
     urls = [
-        f"[https://query1.finance.yahoo.com/v8/finance/chart/](https://query1.finance.yahoo.com/v8/finance/chart/){yf_sym}?period1={p1}&period2={p2}&interval=1d",
-        f"[https://query2.finance.yahoo.com/v8/finance/chart/](https://query2.finance.yahoo.com/v8/finance/chart/){yf_sym}?period1={p1}&period2={p2}&interval=1d",
-        f"[https://query1.finance.yahoo.com/v8/finance/chart/](https://query1.finance.yahoo.com/v8/finance/chart/){yf_sym}?range=10y&interval=1d",
+        f"https://query1.finance.yahoo.com/v8/finance/chart/{yf_sym}?range=10y&interval=1d",
+        f"https://query2.finance.yahoo.com/v8/finance/chart/{yf_sym}?range=max&interval=1d",
     ]
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
@@ -251,7 +242,7 @@ async def _fetch_10y_ohlc(symbol: str, anchor_date: str = "2023-01-01") -> List[
             async with httpx.AsyncClient(timeout=15.0, http2=False) as client:
                 resp = await client.get(url, headers=headers)
                 if resp.status_code != 200:
-                    await asyncio.sleep(0.35)
+                    await asyncio.sleep(0.3)
                     continue
                 res = resp.json().get("chart", {}).get("result", [])
                 if not res:
@@ -275,10 +266,9 @@ async def _fetch_10y_ohlc(symbol: str, anchor_date: str = "2023-01-01") -> List[
                 if bars:
                     return bars
         except Exception:
-            await asyncio.sleep(0.35)
+            await asyncio.sleep(0.3)
             continue
     return []
-
 
 async def _stage3_groq_horizon_audit(
     symbol: str,
@@ -463,21 +453,23 @@ async def run_single_day_news_replay(
         if norm_sym and norm_sym not in ("UNKNOWN", "NONE", "N/A"):
             primary_catalysts.append({**c, "symbol": norm_sym})
 
-    backup_pool = seed_symbols or ["RELIANCE", "TCS", "INFY", "HDFCBANK", "ICICIBANK", "LT"]
+    backup_pool = seed_symbols or [
+        "RELIANCE", "TCS", "INFY", "HDFCBANK", "ICICIBANK", "LT", "BAJFINANCE", "TITAN"
+    ]
     existing_syms = {c["symbol"] for c in primary_catalysts}
-    needed = max(0, 4 - len(primary_catalysts))
     backup_catalysts = [
         {
             "symbol": sym,
-            "headline": f"[{target_date}] Historical NSE benchmark flow & breakout audit for {sym}",
+            "headline": f"[{target_date}] Historical NSE universe catalyst & institutional flow audit for {sym}",
             "catalyst_type": "Benchmark Check",
             "materiality_score": 72,
         }
         for sym in backup_pool
         if sym not in existing_syms
-    ][:needed]
+    ]
 
-    all_candidates = (primary_catalysts + backup_catalysts)[:4]
+    # Keep up to 8 candidates so if 1-2 tickers lack pre-2019 OHLC, Groq still gets 4 valid stocks
+    all_candidates = (primary_catalysts + backup_catalysts)[:8]
     syms_to_fetch = list(dict.fromkeys(["^NSEI"] + [c["symbol"] for c in all_candidates]))
 
     bars_map: Dict[str, List[Dict[str, Any]]] = {}
