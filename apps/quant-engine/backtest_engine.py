@@ -49,6 +49,25 @@ SYMBOL_KEYWORDS: Dict[str, List[str]] = {
     "BAJFINANCE": ["bajaj finance"],
 }
 
+LEGACY_TICKER_MAP: Dict[str, str] = {
+    "L&T": "LT",
+    "LARSEN": "LT",
+    "MINDTREE": "LTIM",
+    "LTI": "LTIM",
+    "HDFC": "HDFCBANK",
+    "IDFCFIRST": "IDFCFIRSTB",
+    "ANGELBROKING": "ANGELONE",
+    "MOTHERSUMI": "MOTHERSON",
+    "TATAGLOBAL": "TATACONSUM",
+    "CADILAHC": "ZYDUSLIFE",
+    "INFRATEL": "INDUSTOWER",
+}
+
+
+def _normalize_nse_symbol(raw_sym: str) -> str:
+    clean = str(raw_sym or "").replace(".NS", "").replace(".BO", "").strip().upper()
+    return LEGACY_TICKER_MAP.get(clean, clean)
+
 
 def _parse_json_safe(raw: str) -> Dict[str, Any]:
     cleaned = (raw or "").strip()
@@ -88,10 +107,10 @@ async def _fetch_historical_day_headlines(target_date: str) -> List[Dict[str, st
     seen_titles = set()
 
     rss_urls = [
-        f"https://news.google.com/rss/search?q={urllib.parse.quote(f'NSE BSE stocks {month_year}')}&hl=en-IN&gl=IN&ceid=IN:en",
-        f"https://news.google.com/rss/search?q={urllib.parse.quote(f'India quarterly results profit order {month_year}')}&hl=en-IN&gl=IN&ceid=IN:en",
-        f"https://news.google.com/rss/search?q={urllib.parse.quote(f'Sensex Nifty corporate {year_str} after:{d_after} before:{d_before}')}&hl=en-IN&gl=IN&ceid=IN:en",
-        f"https://www.bing.com/news/search?q={urllib.parse.quote(f'NSE BSE India stocks {month_year}')}&format=rss",
+        f"[https://news.google.com/rss/search?q=](https://news.google.com/rss/search?q=){urllib.parse.quote(f'NSE BSE stocks {month_year}')}&hl=en-IN&gl=IN&ceid=IN:en",
+        f"[https://news.google.com/rss/search?q=](https://news.google.com/rss/search?q=){urllib.parse.quote(f'India quarterly results profit order {month_year}')}&hl=en-IN&gl=IN&ceid=IN:en",
+        f"[https://news.google.com/rss/search?q=](https://news.google.com/rss/search?q=){urllib.parse.quote(f'Sensex Nifty corporate {year_str} after:{d_after} before:{d_before}')}&hl=en-IN&gl=IN&ceid=IN:en",
+        f"[https://www.bing.com/news/search?q=](https://www.bing.com/news/search?q=){urllib.parse.quote(f'NSE BSE India stocks {month_year}')}&format=rss",
     ]
 
     async with httpx.AsyncClient(timeout=15.0, http2=False, follow_redirects=True) as client:
@@ -132,6 +151,7 @@ async def _fetch_historical_day_headlines(target_date: str) -> List[Dict[str, st
                 continue
 
     return raw_items
+
 
 def _stage1_python_noise_filter(raw_items: List[Dict[str, str]]) -> List[Dict[str, str]]:
     """
@@ -219,9 +239,9 @@ async def _fetch_10y_ohlc(symbol: str, anchor_date: str = "2023-01-01") -> List[
     p2 = int(min(datetime.utcnow(), dt + timedelta(days=400)).timestamp())
 
     urls = [
-        f"https://query1.finance.yahoo.com/v8/finance/chart/{yf_sym}?period1={p1}&period2={p2}&interval=1d",
-        f"https://query2.finance.yahoo.com/v8/finance/chart/{yf_sym}?period1={p1}&period2={p2}&interval=1d",
-        f"https://query1.finance.yahoo.com/v8/finance/chart/{yf_sym}?range=10y&interval=1d",
+        f"[https://query1.finance.yahoo.com/v8/finance/chart/](https://query1.finance.yahoo.com/v8/finance/chart/){yf_sym}?period1={p1}&period2={p2}&interval=1d",
+        f"[https://query2.finance.yahoo.com/v8/finance/chart/](https://query2.finance.yahoo.com/v8/finance/chart/){yf_sym}?period1={p1}&period2={p2}&interval=1d",
+        f"[https://query1.finance.yahoo.com/v8/finance/chart/](https://query1.finance.yahoo.com/v8/finance/chart/){yf_sym}?range=10y&interval=1d",
     ]
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
@@ -259,6 +279,7 @@ async def _fetch_10y_ohlc(symbol: str, anchor_date: str = "2023-01-01") -> List[
             await asyncio.sleep(0.35)
             continue
     return []
+
 
 async def _stage3_groq_horizon_audit(
     symbol: str,
@@ -437,21 +458,32 @@ async def run_single_day_news_replay(
     stage1_filtered = _stage1_python_noise_filter(raw_headlines)
     stage2_catalysts = await _stage2_gemini_triage(target_date, stage1_filtered)
 
-    if len(stage2_catalysts) < 2:
-        fallback_pool = seed_symbols or ["RELIANCE", "TCS", "INFY", "TRENT", "BEL", "ICICIBANK", "CDSL", "LT"]
-        existing_syms = {c["symbol"] for c in stage2_catalysts}
-        for sym in fallback_pool:
-            if sym not in existing_syms and len(stage2_catalysts) < 4:
-                stage2_catalysts.append({
-                    "symbol": sym,
-                    "headline": f"[{target_date}] Historical NSE universe catalyst & institutional flow check for {sym}",
-                    "catalyst_type": "Universe Replay",
-                    "materiality_score": 74,
-                })
+    primary_catalysts = []
+    for c in stage2_catalysts:
+        norm_sym = _normalize_nse_symbol(c.get("symbol", ""))
+        if norm_sym and norm_sym not in ("UNKNOWN", "NONE", "N/A"):
+            primary_catalysts.append({**c, "symbol": norm_sym})
 
-    syms_to_fetch = list(dict.fromkeys(["^NSEI"] + [c["symbol"].upper() for c in stage2_catalysts]))
-    ohlc_results = await asyncio.gather(*[_fetch_10y_ohlc(s) for s in syms_to_fetch])
-    bars_map = {syms_to_fetch[i]: ohlc_results[i] for i in range(len(syms_to_fetch))}
+    backup_pool = seed_symbols or ["RELIANCE", "TCS", "INFY", "HDFCBANK", "ICICIBANK", "LT"]
+    existing_syms = {c["symbol"] for c in primary_catalysts}
+    backup_catalysts = [
+        {
+            "symbol": sym,
+            "headline": f"[{target_date}] Historical NSE benchmark flow & breakout audit for {sym}",
+            "catalyst_type": "Benchmark Check",
+            "materiality_score": 72,
+        }
+        for sym in backup_pool
+        if sym not in existing_syms
+    ][:3]
+
+    all_candidates = primary_catalysts + backup_catalysts
+    syms_to_fetch = list(dict.fromkeys(["^NSEI"] + [c["symbol"] for c in all_candidates]))
+
+    bars_map: Dict[str, List[Dict[str, Any]]] = {}
+    for sym in syms_to_fetch:
+        bars_map[sym] = await _fetch_10y_ohlc(sym, target_date)
+        await asyncio.sleep(0.15)
 
     nifty_hist = [b for b in (bars_map.get("^NSEI") or []) if b["date"] <= target_date]
     nifty_bullish = True
@@ -459,8 +491,10 @@ async def run_single_day_news_replay(
         nifty_bullish = nifty_hist[-1]["close"] >= (sum(b["close"] for b in nifty_hist[-200:]) / 200.0)
 
     replayed_trades: List[Dict[str, Any]] = []
-    for cat in stage2_catalysts:
-        sym = cat["symbol"].upper()
+    for cat in all_candidates:
+        if len(replayed_trades) >= 4:
+            break
+        sym = cat["symbol"]
         bars = bars_map.get(sym) or []
         hist = [b for b in bars if b["date"] <= target_date]
         if len(hist) < 25:
