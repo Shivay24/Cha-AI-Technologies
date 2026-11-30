@@ -420,17 +420,19 @@ async def run_single_day_news_replay(
         sym = cat["symbol"].upper()
         bars = bars_map.get(sym) or []
         hist = [b for b in bars if b["date"] <= target_date]
-        if len(hist) < 200:
+        if len(hist) < 25:
             continue
 
         cmp_val = hist[-1]["close"]
-        dma_50 = round(sum(b["close"] for b in hist[-50:]) / 50.0, 2)
-        dma_200 = round(sum(b["close"] for b in hist[-200:]) / 200.0, 2)
+        w50 = min(50, len(hist))
+        w200 = min(200, len(hist))
+        w63 = min(63, len(hist))
+        dma_50 = round(sum(b["close"] for b in hist[-w50:]) / w50, 2)
+        dma_200 = round(sum(b["close"] for b in hist[-w200:]) / w200, 2)
         swing_3m = round(
-            ((max(b["high"] for b in hist[-63:]) - min(b["low"] for b in hist[-63:])) / min(b["low"] for b in hist[-63:])) * 100.0,
+            ((max(b["high"] for b in hist[-w63:]) - min(b["low"] for b in hist[-w63:])) / min(b["low"] for b in hist[-w63:])) * 100.0,
             1,
         )
-
         snapshot = {
             "entry_price": cmp_val,
             "dma_50": dma_50,
