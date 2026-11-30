@@ -15,7 +15,7 @@ const getOrCreateDeviceId = (): string => {
   }
   return devId;
 };
-const DEFAULT_OWNER_ID = "00000000-0000-0000-0000-000000000001";
+const activeOwnerId = authUser?.owner_id || DEFAULT_OWNER_ID;
 
 interface StockRow {
   symbol: string;
@@ -1536,7 +1536,7 @@ export default function ChaAiPmsTechWorkstation() {
   const fetchPmsSummary = useCallback(async () => {
     setLoadingPms(true);
     try {
-      const res = await fetch(`${ENGINE_URL}/portfolio/summary?owner_id=${DEFAULT_OWNER_ID}`);
+      const res = await fetch(`${ENGINE_URL}/portfolio/summary?owner_id=${activeOwnerId}`);
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
         throw new Error(err.detail || `HTTP ${res.status}`);
@@ -1788,7 +1788,7 @@ export default function ChaAiPmsTechWorkstation() {
           symbol: stock.symbol,
           financials: stock,
           extra_context: "Run full institutional cash-flow conversion, promoter governance, and margin-of-safety audit.",
-          owner_id: DEFAULT_OWNER_ID,
+          owner_id: activeOwnerId,
         }),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -1857,7 +1857,7 @@ export default function ChaAiPmsTechWorkstation() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          owner_id: DEFAULT_OWNER_ID,
+          owner_id: activeOwnerId,
           symbol: ordSymbol.trim().toUpperCase(),
           quantity: Number(ordQty),
           avg_buy_price: Number(ordBuy),
@@ -1940,7 +1940,7 @@ export default function ChaAiPmsTechWorkstation() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          owner_id: DEFAULT_OWNER_ID,
+          owner_id: activeOwnerId,
           total_corpus_inr: Number(cfgCorpus),
           max_stock_weight_pct: Number(cfgMaxWt),
           risk_per_trade_pct: Number(cfgRisk),
