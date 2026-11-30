@@ -1,6 +1,5 @@
 import type { Metadata } from "next";
 import "./globals.css";
-import BiometricGate from "@/components/BiometricGate";
 
 export const metadata: Metadata = {
   title: "Forensic Terminal",
@@ -18,9 +17,7 @@ export default function RootLayout({
   return (
     <html lang="en" className="dark">
       <body className="bg-[#0A0E17] text-zinc-100 antialiased min-h-screen">
-        <BiometricGate>
-          {children}
-        </BiometricGate>
+        {children}
       </body>
     </html>
   );
