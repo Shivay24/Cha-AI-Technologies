@@ -15,7 +15,6 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 from typing import List, Optional, Dict, Any
 from datetime import datetime, timezone, timedelta
-from backtest_engine import run_7yr_historical_backtest
 from backtest_engine import run_single_day_news_replay
 import os
 import json
@@ -2979,21 +2978,6 @@ async def resolve_rule_proposal(proposal_id: str, req: RuleProposalActionRequest
     )
 
     return {"status": "APPROVED_AND_APPLIED", "proposal_id": proposal_id}
-
-class BacktestRequest(BaseModel):
-    symbols: List[str] = []
-    require_nifty_filter: bool = False
-
-
-@app.post("/research/backtest-7yr")
-async def execute_7yr_backtest(req: BacktestRequest):
-    universe = req.symbols if req.symbols else [
-        "CDSL", "ANGELONE", "FORCEMOT", "SUPREMEIND", "BLUEDART",
-        "ICICIGI", "CAMS", "MOTHERSON", "SHYAMMETL", "TRENT",
-        "BEL", "HAL", "DIXON", "PERSISTENT", "POLYCAB",
-        "KPITTECH", "SOLARINDS", "ABB", "SIEMENS", "CUMMINSIND",
-    ]
-    return await run_7yr_historical_backtest(universe, require_nifty_filter=req.require_nifty_filter)
 
 class SingleDayReplayRequest(BaseModel):
     date: str  # Format: "YYYY-MM-DD", e.g., "2019-01-02"
