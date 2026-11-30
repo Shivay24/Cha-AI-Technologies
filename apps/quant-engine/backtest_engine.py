@@ -74,47 +74,73 @@ def _parse_json_safe(raw: str) -> Dict[str, Any]:
 
 async def _fetch_historical_day_headlines(target_date: str) -> List[Dict[str, str]]:
     """
-    Fetches historical Indian equity headlines around target_date (e.g., 2019-01-02)
-    using Google News RSS date-window queries + GDELT Doc API (zero future leak).
+    Fetches real historical corporate filings from BSE Archive + global financial news from GDELT
+    for the exact target_date (2019 - 2026).
     """
     dt = datetime.strptime(target_date, "%Y-%m-%d")
-    prev_day = (dt - timedelta(days=1)).strftime("%Y-%m-%d")
-    next_day = (dt + timedelta(days=1)).strftime("%Y-%m-%d")
-
-    queries = [
-        f"NSE BSE stock order profit results after:{prev_day} before:{next_day}",
-        f"Indian shares quarterly earnings expansion after:{prev_day} before:{next_day}",
-        f"Nifty Sensex stocks news today after:{prev_day} before:{next_day}",
-    ]
+    bse_date = dt.strftime("%Y%m%d")
+    gdelt_start = dt.strftime("%Y%m%d000000")
+    gdelt_end = dt.strftime("%Y%m%d235959")
 
     raw_items: List[Dict[str, str]] = []
     seen_titles = set()
 
-    async with httpx.AsyncClient(timeout=12.0, http2=False, follow_redirects=True) as client:
-        for q in queries:
-            url = f"[https://news.google.com/rss/search?q=](https://news.google.com/rss/search?q=){urllib.parse.quote(q)}&hl=en-IN&gl=IN&ceid=IN:en"
-            try:
-                resp = await client.get(url, headers={"User-Agent": "Mozilla/5.0"})
-                if resp.status_code != 200:
-                    continue
-                root = ET.fromstring(resp.text)
-                for item in root.findall(".//item")[:25]:
-                    title = (item.findtext("title") or "").strip()
-                    pub = (item.findtext("pubDate") or target_date).strip()
-                    source = (item.findtext("source") or "Historical RSS").strip()
-                    key = title.lower()[:70]
+    async with httpx.AsyncClient(timeout=15.0, http2=False, follow_redirects=True) as client:
+        # 1. BSE Official Historical Corporate Announcements (Works back to 2017)
+        bse_url = (
+            f"https://api.bseindia.com/BseIndiaAPI/api/AnnSubCategoryGetData/w"
+            f"?pageno=1&strCat=-1&strPrevDate={bse_date}&strScrip=&strSearch=P&strToDate={bse_date}&strType=C&subcategory=-1"
+        )
+        bse_headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+            "Referer": "https://www.bseindia.com/",
+            "Origin": "https://www.bseindia.com",
+        }
+        try:
+            resp = await client.get(bse_url, headers=bse_headers)
+            if resp.status_code == 200:
+                table = resp.json().get("Table") or []
+                for row in table[:80]:
+                    comp = (row.get("SLONGNAME") or "").strip()
+                    subj = (row.get("NEWSSUB") or row.get("HEADLINE") or "").strip()
+                    cat = (row.get("CATEGORYNAME") or "Corporate Filing").strip()
+                    headline = f"{comp}: {subj}" if comp else subj
+                    key = headline.lower()[:75]
+                    if headline and key not in seen_titles:
+                        seen_titles.add(key)
+                        raw_items.append({
+                            "headline": headline,
+                            "published_at": target_date,
+                            "source": f"BSE ({cat})",
+                        })
+        except Exception:
+            pass
+
+        # 2. GDELT 2.0 Historical News Archive (Exact Date Window)
+        gdelt_q = urllib.parse.quote('(NSE OR BSE OR "Indian stocks" OR "quarterly profit" OR "order win") sourcecountry:IN')
+        gdelt_url = (
+            f"https://api.gdeltproject.org/api/v2/doc/doc?query={gdelt_q}"
+            f"&mode=artlist&maxrecords=40&format=json&startdatetime={gdelt_start}&enddatetime={gdelt_end}"
+        )
+        try:
+            resp = await client.get(gdelt_url, headers={"User-Agent": "Mozilla/5.0"})
+            if resp.status_code == 200:
+                articles = resp.json().get("articles") or []
+                for art in articles:
+                    title = (art.get("title") or "").strip()
+                    domain = (art.get("domain") or "GDELT Archive").strip()
+                    key = title.lower()[:75]
                     if title and key not in seen_titles:
                         seen_titles.add(key)
                         raw_items.append({
                             "headline": title,
-                            "published_at": pub,
-                            "source": source,
+                            "published_at": target_date,
+                            "source": domain,
                         })
-            except Exception:
-                continue
+        except Exception:
+            pass
 
     return raw_items
-
 
 def _stage1_python_noise_filter(raw_items: List[Dict[str, str]]) -> List[Dict[str, Any]]:
     """
@@ -146,7 +172,7 @@ async def _stage2_gemini_triage(target_date: str, candidates: List[Dict[str, Any
     STAGE 2 (BACKTEST_GEMINI_API_KEY): Filters noise and extracts true stock-specific
     structural catalysts with valid NSE symbols.
     """
-    gemini_key = os.getenv("BACKTEST_GEMINI_API_KEY", "").strip()
+    gemini_key = (os.getenv("BACKTEST_GEMINI_API_KEY") or "").strip()
     if not candidates:
         return []
 
@@ -233,7 +259,7 @@ async def _stage3_groq_horizon_audit(
     STAGE 3 (BACKTEST_GROK_API_KEY -> Groq LPU): Runs point-in-time forensic + technical audit
     using ONLY data available on or before target_date, locking AI horizon, SL, and target price.
     """
-    groq_key = os.getenv("BACKTEST_GROK_API_KEY", "").strip()
+    groq_key = (os.getenv("BACKTEST_GROQ_API_KEY") or os.getenv("BACKTEST_GROK_API_KEY") or "").strip()
     cmp_val = snapshot["entry_price"]
 
     sys_prompt = (
