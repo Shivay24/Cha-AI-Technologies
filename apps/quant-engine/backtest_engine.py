@@ -117,10 +117,11 @@ async def _fetch_historical_day_headlines(target_date: str) -> List[Dict[str, st
             pass
 
         # 2. GDELT 2.0 Historical News Archive (Exact Date Window)
-        gdelt_q = urllib.parse.quote('(NSE OR BSE OR "Indian stocks" OR "quarterly profit" OR "order win") sourcecountry:IN')
+        # 2. GDELT 2.0 Historical News Archive (Simplified reliable query)
+        gdelt_q = urllib.parse.quote('("NSE" OR "BSE" OR "Sensex" OR "Nifty" OR "India stock")')
         gdelt_url = (
             f"https://api.gdeltproject.org/api/v2/doc/doc?query={gdelt_q}"
-            f"&mode=artlist&maxrecords=40&format=json&startdatetime={gdelt_start}&enddatetime={gdelt_end}"
+            f"&mode=artlist&maxrecords=45&format=json&startdatetime={gdelt_start}&enddatetime={gdelt_end}"
         )
         try:
             resp = await client.get(gdelt_url, headers={"User-Agent": "Mozilla/5.0"})
