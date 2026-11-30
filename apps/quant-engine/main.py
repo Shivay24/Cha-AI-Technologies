@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from typing import List, Optional, Dict, Any
 from datetime import datetime, timezone, timedelta
 from backtest_engine import run_7yr_historical_backtest
+from backtest_engine import run_single_day_news_replay
 import os
 import json
 import pandas as pd
@@ -2993,3 +2994,15 @@ async def execute_7yr_backtest(req: BacktestRequest):
         "KPITTECH", "SOLARINDS", "ABB", "SIEMENS", "CUMMINSIND",
     ]
     return await run_7yr_historical_backtest(universe, require_nifty_filter=req.require_nifty_filter)
+
+class SingleDayReplayRequest(BaseModel):
+    date: str  # Format: "YYYY-MM-DD", e.g., "2019-01-02"
+    symbols: List[str] = []
+
+
+@app.post("/research/replay-day")
+async def replay_historical_day(req: SingleDayReplayRequest):
+    return await run_single_day_news_replay(
+        target_date=req.date.strip(),
+        seed_symbols=req.symbols or None,
+    )
