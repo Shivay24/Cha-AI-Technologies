@@ -5,6 +5,8 @@ so live terminal credits remain 100% untouched.
 """
 from __future__ import annotations
 import os
+import io
+import csv
 import json
 import asyncio
 import urllib.parse
@@ -14,40 +16,6 @@ from typing import List, Dict, Any, Optional
 import httpx
 
 HORIZON_DAYS = {"1M": 30, "3M": 90, "6M": 180, "9M": 270, "1Y": 365}
-
-# Core NSE universe mapping for historical news-to-symbol matching
-SYMBOL_KEYWORDS: Dict[str, List[str]] = {
-    "CDSL": ["cdsl", "central depository"],
-    "ANGELONE": ["angel broking", "angel one", "angelone"],
-    "FORCEMOT": ["force motors", "forcemot"],
-    "SUPREMEIND": ["supreme industries", "supremeind"],
-    "BLUEDART": ["blue dart", "bluedart"],
-    "ICICIGI": ["icici lombard", "icicigi"],
-    "CAMS": ["cams", "computer age management"],
-    "MOTHERSON": ["motherson", "samvardhana motherson"],
-    "SHYAMMETL": ["shyam metalics", "shyammetl"],
-    "TRENT": ["trent", "zudio", "westside"],
-    "BEL": ["bharat electronics", "bel order", "bel wins"],
-    "HAL": ["hindustan aeronautics", "hal order", "tejas"],
-    "DIXON": ["dixon technologies", "dixon"],
-    "PERSISTENT": ["persistent systems", "persistent"],
-    "POLYCAB": ["polycab"],
-    "KPITTECH": ["kpit technologies", "kpit"],
-    "SOLARINDS": ["solar industries"],
-    "ABB": ["abb india"],
-    "SIEMENS": ["siemens india", "siemens"],
-    "CUMMINSIND": ["cummins india"],
-    "RELIANCE": ["reliance industries", "jio"],
-    "TCS": ["tcs", "tata consultancy"],
-    "INFY": ["infosys"],
-    "HDFCBANK": ["hdfc bank"],
-    "ICICIBANK": ["icici bank"],
-    "SBIN": ["state bank of india", "sbi"],
-    "TATAMOTORS": ["tata motors"],
-    "SUNPHARMA": ["sun pharma"],
-    "LT": ["larsen & toubro", "l&t"],
-    "BAJFINANCE": ["bajaj finance"],
-}
 
 LEGACY_TICKER_MAP: Dict[str, str] = {
     "L&T": "LT",
@@ -62,6 +30,8 @@ LEGACY_TICKER_MAP: Dict[str, str] = {
     "CADILAHC": "ZYDUSLIFE",
     "INFRATEL": "INDUSTOWER",
 }
+
+_NSE_MASTER_CACHE: Dict[str, Dict[str, str]] = {}
 
 
 def _normalize_nse_symbol(raw_sym: str) -> str:
@@ -84,21 +54,105 @@ def _parse_json_safe(raw: str) -> Dict[str, Any]:
         raise
 
 
-def _match_symbol_hint(headline: str) -> str:
+def _parse_nse_listing_date(raw_date: str) -> Optional[str]:
+    if not raw_date:
+        return None
+    for fmt in ("%d-%b-%Y", "%d-%B-%Y", "%Y-%m-%d", "%d/%m/%Y"):
+        try:
+            return datetime.strptime(raw_date.strip(), fmt).strftime("%Y-%m-%d")
+        except Exception:
+            continue
+    return None
+
+
+async def _load_nse_master_universe() -> Dict[str, Dict[str, str]]:
+    """
+    Auto-loads all 2,000+ NSE listed equities with company names & listing dates
+    from NSE's official EQUITY_L.csv and caches it in memory.
+    """
+    global _NSE_MASTER_CACHE
+    if _NSE_MASTER_CACHE:
+        return _NSE_MASTER_CACHE
+
+    url = "[https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv](https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv)"
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "Referer": "[https://www.nseindia.com/](https://www.nseindia.com/)",
+    }
+    try:
+        async with httpx.AsyncClient(timeout=15.0, http2=False) as client:
+            resp = await client.get(url, headers=headers)
+            if resp.status_code == 200 and "SYMBOL" in resp.text:
+                reader = csv.DictReader(io.StringIO(resp.text))
+                universe: Dict[str, Dict[str, str]] = {}
+                for row in reader:
+                    sym = (row.get("SYMBOL") or "").strip().upper()
+                    name = (row.get("NAME OF COMPANY") or "").strip()
+                    list_dt = _parse_nse_listing_date(row.get("DATE OF LISTING") or "")
+                    if sym and name:
+                        clean_name = (
+                            name.lower()
+                            .replace(" limited", "")
+                            .replace(" ltd.", "")
+                            .replace(" ltd", "")
+                            .replace("(india)", "")
+                            .strip()
+                        )
+                        universe[sym] = {
+                            "name": name,
+                            "clean_name": clean_name,
+                            "listing_date": list_dt or "1995-01-01",
+                        }
+                _NSE_MASTER_CACHE = universe
+    except Exception:
+        pass
+    return _NSE_MASTER_CACHE
+
+
+def _match_symbol_from_universe(
+    headline: str, universe: Dict[str, Dict[str, str]], target_date: str
+) -> str:
     low = f" {headline.lower()} "
-    # Prevent Reliance Infra / Power / Capital from falsely matching Reliance Industries
-    if "reliance infra" in low or "reliance power" in low or "reliance capital" in low or "rcom" in low:
+    if any(bad in low for bad in ("reliance infra", "reliance power", "reliance capital", "rcom")):
         return "UNKNOWN"
-    for sym, kws in SYMBOL_KEYWORDS.items():
-        if f" {sym.lower()} " in low or any(kw in low for kw in kws):
-            return sym
+
+    # Match against 2,000+ official NSE company names listed on or before target_date
+    best_sym = "UNKNOWN"
+    best_len = 0
+    for sym, meta in universe.items():
+        if meta.get("listing_date", "1995-01-01") > target_date:
+            continue
+        cname = meta.get("clean_name", "")
+        if len(cname) >= 5 and f" {cname} " in low and len(cname) > best_len:
+            best_sym = sym
+            best_len = len(cname)
+        elif len(sym) >= 3 and f" {sym.lower()} " in low and len(sym) > best_len:
+            best_sym = sym
+            best_len = len(sym)
+    return best_sym
+
+
+async def _resolve_ticker_via_yahoo(company_query: str) -> str:
+    url = f"[https://query1.finance.yahoo.com/v1/finance/search?q=](https://query1.finance.yahoo.com/v1/finance/search?q=){urllib.parse.quote(company_query)}&quotesCount=5&newsCount=0"
+    try:
+        async with httpx.AsyncClient(timeout=8.0, http2=False) as client:
+            resp = await client.get(url, headers={"User-Agent": "Mozilla/5.0"})
+            if resp.status_code == 200:
+                for q in resp.json().get("quotes") or []:
+                    sym = str(q.get("symbol") or "")
+                    if sym.endswith(".NS"):
+                        return _normalize_nse_symbol(sym)
+    except Exception:
+        pass
     return "UNKNOWN"
 
 
-async def _fetch_historical_day_headlines(target_date: str) -> List[Dict[str, str]]:
+async def _fetch_historical_day_headlines(
+    target_date: str, universe: Dict[str, Dict[str, str]]
+) -> List[Dict[str, str]]:
     """
     Fetches historical Indian corporate & equity headlines (2019–2026) via
-    publisher-scoped Google News Archive RSS windows and Bing News RSS.
+    publisher-scoped Google News Archive RSS windows.
     """
     dt = datetime.strptime(target_date, "%Y-%m-%d")
     month_year = dt.strftime("%B %Y")
@@ -123,7 +177,7 @@ async def _fetch_historical_day_headlines(target_date: str) -> List[Dict[str, st
     async with httpx.AsyncClient(timeout=15.0, http2=False, follow_redirects=True) as client:
         for q in queries:
             encoded_q = urllib.parse.quote_plus(q)
-            rss_url = f"https://news.google.com/rss/search?q={encoded_q}&hl=en-IN&gl=IN&ceid=IN:en"
+            rss_url = f"[https://news.google.com/rss/search?q=](https://news.google.com/rss/search?q=){encoded_q}&hl=en-IN&gl=IN&ceid=IN:en"
             try:
                 resp = await client.get(rss_url, headers=headers)
                 if resp.status_code == 200 and "<item>" in resp.text:
@@ -147,7 +201,9 @@ async def _fetch_historical_day_headlines(target_date: str) -> List[Dict[str, st
                                     "headline": clean_title,
                                     "published_at": target_date,
                                     "source": src_name,
-                                    "symbol_hint": _match_symbol_hint(clean_title),
+                                    "symbol_hint": _match_symbol_from_universe(
+                                        clean_title, universe, target_date
+                                    ),
                                 }
                             )
                 await asyncio.sleep(0.2)
@@ -155,6 +211,7 @@ async def _fetch_historical_day_headlines(target_date: str) -> List[Dict[str, st
                 continue
 
     return raw_items
+
 
 def _stage1_python_noise_filter(raw_items: List[Dict[str, str]]) -> List[Dict[str, str]]:
     """
@@ -178,10 +235,15 @@ def _stage1_python_noise_filter(raw_items: List[Dict[str, str]]) -> List[Dict[st
         filtered.append(item)
     return filtered[:35]
 
-async def _stage2_gemini_triage(target_date: str, candidates: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+
+async def _stage2_gemini_triage(
+    target_date: str,
+    candidates: List[Dict[str, Any]],
+    universe: Dict[str, Dict[str, str]],
+) -> List[Dict[str, Any]]:
     """
     STAGE 2 (BACKTEST_GEMINI_API_KEY): Filters noise and extracts true stock-specific
-    structural catalysts with valid NSE symbols.
+    structural catalysts across all 2,000+ NSE symbols.
     """
     gemini_key = (os.getenv("BACKTEST_GEMINI_API_KEY") or os.getenv("GEMINI_API_KEY") or "").strip()
     if not candidates:
@@ -190,11 +252,11 @@ async def _stage2_gemini_triage(target_date: str, candidates: List[Dict[str, Any
     if gemini_key:
         prompt = (
             f"You are Stage-2 Equity News Triage on date {target_date} (Indian NSE/BSE). "
-            f"From these headlines, extract up to 8 concrete corporate catalysts (earnings, order wins, M&A, capex, regulatory/court rulings, broker upgrades) with valid NSE tickers. "
+            f"From these headlines, extract all concrete corporate catalysts (earnings, order wins, M&A, capex, regulatory/court rulings, broker upgrades) up to 8 stocks with valid NSE tickers. "
             f"DROP consumer personal-finance advice, product reviews, or generic market wrap-ups. "
             f"CRITICAL: Only select companies that were ALREADY publicly listed on NSE on {target_date} (do NOT pick post-{target_date[:4]} IPOs).\n"
             f"Headlines:\n{json.dumps(candidates, indent=2)}\n\n"
-            'Return strictly JSON: {"catalysts": [{"symbol": "NSE_TICKER", "headline": "...", '
+            'Return strictly JSON: {"catalysts": [{"symbol": "NSE_TICKER", "company_name": "Company Name", "headline": "...", '
             '"catalyst_type": "Order Win|Earnings|Capex|Corporate Action|Regulatory", "materiality_score": 85}]}'
         )
         body = {
@@ -202,7 +264,7 @@ async def _stage2_gemini_triage(target_date: str, candidates: List[Dict[str, Any
             "generationConfig": {"temperature": 0.0, "responseMimeType": "application/json"},
         }
         for model_name in ("gemini-2.5-flash", "gemini-2.0-flash"):
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={gemini_key}"
+            url = f"[https://generativelanguage.googleapis.com/v1beta/models/](https://generativelanguage.googleapis.com/v1beta/models/){model_name}:generateContent?key={gemini_key}"
             try:
                 async with httpx.AsyncClient(timeout=20.0, http2=False) as client:
                     resp = await client.post(url, json=body)
@@ -210,20 +272,32 @@ async def _stage2_gemini_triage(target_date: str, candidates: List[Dict[str, Any
                         txt = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
                         parsed = _parse_json_safe(txt)
                         cats = parsed.get("catalysts") or []
-                        valid = [
-                            c for c in cats
-                            if c.get("symbol") and str(c["symbol"]).upper() not in ("UNKNOWN", "NONE", "N/A")
-                        ]
-                        if valid:
-                            return valid[:8]
+                        validated: List[Dict[str, Any]] = []
+                        seen_syms = set()
+                        for c in cats:
+                            sym = _normalize_nse_symbol(c.get("symbol", ""))
+                            if sym in ("", "UNKNOWN", "NONE", "N/A") and c.get("company_name"):
+                                sym = await _resolve_ticker_via_yahoo(str(c["company_name"]))
+                            if sym in ("", "UNKNOWN", "NONE", "N/A") or sym in seen_syms:
+                                continue
+                            # Verify against NSE 2,000+ master list listing date if loaded
+                            if universe and sym in universe:
+                                if universe[sym].get("listing_date", "1995-01-01") > target_date:
+                                    continue
+                            seen_syms.add(sym)
+                            validated.append({**c, "symbol": sym})
+                        if validated:
+                            return validated[:8]
             except Exception:
                 continue
 
-    # Keyword-matched real headlines fallback (never invent fake audit headlines if real RSS headlines matched a ticker)
+    # Auto-universe fallback across all 2,000+ NSE names (never invents fake headlines)
     fallback: List[Dict[str, Any]] = []
     seen_syms = set()
     for c in candidates:
-        hint = c.get("symbol_hint") or _match_symbol_hint(c.get("headline", ""))
+        hint = c.get("symbol_hint") or _match_symbol_from_universe(
+            c.get("headline", ""), universe, target_date
+        )
         if hint != "UNKNOWN" and hint not in seen_syms:
             seen_syms.add(hint)
             fallback.append({
@@ -234,11 +308,12 @@ async def _stage2_gemini_triage(target_date: str, candidates: List[Dict[str, Any
             })
     return fallback[:8]
 
+
 async def _fetch_10y_ohlc(symbol: str, anchor_date: str = "2023-01-01") -> List[Dict[str, Any]]:
     yf_sym = symbol if symbol.startswith("^") else f"{symbol.replace('.NS', '').strip().upper()}.NS"
     urls = [
-        f"https://query1.finance.yahoo.com/v8/finance/chart/{yf_sym}?range=10y&interval=1d",
-        f"https://query2.finance.yahoo.com/v8/finance/chart/{yf_sym}?range=max&interval=1d",
+        f"[https://query1.finance.yahoo.com/v8/finance/chart/](https://query1.finance.yahoo.com/v8/finance/chart/){yf_sym}?range=10y&interval=1d",
+        f"[https://query2.finance.yahoo.com/v8/finance/chart/](https://query2.finance.yahoo.com/v8/finance/chart/){yf_sym}?range=max&interval=1d",
     ]
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
@@ -277,6 +352,7 @@ async def _fetch_10y_ohlc(symbol: str, anchor_date: str = "2023-01-01") -> List[
             continue
     return []
 
+
 async def _stage3_groq_horizon_audit(
     symbol: str,
     target_date: str,
@@ -313,7 +389,7 @@ async def _stage3_groq_horizon_audit(
         try:
             async with httpx.AsyncClient(timeout=20.0, http2=False) as client:
                 resp = await client.post(
-                    "https://api.groq.com/openai/v1/chat/completions",
+                    "[https://api.groq.com/openai/v1/chat/completions](https://api.groq.com/openai/v1/chat/completions)",
                     headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
                     json={
                         "model": "openai/gpt-oss-120b",
@@ -367,7 +443,7 @@ async def _stage3_groq_horizon_audit(
     return {
         "verdict": "READY" if snapshot["above_200dma"] else "NOT_READY_YET",
         "recommended_horizon": rec_h,
-        "ai_stop_loss": round(cmp_val * 0.92, 2),
+        "ai_stop_loss": round(cmp_val * 0.90, 2),
         "ai_target_price": round(cmp_val * (1.0 + upside), 2),
         "confidence": 75 if snapshot["above_200dma"] else 55,
         "rationale": "Fallback point-in-time DMA & volatility calibration.",
@@ -461,9 +537,10 @@ async def run_single_day_news_replay(
     """
     Executes the full 3-stage news-to-horizon historical replay for a single chosen date (e.g., '2019-01-02').
     """
-    raw_headlines = await _fetch_historical_day_headlines(target_date)
+    universe = await _load_nse_master_universe()
+    raw_headlines = await _fetch_historical_day_headlines(target_date, universe)
     stage1_filtered = _stage1_python_noise_filter(raw_headlines)
-    stage2_catalysts = await _stage2_gemini_triage(target_date, stage1_filtered)
+    stage2_catalysts = await _stage2_gemini_triage(target_date, stage1_filtered, universe)
 
     primary_catalysts = []
     for c in stage2_catalysts:
@@ -471,23 +548,22 @@ async def run_single_day_news_replay(
         if norm_sym and norm_sym not in ("UNKNOWN", "NONE", "N/A"):
             primary_catalysts.append({**c, "symbol": norm_sym})
 
-    backup_pool = seed_symbols or [
-        "RELIANCE", "TCS", "INFY", "HDFCBANK", "ICICIBANK", "LT", "BAJFINANCE", "TITAN"
-    ]
-    existing_syms = {c["symbol"] for c in primary_catalysts}
-    backup_catalysts = [
-        {
-            "symbol": sym,
-            "headline": f"[{target_date}] Historical NSE universe catalyst & institutional flow audit for {sym}",
-            "catalyst_type": "Benchmark Check",
-            "materiality_score": 72,
-        }
-        for sym in backup_pool
-        if sym not in existing_syms
-    ]
+    # Dynamic candidate selection: evaluate actual catalysts found on date (up to 8);
+    # only fall back to benchmark tickers if zero catalysts were extracted on that date.
+    if primary_catalysts:
+        all_candidates = primary_catalysts[:8]
+    else:
+        backup_pool = seed_symbols or ["RELIANCE", "TCS", "INFY", "HDFCBANK"]
+        all_candidates = [
+            {
+                "symbol": sym,
+                "headline": f"[{target_date}] Historical NSE benchmark flow & breakout audit for {sym}",
+                "catalyst_type": "Benchmark Check",
+                "materiality_score": 72,
+            }
+            for sym in backup_pool[:4]
+        ]
 
-    # Keep up to 8 candidates so if 1-2 tickers lack pre-2019 OHLC, Groq still gets 4 valid stocks
-    all_candidates = (primary_catalysts + backup_catalysts)[:8]
     syms_to_fetch = list(dict.fromkeys(["^NSEI"] + [c["symbol"] for c in all_candidates]))
 
     bars_map: Dict[str, List[Dict[str, Any]]] = {}
@@ -502,7 +578,7 @@ async def run_single_day_news_replay(
 
     replayed_trades: List[Dict[str, Any]] = []
     for cat in all_candidates:
-        if len(replayed_trades) >= 4:
+        if len(replayed_trades) >= 8:
             break
         sym = cat["symbol"]
         bars = bars_map.get(sym) or []
@@ -530,14 +606,6 @@ async def run_single_day_news_replay(
         }
 
         audit = await _stage3_groq_horizon_audit(sym, target_date, cat["headline"], snapshot)
-        deviation = _compute_profit_line_deviation(
-            bars=bars,
-            target_date=target_date,
-            entry_price=cmp_val,
-            stop_loss=audit["ai_stop_loss"],
-            target_price=audit["ai_target_price"],
-            horizon=audit["recommended_horizon"],
-        )
 
         if audit["verdict"] != "READY":
             replayed_trades.append({
@@ -564,6 +632,31 @@ async def run_single_day_news_replay(
                 "trajectory_points": [],
             })
             continue
+
+        deviation = _compute_profit_line_deviation(
+            bars=bars,
+            target_date=target_date,
+            entry_price=cmp_val,
+            stop_loss=audit["ai_stop_loss"],
+            target_price=audit["ai_target_price"],
+            horizon=audit["recommended_horizon"],
+        )
+
+        replayed_trades.append({
+            "symbol": sym,
+            "headline": cat["headline"],
+            "catalyst_type": cat.get("catalyst_type", "Catalyst"),
+            "verdict": audit["verdict"],
+            "confidence": audit["confidence"],
+            "ai_horizon": audit["recommended_horizon"],
+            "entry_price": cmp_val,
+            "ai_stop_loss": audit["ai_stop_loss"],
+            "ai_target_price": audit["ai_target_price"],
+            "rationale": audit["rationale"],
+            "engine": audit["engine"],
+            "nifty_bullish_on_date": nifty_bullish,
+            **deviation,
+        })
 
     return {
         "replay_date": target_date,
