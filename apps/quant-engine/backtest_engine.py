@@ -86,6 +86,9 @@ def _parse_json_safe(raw: str) -> Dict[str, Any]:
 
 def _match_symbol_hint(headline: str) -> str:
     low = f" {headline.lower()} "
+    # Prevent Reliance Infra / Power / Capital from falsely matching Reliance Industries
+    if "reliance infra" in low or "reliance power" in low or "reliance capital" in low or "rcom" in low:
+        return "UNKNOWN"
     for sym, kws in SYMBOL_KEYWORDS.items():
         if f" {sym.lower()} " in low or any(kw in low for kw in kws):
             return sym
@@ -155,24 +158,25 @@ async def _fetch_historical_day_headlines(target_date: str) -> List[Dict[str, st
 
 def _stage1_python_noise_filter(raw_items: List[Dict[str, str]]) -> List[Dict[str, str]]:
     """
-    Stage-1 Python Gate: Drops non-market noise (sports, Bollywood, horoscopes, generic spam)
-    while preserving all corporate announcements, earnings, orders, sector & NSE/BSE stock news.
+    Stage-1 Python Gate: Drops non-market noise AND generic SEO quote/dividend pages
+    while preserving genuine corporate catalysts (earnings, orders, ratings, M&A).
     """
     noise_terms = (
         "horoscope", "astrology", "cricket", "bollywood", "ipl ", "bigg boss",
         "recipe", "weather forecast", "celebrity", "gossip", "lottery",
+        "share price today", "stock price live", "nse/bse updates",
+        "dividend payment details", "performance trends", "share price live",
     )
     filtered: List[Dict[str, str]] = []
     for item in raw_items:
         h = (item.get("headline") or "").strip()
         low = h.lower()
-        if len(h) < 12:
+        if len(h) < 14:
             continue
         if any(bad in low for bad in noise_terms):
             continue
         filtered.append(item)
     return filtered[:35]
-
 
 async def _stage2_gemini_triage(target_date: str, candidates: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """
