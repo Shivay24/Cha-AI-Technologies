@@ -328,12 +328,23 @@ async def _stage3_groq_horizon_audit(
                     rec_h = str(parsed.get("recommended_horizon") or "3M").upper()
                     if rec_h not in HORIZON_DAYS:
                         rec_h = "3M"
+
+                    # Horizon-scaled SL & Target guardrails (prevents tight 5% SL whipsaws on 6M/1Y holds)
+                    min_sl_pct = {"1M": 0.065, "3M": 0.085, "6M": 0.105, "9M": 0.115, "1Y": 0.125}[rec_h]
+                    min_tgt_pct = {"1M": 0.13, "3M": 0.18, "6M": 0.24, "9M": 0.28, "1Y": 0.32}[rec_h]
+
                     sl = float(parsed.get("ai_stop_loss") or 0.0)
                     tgt = float(parsed.get("ai_target_price") or 0.0)
-                    if sl <= 0 or sl >= cmp_val:
-                        sl = round(cmp_val * 0.93, 2)
-                    if tgt <= cmp_val * 1.02:
-                        tgt = round(cmp_val * 1.16, 2)
+
+                    max_allowed_sl = round(cmp_val * (1.0 - min_sl_pct), 2)
+                    min_allowed_sl = round(cmp_val * 0.82, 2)
+                    if sl <= 0 or sl > max_allowed_sl or sl < min_allowed_sl:
+                        sl = max_allowed_sl
+
+                    min_allowed_tgt = round(cmp_val * (1.0 + min_tgt_pct), 2)
+                    if tgt < min_allowed_tgt:
+                        tgt = min_allowed_tgt
+
                     return {
                         "verdict": parsed.get("verdict", "READY"),
                         "recommended_horizon": rec_h,
