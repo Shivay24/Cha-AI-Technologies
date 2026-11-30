@@ -312,8 +312,8 @@ async def _stage2_gemini_triage(
 async def _fetch_10y_ohlc(symbol: str, anchor_date: str = "2023-01-01") -> List[Dict[str, Any]]:
     yf_sym = symbol if symbol.startswith("^") else f"{symbol.replace('.NS', '').strip().upper()}.NS"
     urls = [
-        f"[https://query1.finance.yahoo.com/v8/finance/chart/](https://query1.finance.yahoo.com/v8/finance/chart/){yf_sym}?range=10y&interval=1d",
-        f"[https://query2.finance.yahoo.com/v8/finance/chart/](https://query2.finance.yahoo.com/v8/finance/chart/){yf_sym}?range=max&interval=1d",
+        f"https://query1.finance.yahoo.com/v8/finance/chart/{yf_sym}?range=10y&interval=1d",
+        f"https://query2.finance.yahoo.com/v8/finance/chart/{yf_sym}?range=max&interval=1d",
     ]
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
@@ -350,6 +350,29 @@ async def _fetch_10y_ohlc(symbol: str, anchor_date: str = "2023-01-01") -> List[
         except Exception:
             await asyncio.sleep(0.3)
             continue
+
+    # Stooq free daily CSV fallback if Yahoo Finance throttles cloud IP
+    if not symbol.startswith("^"):
+        clean_sym = symbol.replace(".NS", "").strip().lower()
+        stooq_url = f"https://stooq.com/q/d/l/?s={clean_sym}.in&i=d"
+        try:
+            async with httpx.AsyncClient(timeout=12.0, http2=False) as client:
+                resp = await client.get(stooq_url, headers={"User-Agent": "Mozilla/5.0"})
+                if resp.status_code == 200 and "Date,Open,High,Low,Close" in resp.text:
+                    bars = []
+                    for row in csv.DictReader(io.StringIO(resp.text)):
+                        d = (row.get("Date") or "").strip()
+                        try:
+                            h, l, c = float(row["High"]), float(row["Low"]), float(row["Close"])
+                            if d and c > 0:
+                                bars.append({"date": d, "high": round(h, 2), "low": round(l, 2), "close": round(c, 2)})
+                        except Exception:
+                            continue
+                    if bars:
+                        return bars
+        except Exception:
+            pass
+
     return []
 
 
