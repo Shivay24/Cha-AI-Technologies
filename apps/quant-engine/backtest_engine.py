@@ -537,21 +537,31 @@ async def run_single_day_news_replay(
             horizon=audit["recommended_horizon"],
         )
 
-        replayed_trades.append({
-            "symbol": sym,
-            "headline": cat["headline"],
-            "catalyst_type": cat.get("catalyst_type", "Catalyst"),
-            "verdict": audit["verdict"],
-            "confidence": audit["confidence"],
-            "ai_horizon": audit["recommended_horizon"],
-            "entry_price": cmp_val,
-            "ai_stop_loss": audit["ai_stop_loss"],
-            "ai_target_price": audit["ai_target_price"],
-            "rationale": audit["rationale"],
-            "engine": audit["engine"],
-            "nifty_bullish_on_date": nifty_bullish,
-            **deviation,
-        })
+        if audit["verdict"] != "READY":
+            replayed_trades.append({
+                "symbol": sym,
+                "headline": cat["headline"],
+                "catalyst_type": cat.get("catalyst_type", "Catalyst"),
+                "verdict": audit["verdict"],
+                "confidence": audit["confidence"],
+                "ai_horizon": audit["recommended_horizon"],
+                "entry_price": cmp_val,
+                "ai_stop_loss": 0.0,
+                "ai_target_price": 0.0,
+                "rationale": audit["rationale"],
+                "engine": audit["engine"],
+                "nifty_bullish_on_date": nifty_bullish,
+                "outcome": "SKIPPED_BY_CIO",
+                "exit_date": target_date,
+                "exit_price": cmp_val,
+                "ai_target_pct": 0.0,
+                "actual_return_pct": 0.0,
+                "profit_line_deviation_pct": 0.0,
+                "max_favorable_excursion_pct": 0.0,
+                "max_adverse_excursion_pct": 0.0,
+                "trajectory_points": [],
+            })
+            continue
 
     return {
         "replay_date": target_date,
