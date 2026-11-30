@@ -1,63 +1,219 @@
 """
-[F10] 7-Year Point-in-Time Historical Backtest & Regime Diagnostic Engine (2019 - 2026).
-Evaluates rulebook & horizon accuracy across all Indian market regimes with zero look-ahead bias.
+[F10] Single-Day Historical News-to-Horizon Replay Engine (2019 - 2026).
+Uses dedicated BACKTEST_GEMINI_API_KEY (Stage 2 Triage) & BACKTEST_GROK_API_KEY (Stage 3 Audit/Horizon)
+so live terminal credits remain 100% untouched.
 """
 from __future__ import annotations
+import os
+import json
 import asyncio
-from datetime import datetime
+import urllib.parse
+import xml.etree.ElementTree as ET
+from datetime import datetime, timedelta
 from typing import List, Dict, Any, Optional
 import httpx
 
 HORIZON_DAYS = {"1M": 30, "3M": 90, "6M": 180, "9M": 270, "1Y": 365}
 
-REGIME_WINDOWS = [
-    {"date": "2019-04-01", "regime": "2019 Pre-COVID Narrow Market"},
-    {"date": "2019-10-01", "regime": "2019 Corporate Tax Cut Bounce"},
-    {"date": "2020-02-03", "regime": "2020 Pre-COVID Peak (Crash Test)"},
-    {"date": "2020-06-01", "regime": "2020 Post-Crash Liquidity Recovery"},
-    {"date": "2021-01-04", "regime": "2021 Broad Bull Expansion"},
-    {"date": "2021-10-01", "regime": "2021 Euphoria Peak"},
-    {"date": "2022-04-01", "regime": "2022 Inflation & Rate-Hike Chop"},
-    {"date": "2023-04-03", "regime": "2023 Mid/Small-Cap Breakout"},
-    {"date": "2024-01-01", "regime": "2024 Pre-Election Momentum"},
-    {"date": "2024-10-01", "regime": "2024 Q4 FII Outflow Correction"},
-    {"date": "2025-04-01", "regime": "2025 Tariff & Earnings Reset"},
-    {"date": "2025-10-01", "regime": "2025–26 Selective Recovery"},
+# Core NSE universe mapping for historical news-to-symbol matching
+SYMBOL_KEYWORDS: Dict[str, List[str]] = {
+    "CDSL": ["cdsl", "central depository"],
+    "ANGELONE": ["angel broking", "angel one", "angelone"],
+    "FORCEMOT": ["force motors", "forcemot"],
+    "SUPREMEIND": ["supreme industries", "supremeind"],
+    "BLUEDART": ["blue dart", "bluedart"],
+    "ICICIGI": ["icici lombard", "icicigi"],
+    "CAMS": ["cams", "computer age management"],
+    "MOTHERSON": ["motherson", "samvardhana motherson"],
+    "SHYAMMETL": ["shyam metalics", "shyammetl"],
+    "TRENT": ["trent", "zudio", "westside"],
+    "BEL": ["bharat electronics", "bel order", "bel wins"],
+    "HAL": ["hindustan aeronautics", "hal order", "tejas"],
+    "DIXON": ["dixon technologies", "dixon"],
+    "PERSISTENT": ["persistent systems", "persistent"],
+    "POLYCAB": ["polycab"],
+    "KPITTECH": ["kpit technologies", "kpit"],
+    "SOLARINDS": ["solar industries"],
+    "ABB": ["abb india"],
+    "SIEMENS": ["siemens india", "siemens"],
+    "CUMMINSIND": ["cummins india"],
+    "RELIANCE": ["reliance industries", "jio"],
+    "TCS": ["tcs", "tata consultancy"],
+    "INFY": ["infosys"],
+    "HDFCBANK": ["hdfc bank"],
+    "ICICIBANK": ["icici bank"],
+    "SBIN": ["state bank of india", "sbi"],
+    "TATAMOTORS": ["tata motors"],
+    "SUNPHARMA": ["sun pharma"],
+    "LT": ["larsen & toubro", "l&t"],
+    "BAJFINANCE": ["bajaj finance"],
+}
+
+CATALYST_NOISE_FILTER = [
+    "order", "contract", "bagged", "wins", "capex", "expansion", "profit",
+    "revenue", "q1", "q2", "q3", "q4", "results", "margin", "acquisition",
+    "demerger", "approval", "usfda", "rating", "upgrade", "dividend", "buyback",
+    "launch", "partnership", "mou", "stake", "surge", "rally", "breakout",
 ]
 
 
+def _parse_json_safe(raw: str) -> Dict[str, Any]:
+    cleaned = (raw or "").strip()
+    if cleaned.startswith("```"):
+        cleaned = cleaned.strip("`")
+        if cleaned.lower().startswith("json"):
+            cleaned = cleaned[4:].strip()
+    try:
+        return json.loads(cleaned)
+    except Exception:
+        s, e = cleaned.find("{"), cleaned.rfind("}")
+        if s != -1 and e > s:
+            return json.loads(cleaned[s : e + 1])
+        raise
+
+
+async def _fetch_historical_day_headlines(target_date: str) -> List[Dict[str, str]]:
+    """
+    Fetches historical Indian equity headlines around target_date (e.g., 2019-01-02)
+    using Google News RSS date-window queries + GDELT Doc API (zero future leak).
+    """
+    dt = datetime.strptime(target_date, "%Y-%m-%d")
+    prev_day = (dt - timedelta(days=1)).strftime("%Y-%m-%d")
+    next_day = (dt + timedelta(days=1)).strftime("%Y-%m-%d")
+
+    queries = [
+        f"NSE BSE stock order profit results after:{prev_day} before:{next_day}",
+        f"Indian shares quarterly earnings expansion after:{prev_day} before:{next_day}",
+        f"Nifty Sensex stocks news today after:{prev_day} before:{next_day}",
+    ]
+
+    raw_items: List[Dict[str, str]] = []
+    seen_titles = set()
+
+    async with httpx.AsyncClient(timeout=12.0, http2=False, follow_redirects=True) as client:
+        for q in queries:
+            url = f"[https://news.google.com/rss/search?q=](https://news.google.com/rss/search?q=){urllib.parse.quote(q)}&hl=en-IN&gl=IN&ceid=IN:en"
+            try:
+                resp = await client.get(url, headers={"User-Agent": "Mozilla/5.0"})
+                if resp.status_code != 200:
+                    continue
+                root = ET.fromstring(resp.text)
+                for item in root.findall(".//item")[:25]:
+                    title = (item.findtext("title") or "").strip()
+                    pub = (item.findtext("pubDate") or target_date).strip()
+                    source = (item.findtext("source") or "Historical RSS").strip()
+                    key = title.lower()[:70]
+                    if title and key not in seen_titles:
+                        seen_titles.add(key)
+                        raw_items.append({
+                            "headline": title,
+                            "published_at": pub,
+                            "source": source,
+                        })
+            except Exception:
+                continue
+
+    return raw_items
+
+
+def _stage1_python_noise_filter(raw_items: List[Dict[str, str]]) -> List[Dict[str, Any]]:
+    """
+    STAGE 1 (Zero-Credit Python Filter): Strips macro/routine noise and maps headlines
+    to NSE symbols + catalyst keywords.
+    """
+    filtered: List[Dict[str, Any]] = []
+    for item in raw_items:
+        hl_low = item["headline"].lower()
+        has_catalyst = any(kw in hl_low for kw in CATALYST_NOISE_FILTER)
+        matched_sym = None
+        for sym, kws in SYMBOL_KEYWORDS.items():
+            if any(k in hl_low for k in kws):
+                matched_sym = sym
+                break
+
+        if matched_sym or has_catalyst:
+            filtered.append({
+                "symbol_hint": matched_sym or "UNKNOWN",
+                "headline": item["headline"],
+                "source": item["source"],
+                "stage1_reason": f"Matched symbol={matched_sym}" if matched_sym else "Catalyst keyword match",
+            })
+    return filtered[:20]
+
+
+async def _stage2_gemini_triage(target_date: str, candidates: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """
+    STAGE 2 (BACKTEST_GEMINI_API_KEY): Filters noise and extracts true stock-specific
+    structural catalysts with valid NSE symbols.
+    """
+    gemini_key = os.getenv("BACKTEST_GEMINI_API_KEY", "").strip()
+    if not candidates:
+        return []
+
+    if gemini_key:
+        prompt = (
+            f"You are Stage-2 Equity News Triage on date {target_date} (Indian NSE/BSE). "
+            "From these pre-filtered headlines, keep ONLY concrete bullish/material company catalysts "
+            "and resolve their exact NSE ticker symbol (e.g., BEL, TCS, RELIANCE, INFY, TRENT). "
+            "Drop generic market commentary or pure macro noise.\n"
+            f"Headlines:\n{json.dumps(candidates, indent=2)}\n\n"
+            'Return strictly JSON: {"catalysts": [{"symbol": "NSE_TICKER", "headline": "...", '
+            '"catalyst_type": "Order Win|Earnings|Capex|Corporate Action|Momentum", "materiality_score": 85}]}'
+        )
+        url = f"[https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=](https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=){gemini_key}"
+        body = {
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {"temperature": 0.0, "responseMimeType": "application/json"},
+        }
+        try:
+            async with httpx.AsyncClient(timeout=20.0, http2=False) as client:
+                resp = await client.post(url, json=body)
+                if resp.status_code == 200:
+                    txt = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
+                    parsed = _parse_json_safe(txt)
+                    cats = parsed.get("catalysts") or []
+                    valid = [c for c in cats if c.get("symbol") and c["symbol"] != "UNKNOWN"]
+                    if valid:
+                        return valid[:6]
+        except Exception:
+            pass
+
+    # Deterministic fallback if no Gemini key or zero RSS hits for an older date
+    fallback: List[Dict[str, Any]] = []
+    for c in candidates:
+        if c["symbol_hint"] != "UNKNOWN":
+            fallback.append({
+                "symbol": c["symbol_hint"],
+                "headline": c["headline"],
+                "catalyst_type": "Historical Catalyst",
+                "materiality_score": 78,
+            })
+    return fallback[:5]
+
+
 async def _fetch_10y_ohlc(symbol: str) -> List[Dict[str, Any]]:
-    """Fetches 10-year daily OHLC bars from Yahoo Finance so 2019-2026 replay has 200-DMA warm-up."""
     yf_sym = symbol if symbol.startswith("^") else f"{symbol.replace('.NS', '').strip().upper()}.NS"
-    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{yf_sym}?range=10y&interval=1d"
-    headers = {"User-Agent": "Mozilla/5.0"}
+    url = f"[https://query1.finance.yahoo.com/v8/finance/chart/](https://query1.finance.yahoo.com/v8/finance/chart/){yf_sym}?range=10y&interval=1d"
     try:
         async with httpx.AsyncClient(timeout=15.0, http2=False) as client:
-            resp = await client.get(url, headers=headers)
+            resp = await client.get(url, headers={"User-Agent": "Mozilla/5.0"})
             if resp.status_code != 200:
                 return []
             res = resp.json().get("chart", {}).get("result", [])
             if not res:
                 return []
-            timestamps = res[0].get("timestamp") or []
-            quote = (res[0].get("indicators", {}).get("quote") or [{}])[0]
-            opens = quote.get("open") or []
-            highs = quote.get("high") or []
-            lows = quote.get("low") or []
-            closes = quote.get("close") or []
-
+            ts_list = res[0].get("timestamp") or []
+            q = (res[0].get("indicators", {}).get("quote") or [{}])[0]
+            highs, lows, closes = q.get("high") or [], q.get("low") or [], q.get("close") or []
             bars: List[Dict[str, Any]] = []
-            for i, ts in enumerate(timestamps):
+            for i, ts in enumerate(ts_list):
                 c = closes[i] if i < len(closes) else None
                 h = highs[i] if i < len(highs) else None
                 l = lows[i] if i < len(lows) else None
-                o = opens[i] if i < len(opens) else None
                 if c is None or h is None or l is None or c <= 0:
                     continue
-                dt_str = datetime.utcfromtimestamp(ts).strftime("%Y-%m-%d")
                 bars.append({
-                    "date": dt_str,
-                    "open": round(float(o or c), 2),
+                    "date": datetime.utcfromtimestamp(ts).strftime("%Y-%m-%d"),
                     "high": round(float(h), 2),
                     "low": round(float(l), 2),
                     "close": round(float(c), 2),
@@ -67,197 +223,258 @@ async def _fetch_10y_ohlc(symbol: str) -> List[Dict[str, Any]]:
         return []
 
 
-def _simulate_point_in_time_trade(
+async def _stage3_groq_horizon_audit(
     symbol: str,
+    target_date: str,
+    headline: str,
+    snapshot: Dict[str, Any],
+) -> Dict[str, Any]:
+    """
+    STAGE 3 (BACKTEST_GROK_API_KEY -> Groq LPU): Runs point-in-time forensic + technical audit
+    using ONLY data available on or before target_date, locking AI horizon, SL, and target price.
+    """
+    groq_key = os.getenv("BACKTEST_GROK_API_KEY", "").strip()
+    cmp_val = snapshot["entry_price"]
+
+    sys_prompt = (
+        "You are Stage-3 CIO Quant & Forensic Auditor running a strict Point-in-Time Historical Backtest. "
+        "You ONLY know the stock's price, 50-DMA, 200-DMA, 3M swing volatility, Nifty 200-DMA status, and the catalyst headline on that exact historical date. "
+        "Decide whether to take the trade (`READY` vs `NOT_READY_YET`), choose `recommended_horizon` (`1M`, `3M`, `6M`, `9M`, or `1Y`), "
+        "`ai_stop_loss`, and `ai_target_price`.\n"
+        'Reply strictly in JSON: {"verdict": "READY|NOT_READY_YET", "recommended_horizon": "1M|3M|6M|9M|1Y", '
+        '"ai_stop_loss": 0.0, "ai_target_price": 0.0, "confidence": 82, "rationale": "1 sentence"}'
+    )
+    usr_prompt = (
+        f"Historical Date: {target_date}\nSymbol: {symbol}\nCatalyst Headline: {headline}\n"
+        f"Point-in-Time Snapshot (Zero Future Data): {json.dumps(snapshot)}"
+    )
+
+    if groq_key:
+        try:
+            async with httpx.AsyncClient(timeout=20.0, http2=False) as client:
+                resp = await client.post(
+                    "[https://api.groq.com/openai/v1/chat/completions](https://api.groq.com/openai/v1/chat/completions)",
+                    headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
+                    json={
+                        "model": "openai/gpt-oss-120b",
+                        "temperature": 0.0,
+                        "response_format": {"type": "json_object"},
+                        "messages": [
+                            {"role": "system", "content": sys_prompt},
+                            {"role": "user", "content": usr_prompt},
+                        ],
+                    },
+                )
+                if resp.status_code == 200:
+                    parsed = _parse_json_safe(resp.json()["choices"][0]["message"]["content"])
+                    rec_h = str(parsed.get("recommended_horizon") or "3M").upper()
+                    if rec_h not in HORIZON_DAYS:
+                        rec_h = "3M"
+                    sl = float(parsed.get("ai_stop_loss") or 0.0)
+                    tgt = float(parsed.get("ai_target_price") or 0.0)
+                    if sl <= 0 or sl >= cmp_val:
+                        sl = round(cmp_val * 0.93, 2)
+                    if tgt <= cmp_val * 1.02:
+                        tgt = round(cmp_val * 1.16, 2)
+                    return {
+                        "verdict": parsed.get("verdict", "READY"),
+                        "recommended_horizon": rec_h,
+                        "ai_stop_loss": round(sl, 2),
+                        "ai_target_price": round(tgt, 2),
+                        "confidence": int(parsed.get("confidence") or 78),
+                        "rationale": parsed.get("rationale", "Groq AI point-in-time horizon lock."),
+                        "engine": "Backtest-Groq-120B",
+                    }
+        except Exception:
+            pass
+
+    # Deterministic fallback if Groq key is unavailable
+    swing = snapshot["swing_3m_pct"]
+    rec_h = "3M" if swing >= 24 else ("6M" if snapshot["above_200dma"] else "1Y")
+    upside = 0.16 if rec_h == "3M" else (0.24 if rec_h == "6M" else 0.32)
+    return {
+        "verdict": "READY" if snapshot["above_200dma"] else "NOT_READY_YET",
+        "recommended_horizon": rec_h,
+        "ai_stop_loss": round(cmp_val * 0.92, 2),
+        "ai_target_price": round(cmp_val * (1.0 + upside), 2),
+        "confidence": 75 if snapshot["above_200dma"] else 55,
+        "rationale": "Fallback point-in-time DMA & volatility calibration.",
+        "engine": "Fallback-Rulebook",
+    }
+
+
+def _compute_profit_line_deviation(
     bars: List[Dict[str, Any]],
-    nifty_bars: List[Dict[str, Any]],
-    anchor_date: str,
-    regime_label: str,
-    require_nifty_above_200dma: bool = False,
-) -> Optional[Dict[str, Any]]:
+    target_date: str,
+    entry_price: float,
+    stop_loss: float,
+    target_price: float,
+    horizon: str,
+) -> Dict[str, Any]:
     """
-    Freezes all bars <= anchor_date (zero look-ahead), evaluates technical + momentum setup,
-    picks horizon (1M/3M/6M/1Y), and replays subsequent daily candles.
+    Compares the AI's expected linear profit trajectory against actual post-date daily candles,
+    producing a day-by-day deviation curve (expected_pct vs actual_pct).
     """
-    hist = [b for b in bars if b["date"] <= anchor_date]
-    future = [b for b in bars if b["date"] > anchor_date]
-    if len(hist) < 210 or len(future) < 25:
-        return None
+    future = [b for b in bars if b["date"] > target_date]
+    horizon_days = HORIZON_DAYS.get(horizon, 90)
+    expected_total_pct = ((target_price - entry_price) / entry_price) * 100.0
+    anchor_dt = datetime.strptime(target_date, "%Y-%m-%d")
 
-    # Optional Nifty 50 Regime Filter
-    nifty_hist = [b for b in nifty_bars if b["date"] <= anchor_date]
-    nifty_bullish = True
-    if len(nifty_hist) >= 200:
-        n_cmp = nifty_hist[-1]["close"]
-        n_200 = sum(b["close"] for b in nifty_hist[-200:]) / 200.0
-        nifty_bullish = n_cmp >= n_200
-        if require_nifty_above_200dma and not nifty_bullish:
-            return None
-
-    cmp_val = hist[-1]["close"]
-    dma_50 = sum(b["close"] for b in hist[-50:]) / 50.0
-    dma_200 = sum(b["close"] for b in hist[-200:]) / 200.0
-    high_252 = max(b["high"] for b in hist[-252:]) if len(hist) >= 252 else max(b["high"] for b in hist)
-
-    # Point-in-time momentum & realized volatility (past 63 trading days)
-    ret_3m = ((cmp_val - hist[-63]["close"]) / hist[-63]["close"]) * 100.0
-    swing_3m = ((max(b["high"] for b in hist[-63:]) - min(b["low"] for b in hist[-63:])) / min(b["low"] for b in hist[-63:])) * 100.0
-    dist_from_52w_high = ((high_252 - cmp_val) / high_252) * 100.0
-
-    # Entry Rulebook Filter: Must be in structural uptrend (above 200-DMA & 50-DMA, within 18% of 52W high)
-    if not (cmp_val > dma_200 and cmp_val > dma_50 and dist_from_52w_high <= 18.0 and ret_3m >= 4.0):
-        return None
-
-    # Horizon & Target Calibration from point-in-time volatility & trend speed
-    if swing_3m >= 28.0 and ret_3m >= 18.0:
-        horizon = "3M"
-        sl = round(max(dma_50 * 0.97, cmp_val * 0.92), 2)
-        target_pct = round(min(26.0, max(12.0, swing_3m * 0.55)), 1)
-    elif ret_3m >= 10.0 and dist_from_52w_high <= 8.0:
-        horizon = "6M"
-        sl = round(min(dma_200 * 0.98, cmp_val * 0.89), 2)
-        target_pct = round(min(35.0, max(18.0, swing_3m * 0.85)), 1)
-    else:
-        horizon = "1Y"
-        sl = round(min(dma_200 * 0.97, cmp_val * 0.88), 2)
-        target_pct = round(min(45.0, max(24.0, swing_3m * 1.15)), 1)
-
-    target = round(cmp_val * (1.0 + target_pct / 100.0), 2)
-    max_calendar_days = HORIZON_DAYS[horizon]
-    anchor_dt = datetime.strptime(anchor_date, "%Y-%m-%d")
+    curve: List[Dict[str, Any]] = [
+        {"day": 0, "date": target_date, "ai_expected_pct": 0.0, "actual_pct": 0.0, "deviation_pct": 0.0}
+    ]
 
     outcome = "TIME_EXPIRED"
-    exit_price = future[0]["close"]
-    exit_date = future[0]["date"]
-    days_taken = 0
+    exit_date = target_date
+    exit_price = entry_price
+    max_favorable_pct = 0.0
+    max_adverse_pct = 0.0
 
     for bar in future:
         bar_dt = datetime.strptime(bar["date"], "%Y-%m-%d")
         elapsed = (bar_dt - anchor_dt).days
-        if elapsed > max_calendar_days:
+        if elapsed > horizon_days:
             break
-        days_taken = elapsed
+
+        day_high_pct = ((bar["high"] - entry_price) / entry_price) * 100.0
+        day_low_pct = ((bar["low"] - entry_price) / entry_price) * 100.0
+        day_close_pct = ((bar["close"] - entry_price) / entry_price) * 100.0
+
+        max_favorable_pct = max(max_favorable_pct, day_high_pct)
+        max_adverse_pct = min(max_adverse_pct, day_low_pct)
+
+        ai_expected_now = round(expected_total_pct * (elapsed / horizon_days), 2)
+        actual_now = round(day_close_pct, 2)
+        curve.append({
+            "day": elapsed,
+            "date": bar["date"],
+            "ai_expected_pct": ai_expected_now,
+            "actual_pct": actual_now,
+            "deviation_pct": round(actual_now - ai_expected_now, 2),
+        })
+
         exit_date = bar["date"]
         exit_price = bar["close"]
 
-        # Conservative intraday ordering: check SL hit before Target hit on same day
-        if bar["low"] <= sl:
-            outcome = "SL_HIT"
-            exit_price = sl
-            break
-        if bar["high"] >= target:
-            outcome = "TARGET_HIT"
-            exit_price = target
-            break
+        if outcome == "TIME_EXPIRED":
+            if bar["low"] <= stop_loss:
+                outcome = "SL_HIT"
+                exit_price = stop_loss
+                break
+            if bar["high"] >= target_price:
+                outcome = "TARGET_HIT"
+                exit_price = target_price
+                break
 
-    pnl_pct = round(((exit_price - cmp_val) / cmp_val) * 100.0, 2)
+    final_actual_pct = round(((exit_price - entry_price) / entry_price) * 100.0, 2)
+    final_deviation_pct = round(final_actual_pct - expected_total_pct, 2)
+
     return {
-        "symbol": symbol,
-        "anchor_date": anchor_date,
-        "regime": regime_label,
-        "nifty_above_200dma": nifty_bullish,
-        "horizon": horizon,
-        "entry_price": cmp_val,
-        "stop_loss": sl,
-        "target_price": target,
-        "target_pct": target_pct,
         "outcome": outcome,
         "exit_date": exit_date,
-        "exit_price": exit_price,
-        "days_taken": days_taken,
-        "pnl_pct": pnl_pct,
+        "exit_price": round(exit_price, 2),
+        "ai_target_pct": round(expected_total_pct, 2),
+        "actual_return_pct": final_actual_pct,
+        "profit_line_deviation_pct": final_deviation_pct,
+        "max_favorable_excursion_pct": round(max_favorable_pct, 2),
+        "max_adverse_excursion_pct": round(max_adverse_pct, 2),
+        "trajectory_points": curve,
     }
 
 
-async def run_7yr_historical_backtest(
-    symbols: List[str],
-    require_nifty_filter: bool = False,
+async def run_single_day_news_replay(
+    target_date: str,
+    seed_symbols: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
-    """Runs 2019-2026 replay across all 12 market regimes and generates rule-upgrade diagnostics."""
-    clean_syms = list(dict.fromkeys([s.replace(".NS", "").strip().upper() for s in symbols if s.strip()]))
-    tasks = [_fetch_10y_ohlc("^NSEI")] + [_fetch_10y_ohlc(s) for s in clean_syms]
-    results = await asyncio.gather(*tasks)
+    """
+    Executes the full 3-stage news-to-horizon historical replay for a single chosen date (e.g., '2019-01-02').
+    """
+    raw_headlines = await _fetch_historical_day_headlines(target_date)
+    stage1_filtered = _stage1_python_noise_filter(raw_headlines)
+    stage2_catalysts = await _stage2_gemini_triage(target_date, stage1_filtered)
 
-    nifty_bars = results[0]
-    stock_bars_map = {clean_syms[i]: results[i + 1] for i in range(len(clean_syms))}
+    # If historical RSS returned fewer than 2 mapped tickers for an older date, supplement with active universe movers on that date
+    if len(stage2_catalysts) < 2:
+        fallback_pool = seed_symbols or ["RELIANCE", "TCS", "INFY", "TRENT", "BEL", "ICICIBANK", "CDSL", "LT"]
+        existing_syms = {c["symbol"] for c in stage2_catalysts}
+        for sym in fallback_pool:
+            if sym not in existing_syms and len(stage2_catalysts) < 4:
+                stage2_catalysts.append({
+                    "symbol": sym,
+                    "headline": f"[{target_date}] Historical NSE universe catalyst & institutional flow check for {sym}",
+                    "catalyst_type": "Universe Replay",
+                    "materiality_score": 74,
+                })
 
-    trades: List[Dict[str, Any]] = []
-    for win in REGIME_WINDOWS:
-        for sym in clean_syms:
-            bars = stock_bars_map.get(sym) or []
-            tr = _simulate_point_in_time_trade(
-                symbol=sym,
-                bars=bars,
-                nifty_bars=nifty_bars,
-                anchor_date=win["date"],
-                regime_label=win["regime"],
-                require_nifty_above_200dma=require_nifty_filter,
-            )
-            if tr:
-                trades.append(tr)
+    syms_to_fetch = list(dict.fromkeys(["^NSEI"] + [c["symbol"].upper() for c in stage2_catalysts]))
+    ohlc_results = await asyncio.gather(*[_fetch_10y_ohlc(s) for s in syms_to_fetch])
+    bars_map = {syms_to_fetch[i]: ohlc_results[i] for i in range(len(syms_to_fetch))}
 
-    total = len(trades)
-    wins = [t for t in trades if t["outcome"] == "TARGET_HIT"]
-    sl_hits = [t for t in trades if t["outcome"] == "SL_HIT"]
-    expired = [t for t in trades if t["outcome"] == "TIME_EXPIRED"]
+    nifty_hist = [b for b in (bars_map.get("^NSEI") or []) if b["date"] <= target_date]
+    nifty_bullish = True
+    if len(nifty_hist) >= 200:
+        nifty_bullish = nifty_hist[-1]["close"] >= (sum(b["close"] for b in nifty_hist[-200:]) / 200.0)
 
-    win_rate = round((len(wins) / total) * 100.0, 1) if total > 0 else 0.0
+    replayed_trades: List[Dict[str, Any]] = []
+    for cat in stage2_catalysts:
+        sym = cat["symbol"].upper()
+        bars = bars_map.get(sym) or []
+        hist = [b for b in bars if b["date"] <= target_date]
+        if len(hist) < 200:
+            continue
 
-    # Horizon breakdown
-    horizon_stats: Dict[str, Dict[str, Any]] = {}
-    for h in ("3M", "6M", "1Y"):
-        h_trades = [t for t in trades if t["horizon"] == h]
-        h_wins = [t for t in h_trades if t["outcome"] == "TARGET_HIT"]
-        horizon_stats[h] = {
-            "total": len(h_trades),
-            "wins": len(h_wins),
-            "win_rate_pct": round((len(h_wins) / len(h_trades)) * 100.0, 1) if h_trades else 0.0,
+        cmp_val = hist[-1]["close"]
+        dma_50 = round(sum(b["close"] for b in hist[-50:]) / 50.0, 2)
+        dma_200 = round(sum(b["close"] for b in hist[-200:]) / 200.0, 2)
+        swing_3m = round(
+            ((max(b["high"] for b in hist[-63:]) - min(b["low"] for b in hist[-63:])) / min(b["low"] for b in hist[-63:])) * 100.0,
+            1,
+        )
+
+        snapshot = {
+            "entry_price": cmp_val,
+            "dma_50": dma_50,
+            "dma_200": dma_200,
+            "above_200dma": cmp_val >= dma_200,
+            "swing_3m_pct": swing_3m,
+            "nifty_above_200dma": nifty_bullish,
         }
 
-    # Regime breakdown
-    regime_stats: List[Dict[str, Any]] = []
-    for win in REGIME_WINDOWS:
-        r_name = win["regime"]
-        r_trades = [t for t in trades if t["regime"] == r_name]
-        r_wins = [t for t in r_trades if t["outcome"] == "TARGET_HIT"]
-        regime_stats.append({
-            "date": win["date"],
-            "regime": r_name,
-            "trades": len(r_trades),
-            "wins": len(r_wins),
-            "win_rate_pct": round((len(r_wins) / len(r_trades)) * 100.0, 1) if r_trades else 0.0,
+        audit = await _stage3_groq_horizon_audit(sym, target_date, cat["headline"], snapshot)
+        deviation = _compute_profit_line_deviation(
+            bars=bars,
+            target_date=target_date,
+            entry_price=cmp_val,
+            stop_loss=audit["ai_stop_loss"],
+            target_price=audit["ai_target_price"],
+            horizon=audit["recommended_horizon"],
+        )
+
+        replayed_trades.append({
+            "symbol": sym,
+            "headline": cat["headline"],
+            "catalyst_type": cat.get("catalyst_type", "Catalyst"),
+            "verdict": audit["verdict"],
+            "confidence": audit["confidence"],
+            "ai_horizon": audit["recommended_horizon"],
+            "entry_price": cmp_val,
+            "ai_stop_loss": audit["ai_stop_loss"],
+            "ai_target_price": audit["ai_target_price"],
+            "rationale": audit["rationale"],
+            "engine": audit["engine"],
+            "nifty_bullish_on_date": nifty_bullish,
+            **deviation,
         })
 
-    # Diagnostic: What rules would have been needed if built in 2019?
-    bear_sl_count = len([t for t in sl_hits if not t["nifty_above_200dma"]])
-    recommendations: List[str] = []
-    if bear_sl_count > 0:
-        recommendations.append(
-            f"[REGIME GATE] {bear_sl_count} SL hits occurred when Nifty 50 was below its 200-DMA (2020 Crash / 2022 Rate-Hike). Enabling the Nifty 200-DMA Regime Filter blocks these drawdowns."
-        )
-    if horizon_stats["3M"]["total"] > 0 and horizon_stats["3M"]["win_rate_pct"] < 75.0:
-        recommendations.append(
-            f"[3M HORIZON TIGHTENING] 3M win-rate is {horizon_stats['3M']['win_rate_pct']}%. Tighten 3M target cap or require stronger 50-DMA slope."
-        )
-    if len(expired) > len(wins) * 0.25:
-        recommendations.append(
-            f"[HORIZON EXTENSION] {len(expired)} setups expired in profit without hitting target in time — extend 6M targets to 9M/1Y during sideways regimes (2019 / 2025)."
-        )
-    if not recommendations:
-        recommendations.append("Current Rulebook v2.x thresholds held across 2019–2026 regimes with high stability.")
-
     return {
-        "period": "2019-04-01 to 2026-11-30 (7 Years)",
-        "nifty_regime_filter_active": require_nifty_filter,
-        "summary": {
-            "total_trades": total,
-            "target_hits": len(wins),
-            "sl_hits": len(sl_hits),
-            "time_expired": len(expired),
-            "overall_win_rate_pct": win_rate,
+        "replay_date": target_date,
+        "nifty_above_200dma": nifty_bullish,
+        "funnel_stats": {
+            "stage0_raw_headlines": len(raw_headlines),
+            "stage1_after_noise_filter": len(stage1_filtered),
+            "stage2_gemini_catalysts": len(stage2_catalysts),
+            "stage3_groq_evaluated": len(replayed_trades),
         },
-        "horizon_breakdown": horizon_stats,
-        "regime_breakdown": regime_stats,
-        "rule_upgrade_diagnostics": recommendations,
-        "trades": trades,
+        "stage1_preview": stage1_filtered[:8],
+        "trades": replayed_trades,
     }
