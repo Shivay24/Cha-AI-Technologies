@@ -15,7 +15,6 @@ const getOrCreateDeviceId = (): string => {
   }
   return devId;
 };
-const activeOwnerId = authUser?.owner_id || DEFAULT_OWNER_ID;
 
 interface StockRow {
   symbol: string;
@@ -485,6 +484,7 @@ type TabKey = "SCREENER" | "PMS" | "AUDIT" | "VAULT" | "WATCHLIST" | "NEWS" | "A
 
 export default function ChaAiPmsTechWorkstation() {
   const [authUser, setAuthUser] = useState<{ email: string; full_name: string; role: string; owner_id: string } | null>(null);
+  const activeOwnerId = authUser?.owner_id || DEFAULT_OWNER_ID;
   const [authChecking, setAuthChecking] = useState<boolean>(true);
   const [loginEmail, setLoginEmail] = useState<string>("");
   const [loginPass, setLoginPass] = useState<string>("");
