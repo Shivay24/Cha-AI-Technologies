@@ -223,6 +223,7 @@ def _stage1_python_noise_filter(raw_items: List[Dict[str, str]]) -> List[Dict[st
         "recipe", "weather forecast", "celebrity", "gossip", "lottery",
         "share price today", "stock price live", "nse/bse updates",
         "dividend payment details", "performance trends", "share price live",
+        "share market today", "live updates",
     )
     filtered: List[Dict[str, str]] = []
     for item in raw_items:
