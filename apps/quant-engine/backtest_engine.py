@@ -265,7 +265,7 @@ async def _stage2_gemini_triage(
             "contents": [{"parts": [{"text": prompt}]}],
             "generationConfig": {"temperature": 0.0, "responseMimeType": "application/json"},
         }
-        for model_name in ("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-1.5-flash"):
+        for model_name in ("gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.6-flash"):
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={gemini_key}"
             try:
                 async with httpx.AsyncClient(timeout=20.0, http2=False) as client:
