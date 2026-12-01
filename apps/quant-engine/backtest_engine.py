@@ -55,19 +55,10 @@ async def _post_json_stdlib(
     req_headers = {"Content-Type": "application/json", "User-Agent": "Cha-AI-Quant/1.0"}
     if headers:
         req_headers.update(headers)
-    data = json.dumps(payload).encode("utf-8")
-    ctx = ssl._create_unverified_context()
-
-    def _do_req() -> tuple[int, str]:
-        req = urllib.request.Request(url, data=data, headers=req_headers, method="POST")
-        try:
-            with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
-                return resp.getcode(), resp.read().decode("utf-8", errors="replace")
-        except urllib.error.HTTPError as e:
-            return e.code, e.read().decode("utf-8", errors="replace")
-
-    return await asyncio.to_thread(_do_req)
-
+    clean_url = "".join(ch for ch in url.strip() if 32 < ord(ch) < 127)
+    async with httpx.AsyncClient(timeout=timeout, verify=False, http2=False) as client:
+        resp = await client.post(clean_url, json=payload, headers=req_headers)
+        return resp.status_code, resp.text
 def _parse_json_safe(raw: str) -> Dict[str, Any]:
     cleaned = (raw or "").strip()
     if cleaned.startswith("```"):
