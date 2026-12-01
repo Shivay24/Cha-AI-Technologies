@@ -88,19 +88,20 @@ def _parse_nse_listing_date(raw_date: str) -> Optional[str]:
 async def _load_nse_master_universe() -> Dict[str, Dict[str, str]]:
     """
     Auto-loads all 2,000+ NSE listed equities with company names & listing dates
-    from NSE's official EQUITY_L.csv and caches it in memory.
+    from NSE's official EQUITY_L.csv, falling back to a built-in core NSE dictionary
+    if NSE blocks cloud IPs.
     """
     global _NSE_MASTER_CACHE
     if _NSE_MASTER_CACHE:
         return _NSE_MASTER_CACHE
 
-    url = "[https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv](https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv)"
+    url = "https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv"
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-        "Referer": "[https://www.nseindia.com/](https://www.nseindia.com/)",
+        "Referer": "https://www.nseindia.com/",
     }
     try:
-        async with httpx.AsyncClient(timeout=15.0, http2=False) as client:
+        async with httpx.AsyncClient(timeout=15.0, http2=False, verify=False) as client:
             resp = await client.get(url, headers=headers)
             if resp.status_code == 200 and "SYMBOL" in resp.text:
                 reader = csv.DictReader(io.StringIO(resp.text))
@@ -126,7 +127,56 @@ async def _load_nse_master_universe() -> Dict[str, Dict[str, str]]:
                 _NSE_MASTER_CACHE = universe
     except Exception:
         pass
-    return _NSE_MASTER_CACHE
+
+    if not _NSE_MASTER_CACHE:
+        core_map = {
+            "BANKBARODA": "bank of baroda",
+            "UCOBANK": "uco bank",
+            "HINDUNILVR": "hindustan unilever",
+            "ASHOKLEY": "ashok leyland",
+            "SBIN": "state bank of india",
+            "ICICIBANK": "icici bank",
+            "HDFCBANK": "hdfc bank",
+            "AXISBANK": "axis bank",
+            "KOTAKBANK": "kotak mahindra bank",
+            "INDUSINDBK": "indusind bank",
+            "PNB": "punjab national bank",
+            "CANBK": "canara bank",
+            "UNIONBANK": "union bank of india",
+            "RELIANCE": "reliance industries",
+            "TCS": "tata consultancy services",
+            "INFY": "infosys",
+            "WIPRO": "wipro",
+            "HCLTECH": "hcl technologies",
+            "TATAMOTORS": "tata motors",
+            "MARUTI": "maruti suzuki",
+            "M&M": "mahindra & mahindra",
+            "BAJFINANCE": "bajaj finance",
+            "LT": "larsen & toubro",
+            "SUNPHARMA": "sun pharmaceutical",
+            "CIPLA": "cipla",
+            "DRREDDY": "dr reddy",
+            "NTPC": "ntpc",
+            "POWERGRID": "power grid",
+            "ONGC": "ongc",
+            "COALINDIA": "coal india",
+            "TATASTEEL": "tata steel",
+            "JSWSTEEL": "jsw steel",
+            "HINDALCO": "hindalco",
+            "BHARTIARTL": "bharti airtel",
+            "ITC": "itc",
+            "TITAN": "titan",
+            "ASIANPAINT": "asian paints",
+            "ULTRACEMCO": "ultratech cement",
+            "ADANIPORTS": "adani ports",
+            "ADANIENT": "adani enterprises",
+        }
+        _NSE_MASTER_CACHE = {
+            sym: {"name": cname.title(), "clean_name": cname, "listing_date": "1995-01-01"}
+            for sym, cname in core_map.items()
+        }
+
+    return _NSE_MASTER_CACHE    
 
 
 def _match_symbol_from_universe(
@@ -327,8 +377,8 @@ async def _stage2_gemini_triage(
             "contents": [{"parts": [{"text": prompt}]}],
             "generationConfig": {"temperature": 0.0, "responseMimeType": "application/json"},
         }
-        for model_name in ("gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.6-flash"):
-            url = f"[https://generativelanguage.googleapis.com/v1beta/models/](https://generativelanguage.googleapis.com/v1beta/models/){model_name}:generateContent?key={gemini_key}"
+        for model_name in ("gemini-2.5-flash", "gemini-2.0-flash"):
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={gemini_key}"
             try:
                 status_code, raw_text = await _post_json_stdlib(url, body, timeout=20.0)
                 if status_code == 200:
@@ -342,9 +392,9 @@ async def _stage2_gemini_triage(
                         return validated, f"Gemini-{model_name}"
                     errors.append(f"{model_name}:Empty")
                 else:
-                    errors.append(f"{model_name}:HTTP-{status_code}")
+                    errors.append(f"{model_name}:HTTP-{status_code}:{raw_text[:80]}")
             except Exception as exc:
-                errors.append(f"{model_name}:{type(exc).__name__}")
+                errors.append(f"{model_name}:{type(exc).__name__}:{str(exc)[:60]}")
                 continue
 
     # Secondary Stage-2 Triage via Groq LPU (if Gemini had a transient timeout/503)
@@ -643,9 +693,9 @@ async def _stage3_groq_horizon_audit(
                     "engine": "Backtest-Groq-120B",
                 }
             else:
-                fallback_reason = f"Groq-HTTP-{status_code}"
+                    fallback_reason = f"Groq-HTTP-{resp.status_code}:{raw_text[:80]}"
         except Exception as exc:
-            fallback_reason = f"Groq-Err-{type(exc).__name__}"
+            fallback_reason = f"Groq-Err-{type(exc).__name__}:{str(exc)[:60]}"
 
     rec_h = "3M" if swing >= 24 else ("6M" if snapshot["above_200dma"] else "1Y")
     upside = 0.14 if rec_h == "3M" else (0.22 if rec_h == "6M" else 0.30)
