@@ -116,7 +116,6 @@ def _match_symbol_from_universe(
     if any(bad in low for bad in ("reliance infra", "reliance power", "reliance capital", "rcom")):
         return "UNKNOWN"
 
-    # Match against 2,000+ official NSE company names listed on or before target_date
     best_sym = "UNKNOWN"
     best_len = 0
     for sym, meta in universe.items():
@@ -177,7 +176,7 @@ async def _fetch_historical_day_headlines(
     async with httpx.AsyncClient(timeout=15.0, http2=False, follow_redirects=True) as client:
         for q in queries:
             encoded_q = urllib.parse.quote_plus(q)
-            rss_url = f"https://news.google.com/rss/search?q={encoded_q}&hl=en-IN&gl=IN&ceid=IN:en"
+            rss_url = f"[https://news.google.com/rss/search?q=](https://news.google.com/rss/search?q=){encoded_q}&hl=en-IN&gl=IN&ceid=IN:en"
             try:
                 resp = await client.get(rss_url, headers=headers)
                 if resp.status_code == 200 and "<item>" in resp.text:
@@ -294,7 +293,7 @@ async def _stage2_gemini_triage(
             "generationConfig": {"temperature": 0.0, "responseMimeType": "application/json"},
         }
         for model_name in ("gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.6-flash"):
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={gemini_key}"
+            url = f"[https://generativelanguage.googleapis.com/v1beta/models/](https://generativelanguage.googleapis.com/v1beta/models/){model_name}:generateContent?key={gemini_key}"
             try:
                 async with httpx.AsyncClient(timeout=20.0, http2=False) as client:
                     resp = await client.post(url, json=body)
@@ -318,7 +317,7 @@ async def _stage2_gemini_triage(
         try:
             async with httpx.AsyncClient(timeout=20.0, http2=False) as client:
                 resp = await client.post(
-                    "https://api.groq.com/openai/v1/chat/completions",
+                    "[https://api.groq.com/openai/v1/chat/completions](https://api.groq.com/openai/v1/chat/completions)",
                     headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
                     json={
                         "model": "openai/gpt-oss-120b",
@@ -355,11 +354,13 @@ async def _stage2_gemini_triage(
 
     err_summary = " | ".join(errors) if errors else "No-API-Keys"
     return fallback[:8], f"Fallback ({err_summary})"
+
+
 async def _fetch_10y_ohlc(symbol: str, anchor_date: str = "2023-01-01") -> List[Dict[str, Any]]:
     yf_sym = symbol if symbol.startswith("^") else f"{symbol.replace('.NS', '').strip().upper()}.NS"
     urls = [
-        f"https://query1.finance.yahoo.com/v8/finance/chart/{yf_sym}?range=10y&interval=1d",
-        f"https://query2.finance.yahoo.com/v8/finance/chart/{yf_sym}?range=max&interval=1d",
+        f"[https://query1.finance.yahoo.com/v8/finance/chart/](https://query1.finance.yahoo.com/v8/finance/chart/){yf_sym}?range=10y&interval=1d",
+        f"[https://query2.finance.yahoo.com/v8/finance/chart/](https://query2.finance.yahoo.com/v8/finance/chart/){yf_sym}?range=max&interval=1d",
     ]
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
@@ -400,7 +401,7 @@ async def _fetch_10y_ohlc(symbol: str, anchor_date: str = "2023-01-01") -> List[
     # Stooq free daily CSV fallback if Yahoo Finance throttles cloud IP
     if not symbol.startswith("^"):
         clean_sym = symbol.replace(".NS", "").strip().lower()
-        stooq_url = f"https://stooq.com/q/d/l/?s={clean_sym}.in&i=d"
+        stooq_url = f"[https://stooq.com/q/d/l/?s=](https://stooq.com/q/d/l/?s=){clean_sym}.in&i=d"
         try:
             async with httpx.AsyncClient(timeout=12.0, http2=False) as client:
                 resp = await client.get(stooq_url, headers={"User-Agent": "Mozilla/5.0"})
@@ -475,7 +476,7 @@ async def distill_and_save_day_inference(replay_payload: Dict[str, Any]) -> Dict
     if groq_key:
         async with httpx.AsyncClient(timeout=20.0, http2=False) as client:
             resp = await client.post(
-                "https://api.groq.com/openai/v1/chat/completions",
+                "[https://api.groq.com/openai/v1/chat/completions](https://api.groq.com/openai/v1/chat/completions)",
                 headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
                 json={
                     "model": "openai/gpt-oss-120b",
@@ -509,7 +510,9 @@ async def distill_and_save_day_inference(replay_payload: Dict[str, Any]) -> Dict
 
     updated_rules = await _fetch_active_learned_rules()
     return {"saved_rule": new_rule, "evidence": evidence, "active_rules": updated_rules}
-    async def _stage3_groq_horizon_audit(
+
+
+async def _stage3_groq_horizon_audit(
     symbol: str,
     target_date: str,
     headline: str,
@@ -528,10 +531,12 @@ async def distill_and_save_day_inference(replay_payload: Dict[str, Any]) -> Dict
     ).strip()
     cmp_val = snapshot["entry_price"]
     swing = float(snapshot.get("swing_3m_pct") or 18.0)
+
     rules_block = ""
     if active_rules:
         rules_lines = "\n".join(f"{i+1}. {r.get('rule_text')}" for i, r in enumerate(active_rules))
         rules_block = f"\nCUMULATIVE LEARNED CIO RULES FROM PRIOR BACKTEST DAYS (MANDATORY TO ENFORCE):\n{rules_lines}\n"
+
     sys_prompt = (
         "You are Stage-3 CIO Quant & Forensic Auditor running a strict Point-in-Time Historical Backtest. "
         "You ONLY know the stock's price, 50-DMA, 200-DMA, 3M swing volatility, Nifty 200-DMA status, and the catalyst headline on that exact historical date. "
@@ -552,7 +557,7 @@ async def distill_and_save_day_inference(replay_payload: Dict[str, Any]) -> Dict
         try:
             async with httpx.AsyncClient(timeout=20.0, http2=False) as client:
                 resp = await client.post(
-                    "https://api.groq.com/openai/v1/chat/completions",
+                    "[https://api.groq.com/openai/v1/chat/completions](https://api.groq.com/openai/v1/chat/completions)",
                     headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
                     json={
                         "model": "openai/gpt-oss-120b",
@@ -570,12 +575,10 @@ async def distill_and_save_day_inference(replay_payload: Dict[str, Any]) -> Dict
                     if rec_h not in HORIZON_DAYS:
                         rec_h = "3M"
 
-                    # Hard guard: never allow READY on dummy no-catalyst rows
                     verdict = str(parsed.get("verdict") or "NOT_READY_YET").upper()
                     if "NO_NEWS_CATALYST" in headline:
                         verdict = "NOT_READY_YET"
 
-                    # Horizon & volatility-scaled SL/Target guardrails
                     min_sl_pct = {"1M": 0.065, "3M": 0.085, "6M": 0.105, "9M": 0.115, "1Y": 0.125}[rec_h]
                     vol_scale = max(0.65, min(1.35, swing / 20.0))
                     base_tgt_pct = {"1M": 0.11, "3M": 0.15, "6M": 0.22, "9M": 0.26, "1Y": 0.30}[rec_h]
@@ -619,6 +622,7 @@ async def distill_and_save_day_inference(replay_payload: Dict[str, Any]) -> Dict
         "rationale": "Fallback point-in-time DMA & volatility calibration.",
         "engine": f"Fallback ({fallback_reason})",
     }
+
 
 def _compute_profit_line_deviation(
     bars: List[Dict[str, Any]],
@@ -706,6 +710,7 @@ async def run_single_day_news_replay(
     """
     Executes the full 3-stage news-to-horizon historical replay for a single chosen date (e.g., '2019-01-02').
     """
+    active_rules = await _fetch_active_learned_rules()
     universe = await _load_nse_master_universe()
     raw_headlines = await _fetch_historical_day_headlines(target_date, universe)
     stage1_filtered = _stage1_python_noise_filter(raw_headlines)
@@ -719,8 +724,6 @@ async def run_single_day_news_replay(
         if norm_sym and norm_sym not in ("UNKNOWN", "NONE", "N/A"):
             primary_catalysts.append({**c, "symbol": norm_sym})
 
-    # Dynamic candidate selection: evaluate actual catalysts found on date (up to 8);
-    # only fall back to benchmark tickers if zero catalysts were extracted on that date.
     if primary_catalysts:
         all_candidates = primary_catalysts[:8]
     else:
@@ -776,7 +779,9 @@ async def run_single_day_news_replay(
             "nifty_above_200dma": nifty_bullish,
         }
 
-        audit = await _stage3_groq_horizon_audit(sym, target_date, cat["headline"], snapshot)
+        audit = await _stage3_groq_horizon_audit(
+            sym, target_date, cat["headline"], snapshot, active_rules
+        )
 
         if audit["verdict"] != "READY":
             replayed_trades.append({
