@@ -2984,12 +2984,28 @@ class SingleDayReplayRequest(BaseModel):
     symbols: List[str] = []
 
 
+import traceback
+from fastapi.responses import JSONResponse
+from backtest_engine import run_single_day_news_replay, distill_and_save_day_inference
+
 @app.post("/research/replay-day")
+async def research_replay_day(payload: Dict[str, Any] = Body(...)):
+    try:
+        target_date = str(payload.get("date") or payload.get("target_date") or "2019-01-02").strip()
+        seed_symbols = payload.get("seed_symbols")
+        return await run_single_day_news_replay(target_date, seed_symbols)
+    except Exception as exc:
+        return JSONResponse(
+            status_code=500,
+            content={"detail": f"{type(exc).__name__}: {exc}", "trace": traceback.format_exc()[-600:]},
+        )
+
 @app.post("/research/distill-rule")
 async def research_distill_rule(payload: Dict[str, Any] = Body(...)):
-    return await distill_and_save_day_inference(payload)
-async def replay_historical_day(req: SingleDayReplayRequest):
-    return await run_single_day_news_replay(
-        target_date=req.date.strip(),
-        seed_symbols=req.symbols or None,
-    )
+    try:
+        return await distill_and_save_day_inference(payload)
+    except Exception as exc:
+        return JSONResponse(
+            status_code=500,
+            content={"detail": f"{type(exc).__name__}: {exc}", "trace": traceback.format_exc()[-600:]},
+        )
