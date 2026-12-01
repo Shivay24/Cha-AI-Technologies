@@ -2985,6 +2985,9 @@ class SingleDayReplayRequest(BaseModel):
 
 
 @app.post("/research/replay-day")
+@app.post("/research/distill-rule")
+async def research_distill_rule(payload: Dict[str, Any] = Body(...)):
+    return await distill_and_save_day_inference(payload)
 async def replay_historical_day(req: SingleDayReplayRequest):
     return await run_single_day_news_replay(
         target_date=req.date.strip(),
