@@ -151,7 +151,7 @@ async def _fetch_historical_day_headlines(
 ) -> List[Dict[str, str]]:
     """
     Fetches historical Indian corporate & equity headlines (2019–2026) via
-    publisher-scoped Google News Archive RSS windows.
+    publisher-scoped Google News Archive RSS windows with Bing News RSS fallback.
     """
     dt = datetime.strptime(target_date, "%Y-%m-%d")
     month_year = dt.strftime("%B %Y")
@@ -176,7 +176,7 @@ async def _fetch_historical_day_headlines(
     async with httpx.AsyncClient(timeout=15.0, http2=False, follow_redirects=True) as client:
         for q in queries:
             encoded_q = urllib.parse.quote_plus(q)
-            rss_url = f"[https://news.google.com/rss/search?q=](https://news.google.com/rss/search?q=){encoded_q}&hl=en-IN&gl=IN&ceid=IN:en"
+            rss_url = f"https://news.google.com/rss/search?q={encoded_q}&hl=en-IN&gl=IN&ceid=IN:en"
             try:
                 resp = await client.get(rss_url, headers=headers)
                 if resp.status_code == 200 and "<item>" in resp.text:
@@ -209,8 +209,33 @@ async def _fetch_historical_day_headlines(
             except Exception:
                 continue
 
-    return raw_items
+        # Fallback RSS if Google News RSS throttled cloud IP
+        if not raw_items:
+            bing_q = urllib.parse.quote_plus(f"India NSE BSE stock market profit order {month_year}")
+            bing_url = f"https://www.bing.com/news/search?q={bing_q}&format=rss"
+            try:
+                resp = await client.get(bing_url, headers=headers)
+                if resp.status_code == 200 and "<item>" in resp.text:
+                    root = ET.fromstring(resp.text)
+                    for item in root.findall(".//item")[:25]:
+                        title = (item.findtext("title") or "").strip()
+                        key = title.lower()[:75]
+                        if title and key not in seen_titles:
+                            seen_titles.add(key)
+                            raw_items.append(
+                                {
+                                    "headline": title,
+                                    "published_at": target_date,
+                                    "source": "Bing Archive RSS",
+                                    "symbol_hint": _match_symbol_from_universe(
+                                        title, universe, target_date
+                                    ),
+                                }
+                            )
+            except Exception:
+                pass
 
+    return raw_items
 
 def _stage1_python_noise_filter(raw_items: List[Dict[str, str]]) -> List[Dict[str, str]]:
     """
@@ -359,8 +384,8 @@ async def _stage2_gemini_triage(
 async def _fetch_10y_ohlc(symbol: str, anchor_date: str = "2023-01-01") -> List[Dict[str, Any]]:
     yf_sym = symbol if symbol.startswith("^") else f"{symbol.replace('.NS', '').strip().upper()}.NS"
     urls = [
-        f"[https://query1.finance.yahoo.com/v8/finance/chart/](https://query1.finance.yahoo.com/v8/finance/chart/){yf_sym}?range=10y&interval=1d",
-        f"[https://query2.finance.yahoo.com/v8/finance/chart/](https://query2.finance.yahoo.com/v8/finance/chart/){yf_sym}?range=max&interval=1d",
+        f"https://query2.finance.yahoo.com/v8/finance/chart/{yf_sym}?period1=1483228800&period2=1796083200&interval=1d",
+        f"https://query1.finance.yahoo.com/v8/finance/chart/{yf_sym}?period1=1483228800&period2=1796083200&interval=1d",
     ]
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
