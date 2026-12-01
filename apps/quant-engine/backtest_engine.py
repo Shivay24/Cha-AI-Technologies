@@ -832,6 +832,7 @@ async def run_single_day_news_replay(
     return {
         "replay_date": target_date,
         "nifty_above_200dma": nifty_bullish,
+        "active_rules": active_rules,
         "funnel_stats": {
             "stage0_raw_headlines": len(raw_headlines),
             "stage1_after_noise_filter": len(stage1_filtered),
