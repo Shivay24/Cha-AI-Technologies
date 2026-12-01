@@ -401,7 +401,7 @@ async def _stage2_gemini_triage(
     if groq_key:
         try:
             status_code, raw_text = await _post_json_stdlib(
-                "[https://api.groq.com/openai/v1/chat/completions](https://api.groq.com/openai/v1/chat/completions)",
+                "https://api.groq.com/openai/v1/chat/completions",
                 {
                     "model": "openai/gpt-oss-120b",
                     "temperature": 0.0,
@@ -563,7 +563,7 @@ async def distill_and_save_day_inference(replay_payload: Dict[str, Any]) -> Dict
     evidence = ""
     if groq_key:
         status_code, raw_text = await _post_json_stdlib(
-            "[https://api.groq.com/openai/v1/chat/completions](https://api.groq.com/openai/v1/chat/completions)",
+            "https://api.groq.com/openai/v1/chat/completions",
             {
                 "model": "openai/gpt-oss-120b",
                 "temperature": 0.0,
@@ -643,7 +643,7 @@ async def _stage3_groq_horizon_audit(
     if groq_key:
         try:
             status_code, raw_text = await _post_json_stdlib(
-                "[https://api.groq.com/openai/v1/chat/completions](https://api.groq.com/openai/v1/chat/completions)",
+                "https://api.groq.com/openai/v1/chat/completions",
                 {
                     "model": "openai/gpt-oss-120b",
                     "temperature": 0.0,
