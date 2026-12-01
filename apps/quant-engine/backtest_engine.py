@@ -240,21 +240,23 @@ async def _stage2_gemini_triage(
     target_date: str,
     candidates: List[Dict[str, Any]],
     universe: Dict[str, Dict[str, str]],
-) -> List[Dict[str, Any]]:
+) -> tuple[List[Dict[str, Any]], str]:
     """
     STAGE 2 (BACKTEST_GEMINI_API_KEY): Filters noise and extracts true stock-specific
-    structural catalysts across all 2,000+ NSE symbols.
+    structural catalysts across all 2,000+ NSE symbols, returning (catalysts, engine_status).
     """
     gemini_key = (os.getenv("BACKTEST_GEMINI_API_KEY") or os.getenv("GEMINI_API_KEY") or "").strip()
     if not candidates:
-        return []
+        return [], "No-Stage1-Candidates"
 
+    last_err = "No-Gemini-Key"
     if gemini_key:
         prompt = (
             f"You are Stage-2 Equity News Triage on date {target_date} (Indian NSE/BSE). "
-            f"From these headlines, extract all concrete corporate catalysts (earnings, order wins, M&A, capex, regulatory/court rulings, broker upgrades) up to 8 stocks with valid NSE tickers. "
-            f"DROP consumer personal-finance advice, product reviews, or generic market wrap-ups. "
-            f"CRITICAL: Only select companies that were ALREADY publicly listed on NSE on {target_date} (do NOT pick post-{target_date[:4]} IPOs).\n"
+            f"From these headlines, extract up to 8 concrete stock-specific corporate catalysts "
+            f"(earnings, order wins, M&A, capex, regulatory rulings, broker upgrades) with valid NSE tickers. "
+            f"DROP personal-finance advice, product reviews, or generic index wrap-ups. "
+            f"CRITICAL: Only pick companies ALREADY listed on NSE on {target_date} (no post-{target_date[:4]} IPOs).\n"
             f"Headlines:\n{json.dumps(candidates, indent=2)}\n\n"
             'Return strictly JSON: {"catalysts": [{"symbol": "NSE_TICKER", "company_name": "Company Name", "headline": "...", '
             '"catalyst_type": "Order Win|Earnings|Capex|Corporate Action|Regulatory", "materiality_score": 85}]}'
@@ -280,18 +282,21 @@ async def _stage2_gemini_triage(
                                 sym = await _resolve_ticker_via_yahoo(str(c["company_name"]))
                             if sym in ("", "UNKNOWN", "NONE", "N/A") or sym in seen_syms:
                                 continue
-                            # Verify against NSE 2,000+ master list listing date if loaded
                             if universe and sym in universe:
                                 if universe[sym].get("listing_date", "1995-01-01") > target_date:
                                     continue
                             seen_syms.add(sym)
                             validated.append({**c, "symbol": sym})
                         if validated:
-                            return validated[:8]
-            except Exception:
+                            return validated[:8], f"Gemini-{model_name}"
+                        last_err = f"{model_name}-Empty-JSON"
+                    else:
+                        last_err = f"{model_name}-HTTP-{resp.status_code}"
+            except Exception as exc:
+                last_err = f"{model_name}-{type(exc).__name__}"
                 continue
 
-    # Auto-universe fallback across all 2,000+ NSE names (never invents fake headlines)
+    # Fallback: Match real headlines against NSE 2,000+ universe or Yahoo Search
     fallback: List[Dict[str, Any]] = []
     seen_syms = set()
     for c in candidates:
@@ -306,8 +311,7 @@ async def _stage2_gemini_triage(
                 "catalyst_type": "Historical Catalyst",
                 "materiality_score": 78,
             })
-    return fallback[:8]
-
+    return fallback[:8], f"Fallback ({last_err})"
 
 async def _fetch_10y_ohlc(symbol: str, anchor_date: str = "2023-01-01") -> List[Dict[str, Any]]:
     yf_sym = symbol if symbol.startswith("^") else f"{symbol.replace('.NS', '').strip().upper()}.NS"
@@ -393,12 +397,14 @@ async def _stage3_groq_horizon_audit(
         or ""
     ).strip()
     cmp_val = snapshot["entry_price"]
+    swing = float(snapshot.get("swing_3m_pct") or 18.0)
 
     sys_prompt = (
         "You are Stage-3 CIO Quant & Forensic Auditor running a strict Point-in-Time Historical Backtest. "
         "You ONLY know the stock's price, 50-DMA, 200-DMA, 3M swing volatility, Nifty 200-DMA status, and the catalyst headline on that exact historical date. "
-        "Decide whether to take the trade (`READY` vs `NOT_READY_YET`), choose `recommended_horizon` (`1M`, `3M`, `6M`, `9M`, or `1Y`), "
-        "`ai_stop_loss`, and `ai_target_price`.\n"
+        "CRITICAL RULE: If the headline starts with 'NO_NEWS_CATALYST' or lacks a concrete corporate catalyst (earnings, order win, M&A, capex, regulatory/rating action), "
+        "you MUST output verdict 'NOT_READY_YET'. Only approve 'READY' when BOTH a genuine corporate catalyst AND favorable DMA structure align. "
+        "Choose `recommended_horizon` (`1M`, `3M`, `6M`, `9M`, or `1Y`), `ai_stop_loss`, and `ai_target_price`.\n"
         'Reply strictly in JSON: {"verdict": "READY|NOT_READY_YET", "recommended_horizon": "1M|3M|6M|9M|1Y", '
         '"ai_stop_loss": 0.0, "ai_target_price": 0.0, "confidence": 82, "rationale": "1 sentence"}'
     )
@@ -412,7 +418,7 @@ async def _stage3_groq_horizon_audit(
         try:
             async with httpx.AsyncClient(timeout=20.0, http2=False) as client:
                 resp = await client.post(
-                     "https://api.groq.com/openai/v1/chat/completions",
+                    "https://api.groq.com/openai/v1/chat/completions",
                     headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
                     json={
                         "model": "openai/gpt-oss-120b",
@@ -430,9 +436,16 @@ async def _stage3_groq_horizon_audit(
                     if rec_h not in HORIZON_DAYS:
                         rec_h = "3M"
 
-                    # Horizon-scaled SL & Target guardrails (prevents tight 5% SL whipsaws on 6M/1Y holds)
+                    # Hard guard: never allow READY on dummy no-catalyst rows
+                    verdict = str(parsed.get("verdict") or "NOT_READY_YET").upper()
+                    if "NO_NEWS_CATALYST" in headline:
+                        verdict = "NOT_READY_YET"
+
+                    # Horizon & volatility-scaled SL/Target guardrails
                     min_sl_pct = {"1M": 0.065, "3M": 0.085, "6M": 0.105, "9M": 0.115, "1Y": 0.125}[rec_h]
-                    min_tgt_pct = {"1M": 0.13, "3M": 0.18, "6M": 0.24, "9M": 0.28, "1Y": 0.32}[rec_h]
+                    vol_scale = max(0.65, min(1.35, swing / 20.0))
+                    base_tgt_pct = {"1M": 0.11, "3M": 0.15, "6M": 0.22, "9M": 0.26, "1Y": 0.30}[rec_h]
+                    min_tgt_pct = round(base_tgt_pct * vol_scale, 3)
 
                     sl = float(parsed.get("ai_stop_loss") or 0.0)
                     tgt = float(parsed.get("ai_target_price") or 0.0)
@@ -447,7 +460,7 @@ async def _stage3_groq_horizon_audit(
                         tgt = min_allowed_tgt
 
                     return {
-                        "verdict": parsed.get("verdict", "READY"),
+                        "verdict": verdict,
                         "recommended_horizon": rec_h,
                         "ai_stop_loss": round(sl, 2),
                         "ai_target_price": round(tgt, 2),
@@ -460,19 +473,18 @@ async def _stage3_groq_horizon_audit(
         except Exception as exc:
             fallback_reason = f"Groq-Err-{type(exc).__name__}"
 
-    swing = snapshot["swing_3m_pct"]
     rec_h = "3M" if swing >= 24 else ("6M" if snapshot["above_200dma"] else "1Y")
-    upside = 0.16 if rec_h == "3M" else (0.24 if rec_h == "6M" else 0.32)
+    upside = 0.14 if rec_h == "3M" else (0.22 if rec_h == "6M" else 0.30)
+    is_valid_catalyst = "NO_NEWS_CATALYST" not in headline
     return {
-        "verdict": "READY" if snapshot["above_200dma"] else "NOT_READY_YET",
+        "verdict": "READY" if (snapshot["above_200dma"] and is_valid_catalyst) else "NOT_READY_YET",
         "recommended_horizon": rec_h,
         "ai_stop_loss": round(cmp_val * 0.90, 2),
         "ai_target_price": round(cmp_val * (1.0 + upside), 2),
-        "confidence": 75 if snapshot["above_200dma"] else 55,
+        "confidence": 75 if (snapshot["above_200dma"] and is_valid_catalyst) else 55,
         "rationale": "Fallback point-in-time DMA & volatility calibration.",
         "engine": f"Fallback ({fallback_reason})",
     }
-
 
 def _compute_profit_line_deviation(
     bars: List[Dict[str, Any]],
@@ -563,7 +575,9 @@ async def run_single_day_news_replay(
     universe = await _load_nse_master_universe()
     raw_headlines = await _fetch_historical_day_headlines(target_date, universe)
     stage1_filtered = _stage1_python_noise_filter(raw_headlines)
-    stage2_catalysts = await _stage2_gemini_triage(target_date, stage1_filtered, universe)
+    stage2_catalysts, stage2_engine = await _stage2_gemini_triage(
+        target_date, stage1_filtered, universe
+    )
 
     primary_catalysts = []
     for c in stage2_catalysts:
@@ -580,9 +594,9 @@ async def run_single_day_news_replay(
         all_candidates = [
             {
                 "symbol": sym,
-                "headline": f"[{target_date}] Historical NSE benchmark flow & breakout audit for {sym}",
-                "catalyst_type": "Benchmark Check",
-                "materiality_score": 72,
+                "headline": f"[{target_date}] NO_NEWS_CATALYST: Routine price & DMA audit for {sym}",
+                "catalyst_type": "No News Catalyst",
+                "materiality_score": 50,
             }
             for sym in backup_pool[:4]
         ]
@@ -688,6 +702,7 @@ async def run_single_day_news_replay(
             "stage0_raw_headlines": len(raw_headlines),
             "stage1_after_noise_filter": len(stage1_filtered),
             "stage2_gemini_catalysts": len(all_candidates),
+            "stage2_engine": stage2_engine,
             "stage3_groq_evaluated": len(replayed_trades),
         },
         "stage1_preview": stage1_filtered[:8],
