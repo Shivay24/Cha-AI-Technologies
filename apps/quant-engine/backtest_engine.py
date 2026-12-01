@@ -10,6 +10,8 @@ import csv
 import json
 import asyncio
 import urllib.parse
+import urllib.request
+import urllib.error
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta
 from typing import List, Dict, Any, Optional
@@ -37,6 +39,32 @@ _NSE_MASTER_CACHE: Dict[str, Dict[str, str]] = {}
 def _normalize_nse_symbol(raw_sym: str) -> str:
     clean = str(raw_sym or "").replace(".NS", "").replace(".BO", "").strip().upper()
     return LEGACY_TICKER_MAP.get(clean, clean)
+
+
+def _clean_api_key(raw: str) -> str:
+    return "".join(ch for ch in (raw or "").strip().strip('"').strip("'") if 32 < ord(ch) < 127)
+
+
+async def _post_json_stdlib(
+    url: str,
+    payload: Dict[str, Any],
+    headers: Optional[Dict[str, str]] = None,
+    timeout: float = 20.0,
+) -> tuple[int, str]:
+    req_headers = {"Content-Type": "application/json", "User-Agent": "Cha-AI-Quant/1.0"}
+    if headers:
+        req_headers.update(headers)
+    data = json.dumps(payload).encode("utf-8")
+
+    def _do_req() -> tuple[int, str]:
+        req = urllib.request.Request(url, data=data, headers=req_headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.getcode(), resp.read().decode("utf-8", errors="replace")
+        except urllib.error.HTTPError as e:
+            return e.code, e.read().decode("utf-8", errors="replace")
+
+    return await asyncio.to_thread(_do_req)
 
 
 def _parse_json_safe(raw: str) -> Dict[str, Any]:
@@ -176,7 +204,7 @@ async def _fetch_historical_day_headlines(
     async with httpx.AsyncClient(timeout=15.0, http2=False, follow_redirects=True) as client:
         for q in queries:
             encoded_q = urllib.parse.quote_plus(q)
-            rss_url = f"https://news.google.com/rss/search?q={encoded_q}&hl=en-IN&gl=IN&ceid=IN:en"
+            rss_url = f"[https://news.google.com/rss/search?q=](https://news.google.com/rss/search?q=){encoded_q}&hl=en-IN&gl=IN&ceid=IN:en"
             try:
                 resp = await client.get(rss_url, headers=headers)
                 if resp.status_code == 200 and "<item>" in resp.text:
@@ -212,7 +240,7 @@ async def _fetch_historical_day_headlines(
         # Fallback RSS if Google News RSS throttled cloud IP
         if not raw_items:
             bing_q = urllib.parse.quote_plus(f"India NSE BSE stock market profit order {month_year}")
-            bing_url = f"https://www.bing.com/news/search?q={bing_q}&format=rss"
+            bing_url = f"[https://www.bing.com/news/search?q=](https://www.bing.com/news/search?q=){bing_q}&format=rss"
             try:
                 resp = await client.get(bing_url, headers=headers)
                 if resp.status_code == 200 and "<item>" in resp.text:
@@ -236,6 +264,7 @@ async def _fetch_historical_day_headlines(
                 pass
 
     return raw_items
+
 
 def _stage1_python_noise_filter(raw_items: List[Dict[str, str]]) -> List[Dict[str, str]]:
     """
@@ -270,13 +299,13 @@ async def _stage2_gemini_triage(
     STAGE 2: Filters noise and extracts true stock-specific structural catalysts
     using Gemini (primary) with Groq LPU (secondary) and Yahoo auto-search fallback.
     """
-    gemini_key = (os.getenv("BACKTEST_GEMINI_API_KEY") or os.getenv("GEMINI_API_KEY") or "").strip()
-    groq_key = (
+    gemini_key = _clean_api_key(os.getenv("BACKTEST_GEMINI_API_KEY") or os.getenv("GEMINI_API_KEY") or "")
+    groq_key = _clean_api_key(
         os.getenv("BACKTEST_GROQ_API_KEY")
         or os.getenv("BACKTEST_GROK_API_KEY")
         or os.getenv("GROQ_API_KEY")
         or ""
-    ).strip()
+    )
 
     if not candidates:
         return [], "No-Stage1-Candidates"
@@ -320,19 +349,19 @@ async def _stage2_gemini_triage(
         for model_name in ("gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.6-flash"):
             url = f"[https://generativelanguage.googleapis.com/v1beta/models/](https://generativelanguage.googleapis.com/v1beta/models/){model_name}:generateContent?key={gemini_key}"
             try:
-                async with httpx.AsyncClient(timeout=20.0, http2=False) as client:
-                    resp = await client.post(url, json=body)
-                    if resp.status_code == 200:
-                        cand_list = resp.json().get("candidates") or []
-                        parts = (cand_list[0].get("content", {}).get("parts") or []) if cand_list else []
-                        txt = "".join(str(p.get("text") or "") for p in parts if isinstance(p, dict)).strip()
-                        parsed = _parse_json_safe(txt)
-                        validated = await _validate_cats(parsed)
-                        if validated:
-                            return validated, f"Gemini-{model_name}"
-                        errors.append(f"{model_name}:Empty")
-                    else:
-                        errors.append(f"{model_name}:HTTP-{resp.status_code}")
+                status_code, raw_text = await _post_json_stdlib(url, body, timeout=20.0)
+                if status_code == 200:
+                    resp_json = json.loads(raw_text)
+                    cand_list = resp_json.get("candidates") or []
+                    parts = (cand_list[0].get("content", {}).get("parts") or []) if cand_list else []
+                    txt = "".join(str(p.get("text") or "") for p in parts if isinstance(p, dict)).strip()
+                    parsed = _parse_json_safe(txt)
+                    validated = await _validate_cats(parsed)
+                    if validated:
+                        return validated, f"Gemini-{model_name}"
+                    errors.append(f"{model_name}:Empty")
+                else:
+                    errors.append(f"{model_name}:HTTP-{status_code}")
             except Exception as exc:
                 errors.append(f"{model_name}:{type(exc).__name__}")
                 continue
@@ -340,23 +369,25 @@ async def _stage2_gemini_triage(
     # Secondary Stage-2 Triage via Groq LPU (if Gemini had a transient timeout/503)
     if groq_key:
         try:
-            async with httpx.AsyncClient(timeout=20.0, http2=False) as client:
-                resp = await client.post(
-                    "[https://api.groq.com/openai/v1/chat/completions](https://api.groq.com/openai/v1/chat/completions)",
-                    headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
-                    json={
-                        "model": "openai/gpt-oss-120b",
-                        "temperature": 0.0,
-                        "response_format": {"type": "json_object"},
-                        "messages": [{"role": "user", "content": prompt}],
-                    },
-                )
-                if resp.status_code == 200:
-                    txt = resp.json()["choices"][0]["message"]["content"]
-                    parsed = _parse_json_safe(txt)
-                    validated = await _validate_cats(parsed)
-                    if validated:
-                        return validated, "Groq-Stage2-Triage"
+            status_code, raw_text = await _post_json_stdlib(
+                "[https://api.groq.com/openai/v1/chat/completions](https://api.groq.com/openai/v1/chat/completions)",
+                {
+                    "model": "openai/gpt-oss-120b",
+                    "temperature": 0.0,
+                    "response_format": {"type": "json_object"},
+                    "messages": [{"role": "user", "content": prompt}],
+                },
+                headers={"Authorization": f"Bearer {groq_key}"},
+                timeout=20.0,
+            )
+            if status_code == 200:
+                txt = json.loads(raw_text)["choices"][0]["message"]["content"]
+                parsed = _parse_json_safe(txt)
+                validated = await _validate_cats(parsed)
+                if validated:
+                    return validated, "Groq-Stage2-Triage"
+            else:
+                errors.append(f"Groq2:HTTP-{status_code}")
         except Exception as exc:
             errors.append(f"Groq2:{type(exc).__name__}")
 
@@ -384,8 +415,8 @@ async def _stage2_gemini_triage(
 async def _fetch_10y_ohlc(symbol: str, anchor_date: str = "2023-01-01") -> List[Dict[str, Any]]:
     yf_sym = symbol if symbol.startswith("^") else f"{symbol.replace('.NS', '').strip().upper()}.NS"
     urls = [
-        f"https://query2.finance.yahoo.com/v8/finance/chart/{yf_sym}?period1=1483228800&period2=1796083200&interval=1d",
-        f"https://query1.finance.yahoo.com/v8/finance/chart/{yf_sym}?period1=1483228800&period2=1796083200&interval=1d",
+        f"[https://query2.finance.yahoo.com/v8/finance/chart/](https://query2.finance.yahoo.com/v8/finance/chart/){yf_sym}?period1=1483228800&period2=1796083200&interval=1d",
+        f"[https://query1.finance.yahoo.com/v8/finance/chart/](https://query1.finance.yahoo.com/v8/finance/chart/){yf_sym}?period1=1483228800&period2=1796083200&interval=1d",
     ]
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
@@ -451,7 +482,7 @@ async def _fetch_10y_ohlc(symbol: str, anchor_date: str = "2023-01-01") -> List[
 async def _fetch_active_learned_rules() -> List[Dict[str, Any]]:
     """Fetches cumulative ACTIVE CIO rules from Supabase f10_backtest_rules."""
     sb_url = (os.getenv("SUPABASE_URL") or "").strip().rstrip("/")
-    sb_key = (os.getenv("SUPABASE_SERVICE_ROLE_KEY") or os.getenv("SUPABASE_ANON_KEY") or "").strip()
+    sb_key = _clean_api_key(os.getenv("SUPABASE_SERVICE_ROLE_KEY") or os.getenv("SUPABASE_ANON_KEY") or "")
     if not sb_url or not sb_key:
         return []
     url = f"{sb_url}/rest/v1/f10_backtest_rules?status=eq.ACTIVE&order=created_at.asc&limit=30"
@@ -471,14 +502,14 @@ async def distill_and_save_day_inference(replay_payload: Dict[str, Any]) -> Dict
     Distills 1 crisp, non-overfitted CIO rule from a completed replay day's outcomes
     (missed winners vs saved traps) and appends it to Supabase f10_backtest_rules.
     """
-    groq_key = (
+    groq_key = _clean_api_key(
         os.getenv("BACKTEST_GROQ_API_KEY")
         or os.getenv("BACKTEST_GROK_API_KEY")
         or os.getenv("GROQ_API_KEY")
         or ""
-    ).strip()
+    )
     sb_url = (os.getenv("SUPABASE_URL") or "").strip().rstrip("/")
-    sb_key = (os.getenv("SUPABASE_SERVICE_ROLE_KEY") or os.getenv("SUPABASE_ANON_KEY") or "").strip()
+    sb_key = _clean_api_key(os.getenv("SUPABASE_SERVICE_ROLE_KEY") or os.getenv("SUPABASE_ANON_KEY") or "")
 
     replay_date = replay_payload.get("replay_date", "unknown")
     trades = replay_payload.get("trades") or []
@@ -499,39 +530,38 @@ async def distill_and_save_day_inference(replay_payload: Dict[str, Any]) -> Dict
     new_rule = ""
     evidence = ""
     if groq_key:
-        async with httpx.AsyncClient(timeout=20.0, http2=False) as client:
-            resp = await client.post(
-                "[https://api.groq.com/openai/v1/chat/completions](https://api.groq.com/openai/v1/chat/completions)",
-                headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
-                json={
-                    "model": "openai/gpt-oss-120b",
-                    "temperature": 0.0,
-                    "response_format": {"type": "json_object"},
-                    "messages": [{"role": "user", "content": prompt}],
-                },
-            )
-            if resp.status_code == 200:
-                parsed = _parse_json_safe(resp.json()["choices"][0]["message"]["content"])
-                new_rule = str(parsed.get("rule_text") or "").strip()
-                evidence = str(parsed.get("evidence_symbols") or "").strip()
+        status_code, raw_text = await _post_json_stdlib(
+            "[https://api.groq.com/openai/v1/chat/completions](https://api.groq.com/openai/v1/chat/completions)",
+            {
+                "model": "openai/gpt-oss-120b",
+                "temperature": 0.0,
+                "response_format": {"type": "json_object"},
+                "messages": [{"role": "user", "content": prompt}],
+            },
+            headers={"Authorization": f"Bearer {groq_key}"},
+            timeout=20.0,
+        )
+        if status_code == 200:
+            parsed = _parse_json_safe(json.loads(raw_text)["choices"][0]["message"]["content"])
+            new_rule = str(parsed.get("rule_text") or "").strip()
+            evidence = str(parsed.get("evidence_symbols") or "").strip()
 
     if new_rule and sb_url and sb_key:
-        async with httpx.AsyncClient(timeout=8.0, http2=False) as client:
-            await client.post(
-                f"{sb_url}/rest/v1/f10_backtest_rules",
-                headers={
-                    "apikey": sb_key,
-                    "Authorization": f"Bearer {sb_key}",
-                    "Content-Type": "application/json",
-                    "Prefer": "return=representation",
-                },
-                json={
-                    "rule_text": new_rule,
-                    "source_date": replay_date,
-                    "evidence_symbols": evidence,
-                    "status": "ACTIVE",
-                },
-            )
+        await _post_json_stdlib(
+            f"{sb_url}/rest/v1/f10_backtest_rules",
+            {
+                "rule_text": new_rule,
+                "source_date": replay_date,
+                "evidence_symbols": evidence,
+                "status": "ACTIVE",
+            },
+            headers={
+                "apikey": sb_key,
+                "Authorization": f"Bearer {sb_key}",
+                "Prefer": "return=representation",
+            },
+            timeout=8.0,
+        )
 
     updated_rules = await _fetch_active_learned_rules()
     return {"saved_rule": new_rule, "evidence": evidence, "active_rules": updated_rules}
@@ -548,12 +578,12 @@ async def _stage3_groq_horizon_audit(
     STAGE 3 (BACKTEST_GROK_API_KEY -> Groq LPU): Runs point-in-time forensic + technical audit
     using ONLY data available on or before target_date, locking AI horizon, SL, and target price.
     """
-    groq_key = (
+    groq_key = _clean_api_key(
         os.getenv("BACKTEST_GROQ_API_KEY")
         or os.getenv("BACKTEST_GROK_API_KEY")
         or os.getenv("GROQ_API_KEY")
         or ""
-    ).strip()
+    )
     cmp_val = snapshot["entry_price"]
     swing = float(snapshot.get("swing_3m_pct") or 18.0)
 
@@ -580,58 +610,58 @@ async def _stage3_groq_horizon_audit(
     fallback_reason = "No-Groq-Key"
     if groq_key:
         try:
-            async with httpx.AsyncClient(timeout=20.0, http2=False) as client:
-                resp = await client.post(
-                    "[https://api.groq.com/openai/v1/chat/completions](https://api.groq.com/openai/v1/chat/completions)",
-                    headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
-                    json={
-                        "model": "openai/gpt-oss-120b",
-                        "temperature": 0.0,
-                        "response_format": {"type": "json_object"},
-                        "messages": [
-                            {"role": "system", "content": sys_prompt},
-                            {"role": "user", "content": usr_prompt},
-                        ],
-                    },
-                )
-                if resp.status_code == 200:
-                    parsed = _parse_json_safe(resp.json()["choices"][0]["message"]["content"])
-                    rec_h = str(parsed.get("recommended_horizon") or "3M").upper()
-                    if rec_h not in HORIZON_DAYS:
-                        rec_h = "3M"
+            status_code, raw_text = await _post_json_stdlib(
+                "[https://api.groq.com/openai/v1/chat/completions](https://api.groq.com/openai/v1/chat/completions)",
+                {
+                    "model": "openai/gpt-oss-120b",
+                    "temperature": 0.0,
+                    "response_format": {"type": "json_object"},
+                    "messages": [
+                        {"role": "system", "content": sys_prompt},
+                        {"role": "user", "content": usr_prompt},
+                    ],
+                },
+                headers={"Authorization": f"Bearer {groq_key}"},
+                timeout=20.0,
+            )
+            if status_code == 200:
+                parsed = _parse_json_safe(json.loads(raw_text)["choices"][0]["message"]["content"])
+                rec_h = str(parsed.get("recommended_horizon") or "3M").upper()
+                if rec_h not in HORIZON_DAYS:
+                    rec_h = "3M"
 
-                    verdict = str(parsed.get("verdict") or "NOT_READY_YET").upper()
-                    if "NO_NEWS_CATALYST" in headline:
-                        verdict = "NOT_READY_YET"
+                verdict = str(parsed.get("verdict") or "NOT_READY_YET").upper()
+                if "NO_NEWS_CATALYST" in headline:
+                    verdict = "NOT_READY_YET"
 
-                    min_sl_pct = {"1M": 0.065, "3M": 0.085, "6M": 0.105, "9M": 0.115, "1Y": 0.125}[rec_h]
-                    vol_scale = max(0.65, min(1.35, swing / 20.0))
-                    base_tgt_pct = {"1M": 0.11, "3M": 0.15, "6M": 0.22, "9M": 0.26, "1Y": 0.30}[rec_h]
-                    min_tgt_pct = round(base_tgt_pct * vol_scale, 3)
+                min_sl_pct = {"1M": 0.065, "3M": 0.085, "6M": 0.105, "9M": 0.115, "1Y": 0.125}[rec_h]
+                vol_scale = max(0.65, min(1.35, swing / 20.0))
+                base_tgt_pct = {"1M": 0.11, "3M": 0.15, "6M": 0.22, "9M": 0.26, "1Y": 0.30}[rec_h]
+                min_tgt_pct = round(base_tgt_pct * vol_scale, 3)
 
-                    sl = float(parsed.get("ai_stop_loss") or 0.0)
-                    tgt = float(parsed.get("ai_target_price") or 0.0)
+                sl = float(parsed.get("ai_stop_loss") or 0.0)
+                tgt = float(parsed.get("ai_target_price") or 0.0)
 
-                    max_allowed_sl = round(cmp_val * (1.0 - min_sl_pct), 2)
-                    min_allowed_sl = round(cmp_val * 0.82, 2)
-                    if sl <= 0 or sl > max_allowed_sl or sl < min_allowed_sl:
-                        sl = max_allowed_sl
+                max_allowed_sl = round(cmp_val * (1.0 - min_sl_pct), 2)
+                min_allowed_sl = round(cmp_val * 0.82, 2)
+                if sl <= 0 or sl > max_allowed_sl or sl < min_allowed_sl:
+                    sl = max_allowed_sl
 
-                    min_allowed_tgt = round(cmp_val * (1.0 + min_tgt_pct), 2)
-                    if tgt < min_allowed_tgt:
-                        tgt = min_allowed_tgt
+                min_allowed_tgt = round(cmp_val * (1.0 + min_tgt_pct), 2)
+                if tgt < min_allowed_tgt:
+                    tgt = min_allowed_tgt
 
-                    return {
-                        "verdict": verdict,
-                        "recommended_horizon": rec_h,
-                        "ai_stop_loss": round(sl, 2),
-                        "ai_target_price": round(tgt, 2),
-                        "confidence": int(parsed.get("confidence") or 78),
-                        "rationale": parsed.get("rationale", "Groq AI point-in-time horizon lock."),
-                        "engine": "Backtest-Groq-120B",
-                    }
-                else:
-                    fallback_reason = f"Groq-HTTP-{resp.status_code}"
+                return {
+                    "verdict": verdict,
+                    "recommended_horizon": rec_h,
+                    "ai_stop_loss": round(sl, 2),
+                    "ai_target_price": round(tgt, 2),
+                    "confidence": int(parsed.get("confidence") or 78),
+                    "rationale": parsed.get("rationale", "Groq AI point-in-time horizon lock."),
+                    "engine": "Backtest-Groq-120B",
+                }
+            else:
+                fallback_reason = f"Groq-HTTP-{status_code}"
         except Exception as exc:
             fallback_reason = f"Groq-Err-{type(exc).__name__}"
 
