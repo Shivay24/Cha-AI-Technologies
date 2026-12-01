@@ -555,7 +555,25 @@ export default function ChaAiPmsTechWorkstation() {
       setReplayLoading(false);
     }
   };
+const [distillingRule, setDistillingRule] = useState(false);
 
+const handleDistillDayRule = async () => {
+  if (!replayData) return;
+  setDistillingRule(true);
+  try {
+    const res = await fetch(`${ENGINE_URL}/research/distill-rule`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(replayData),
+    });
+    const out = await res.json();
+    if (out.active_rules) {
+      setReplayData((prev: any) => ({ ...prev, active_rules: out.active_rules }));
+    }
+  } finally {
+    setDistillingRule(false);
+  }
+};
   const handleResolveRuleProposal = async (proposalId: string, decision: "APPROVED" | "REJECTED") => {
     try {
       const res = await fetch(`${ENGINE_URL}/rules/proposals/${proposalId}/resolve`, {
@@ -4526,6 +4544,54 @@ export default function ChaAiPmsTechWorkstation() {
               <div style={{ fontSize: "10px", color: "#71717a" }}>Weak setups blocked</div>
             </div>
           </div>
+          <div
+  style={{
+    backgroundColor: "rgba(245, 158, 11, 0.06)",
+    border: "1px solid rgba(245, 158, 11, 0.3)",
+    borderRadius: "8px",
+    padding: "12px",
+    display: "flex",
+    flexDirection: "column",
+    gap: "8px",
+  }}
+>
+  <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
+    <span style={{ fontSize: "11px", fontWeight: 700, color: "#fbbf24" }}>
+      CUMULATIVE CIO RULEBOOK ({(replayData.active_rules || []).length} ACTIVE RULES ENFORCED)
+    </span>
+    <button
+      onClick={handleDistillDayRule}
+      disabled={distillingRule}
+      style={{
+        backgroundColor: "#f59e0b",
+        color: "#000000",
+        fontWeight: 700,
+        fontSize: "10px",
+        padding: "5px 10px",
+        borderRadius: "4px",
+        border: "none",
+        cursor: "pointer",
+      }}
+    >
+      {distillingRule ? "EXTRACTING RULE..." : "+ DISTILL DAY INFERENCE TO RULEBOOK"}
+    </button>
+  </div>
+
+  {(replayData.active_rules || []).length > 0 ? (
+    <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+      {(replayData.active_rules || []).map((r: any, i: number) => (
+        <div key={r.id || i} style={{ fontSize: "11px", color: "#e4e4e7", borderTop: "1px solid #27272a", paddingTop: "4px" }}>
+          <span style={{ color: "#34d399", fontWeight: 700 }}>[Rule #{i + 1} • {r.source_date}]</span>{" "}
+          {r.rule_text}
+        </div>
+      ))}
+    </div>
+  ) : (
+    <div style={{ fontSize: "11px", color: "#a1a1aa" }}>
+      No custom rules active yet. Run a date and click "+ DISTILL DAY INFERENCE TO RULEBOOK" to begin compounding rules.
+    </div>
+  )}
+</div>
 
           {/* Collapsible Stage-1 Headline Inspector */}
           {(replayData.stage1_preview || []).length > 0 && (
