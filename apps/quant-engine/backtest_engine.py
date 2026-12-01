@@ -178,93 +178,82 @@ async def _fetch_historical_day_headlines(
     target_date: str, universe: Dict[str, Dict[str, str]]
 ) -> List[Dict[str, str]]:
     """
-    Fetches historical Indian corporate & equity headlines (2019–2026) via
-    publisher-scoped Google News Archive RSS windows with Bing News RSS fallback.
+    Fetches point-in-time Indian corporate & equity headlines (2019–2026) using
+    GDELT 2.0 Historical DOC API (exact date window, zero datacenter blocks)
+    with Google News Archive RSS as secondary source.
     """
     dt = datetime.strptime(target_date, "%Y-%m-%d")
-    month_year = dt.strftime("%B %Y")
+    d_start = (dt - timedelta(days=1)).strftime("%Y%m%d000000")
+    d_end = (dt + timedelta(days=1)).strftime("%Y%m%d235959")
     d_after = (dt - timedelta(days=3)).strftime("%Y-%m-%d")
     d_before = (dt + timedelta(days=3)).strftime("%Y-%m-%d")
+    month_year = dt.strftime("%B %Y")
 
     raw_items: List[Dict[str, str]] = []
     seen_titles = set()
 
-    queries = [
-        f"(site:economictimes.indiatimes.com OR site:livemint.com) shares OR profit OR order after:{d_after} before:{d_before}",
-        f"(site:moneycontrol.com OR site:business-standard.com) NSE OR BSE OR results after:{d_after} before:{d_before}",
-        f"NSE BSE India stock market {month_year}",
-        f"India quarterly results profit order {month_year}",
+    def _add_headline(title: str, src: str) -> None:
+        clean_title = title.rsplit(" - ", 1)[0].strip() if " - " in title else title.strip()
+        key = clean_title.lower()[:75]
+        if clean_title and len(clean_title) >= 14 and key not in seen_titles:
+            seen_titles.add(key)
+            raw_items.append({
+                "headline": clean_title,
+                "published_at": target_date,
+                "source": src or "Archive Wire",
+                "symbol_hint": _match_symbol_from_universe(clean_title, universe, target_date),
+            })
+
+    # 1. Primary: GDELT 2.0 Historical Archive (exact 48h point-in-time window, Indian financial domains)
+    gdelt_queries = [
+        '(domain:economictimes.indiatimes.com OR domain:livemint.com OR domain:moneycontrol.com OR domain:business-standard.com) (shares OR profit OR order OR merger OR acquisition OR results)',
+        'India (NSE OR BSE) (shares OR profit OR order OR results OR stake)',
     ]
+    for gq in gdelt_queries:
+        gdelt_url = (
+            "https://api.gdeltproject.org/api/v2/doc/doc"
+            f"?query={urllib.parse.quote(gq)}"
+            f"&mode=artlist&maxrecords=30&format=json"
+            f"&startdatetime={d_start}&enddatetime={d_end}"
+        )
+        try:
+            def _get_gdelt() -> str:
+                req = urllib.request.Request(gdelt_url, headers={"User-Agent": "Mozilla/5.0"})
+                with urllib.request.urlopen(req, timeout=12.0) as r:
+                    return r.read().decode("utf-8", errors="replace")
 
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-        "Accept": "application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
-    }
+            raw_txt = await asyncio.to_thread(_get_gdelt)
+            data = json.loads(raw_txt)
+            for art in data.get("articles") or []:
+                _add_headline(str(art.get("title") or ""), str(art.get("domain") or "GDELT Archive"))
+        except Exception:
+            continue
 
-    async with httpx.AsyncClient(timeout=15.0, http2=False, follow_redirects=True) as client:
-        for q in queries:
-            encoded_q = urllib.parse.quote_plus(q)
-            rss_url = f"[https://news.google.com/rss/search?q=](https://news.google.com/rss/search?q=){encoded_q}&hl=en-IN&gl=IN&ceid=IN:en"
+    # 2. Secondary: Google News Archive RSS (if < 15 headlines found)
+    if len(raw_items) < 15:
+        rss_queries = [
+            f"(site:economictimes.indiatimes.com OR site:livemint.com) shares OR profit OR order after:{d_after} before:{d_before}",
+            f"NSE BSE India stock market {month_year}",
+        ]
+        for q in rss_queries:
+            rss_url = f"https://news.google.com/rss/search?q={urllib.parse.quote_plus(q)}&hl=en-IN&gl=IN&ceid=IN:en"
             try:
-                resp = await client.get(rss_url, headers=headers)
-                if resp.status_code == 200 and "<item>" in resp.text:
-                    root = ET.fromstring(resp.text)
+                def _get_rss() -> str:
+                    req = urllib.request.Request(rss_url, headers={"User-Agent": "Mozilla/5.0"})
+                    with urllib.request.urlopen(req, timeout=10.0) as r:
+                        return r.read().decode("utf-8", errors="replace")
+
+                xml_txt = await asyncio.to_thread(_get_rss)
+                if "<item>" in xml_txt:
+                    root = ET.fromstring(xml_txt)
                     for item in root.findall(".//item")[:25]:
                         title = (item.findtext("title") or "").strip()
-                        source_el = item.find("source")
-                        src_name = (
-                            source_el.text if source_el is not None else "Archive RSS"
-                        ).strip()
-                        clean_title = (
-                            title.rsplit(" - ", 1)[0].strip()
-                            if " - " in title
-                            else title
-                        )
-                        key = clean_title.lower()[:75]
-                        if clean_title and key not in seen_titles:
-                            seen_titles.add(key)
-                            raw_items.append(
-                                {
-                                    "headline": clean_title,
-                                    "published_at": target_date,
-                                    "source": src_name,
-                                    "symbol_hint": _match_symbol_from_universe(
-                                        clean_title, universe, target_date
-                                    ),
-                                }
-                            )
-                await asyncio.sleep(0.2)
+                        src_el = item.find("source")
+                        _add_headline(title, src_el.text if src_el is not None else "Google Archive RSS")
             except Exception:
                 continue
 
-        # Fallback RSS if Google News RSS throttled cloud IP
-        if not raw_items:
-            bing_q = urllib.parse.quote_plus(f"India NSE BSE stock market profit order {month_year}")
-            bing_url = f"[https://www.bing.com/news/search?q=](https://www.bing.com/news/search?q=){bing_q}&format=rss"
-            try:
-                resp = await client.get(bing_url, headers=headers)
-                if resp.status_code == 200 and "<item>" in resp.text:
-                    root = ET.fromstring(resp.text)
-                    for item in root.findall(".//item")[:25]:
-                        title = (item.findtext("title") or "").strip()
-                        key = title.lower()[:75]
-                        if title and key not in seen_titles:
-                            seen_titles.add(key)
-                            raw_items.append(
-                                {
-                                    "headline": title,
-                                    "published_at": target_date,
-                                    "source": "Bing Archive RSS",
-                                    "symbol_hint": _match_symbol_from_universe(
-                                        title, universe, target_date
-                                    ),
-                                }
-                            )
-            except Exception:
-                pass
-
     return raw_items
-
 
 def _stage1_python_noise_filter(raw_items: List[Dict[str, str]]) -> List[Dict[str, str]]:
     """
@@ -415,69 +404,70 @@ async def _stage2_gemini_triage(
 async def _fetch_10y_ohlc(symbol: str, anchor_date: str = "2023-01-01") -> List[Dict[str, Any]]:
     yf_sym = symbol if symbol.startswith("^") else f"{symbol.replace('.NS', '').strip().upper()}.NS"
     urls = [
-        f"[https://query2.finance.yahoo.com/v8/finance/chart/](https://query2.finance.yahoo.com/v8/finance/chart/){yf_sym}?period1=1483228800&period2=1796083200&interval=1d",
-        f"[https://query1.finance.yahoo.com/v8/finance/chart/](https://query1.finance.yahoo.com/v8/finance/chart/){yf_sym}?period1=1483228800&period2=1796083200&interval=1d",
+        f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(yf_sym)}?period1=1483228800&period2=1796083200&interval=1d",
+        f"https://query2.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(yf_sym)}?range=10y&interval=1d",
     ]
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-        "Accept": "application/json",
-    }
-    for url in urls:
-        try:
-            async with httpx.AsyncClient(timeout=15.0, http2=False) as client:
-                resp = await client.get(url, headers=headers)
-                if resp.status_code != 200:
-                    await asyncio.sleep(0.3)
-                    continue
-                res = resp.json().get("chart", {}).get("result", [])
-                if not res:
-                    continue
-                ts_list = res[0].get("timestamp") or []
-                q = (res[0].get("indicators", {}).get("quote") or [{}])[0]
-                highs, lows, closes = q.get("high") or [], q.get("low") or [], q.get("close") or []
-                bars: List[Dict[str, Any]] = []
-                for i, ts in enumerate(ts_list):
-                    c = closes[i] if i < len(closes) else None
-                    h = highs[i] if i < len(highs) else None
-                    l = lows[i] if i < len(lows) else None
-                    if c is None or h is None or l is None or c <= 0:
-                        continue
-                    bars.append({
-                        "date": datetime.utcfromtimestamp(ts).strftime("%Y-%m-%d"),
-                        "high": round(float(h), 2),
-                        "low": round(float(l), 2),
-                        "close": round(float(c), 2),
-                    })
-                if bars:
-                    return bars
-        except Exception:
-            await asyncio.sleep(0.3)
-            continue
 
-    # Stooq free daily CSV fallback if Yahoo Finance throttles cloud IP
-    if not symbol.startswith("^"):
-        clean_sym = symbol.replace(".NS", "").strip().lower()
-        stooq_url = f"[https://stooq.com/q/d/l/?s=](https://stooq.com/q/d/l/?s=){clean_sym}.in&i=d"
+    def _fetch_url(u: str) -> tuple[int, str]:
+        req = urllib.request.Request(
+            u,
+            headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                "Accept": "application/json,text/csv,*/*",
+            },
+        )
         try:
-            async with httpx.AsyncClient(timeout=12.0, http2=False) as client:
-                resp = await client.get(stooq_url, headers={"User-Agent": "Mozilla/5.0"})
-                if resp.status_code == 200 and "Date,Open,High,Low,Close" in resp.text:
-                    bars = []
-                    for row in csv.DictReader(io.StringIO(resp.text)):
-                        d = (row.get("Date") or "").strip()
-                        try:
-                            h, l, c = float(row["High"]), float(row["Low"]), float(row["Close"])
-                            if d and c > 0:
-                                bars.append({"date": d, "high": round(h, 2), "low": round(l, 2), "close": round(c, 2)})
-                        except Exception:
+            with urllib.request.urlopen(req, timeout=12.0) as r:
+                return r.getcode(), r.read().decode("utf-8", errors="replace")
+        except Exception:
+            return 0, ""
+
+    for url in urls:
+        status, body = await asyncio.to_thread(_fetch_url, url)
+        if status == 200 and body:
+            try:
+                res = json.loads(body).get("chart", {}).get("result", [])
+                if res:
+                    ts_list = res[0].get("timestamp") or []
+                    q = (res[0].get("indicators", {}).get("quote") or [{}])[0]
+                    highs, lows, closes = q.get("high") or [], q.get("low") or [], q.get("close") or []
+                    bars: List[Dict[str, Any]] = []
+                    for i, ts in enumerate(ts_list):
+                        c = closes[i] if i < len(closes) else None
+                        h = highs[i] if i < len(highs) else None
+                        l = lows[i] if i < len(lows) else None
+                        if c is None or h is None or l is None or c <= 0:
                             continue
+                        bars.append({
+                            "date": datetime.utcfromtimestamp(ts).strftime("%Y-%m-%d"),
+                            "high": round(float(h), 2),
+                            "low": round(float(l), 2),
+                            "close": round(float(c), 2),
+                        })
                     if bars:
                         return bars
-        except Exception:
-            pass
+            except Exception:
+                continue
+
+    # Stooq daily CSV fallback
+    if not symbol.startswith("^"):
+        clean_sym = symbol.replace(".NS", "").strip().lower()
+        stooq_url = f"https://stooq.com/q/d/l/?s={clean_sym}.in&i=d"
+        status, body = await asyncio.to_thread(_fetch_url, stooq_url)
+        if status == 200 and "Date,Open,High,Low,Close" in body:
+            bars = []
+            for row in csv.DictReader(io.StringIO(body)):
+                d = (row.get("Date") or "").strip()
+                try:
+                    h, l, c = float(row["High"]), float(row["Low"]), float(row["Close"])
+                    if d and c > 0:
+                        bars.append({"date": d, "high": round(h, 2), "low": round(l, 2), "close": round(c, 2)})
+                except Exception:
+                    continue
+            if bars:
+                return bars
 
     return []
-
 
 async def _fetch_active_learned_rules() -> List[Dict[str, Any]]:
     """Fetches cumulative ACTIVE CIO rules from Supabase f10_backtest_rules."""
@@ -795,11 +785,8 @@ async def run_single_day_news_replay(
 
     syms_to_fetch = list(dict.fromkeys(["^NSEI"] + [c["symbol"] for c in all_candidates]))
 
-    bars_map: Dict[str, List[Dict[str, Any]]] = {}
-    for sym in syms_to_fetch:
-        bars_map[sym] = await _fetch_10y_ohlc(sym, target_date)
-        await asyncio.sleep(0.15)
-
+    fetched_lists = await asyncio.gather(*[_fetch_10y_ohlc(sym, target_date) for sym in syms_to_fetch])
+    bars_map: Dict[str, List[Dict[str, Any]]] = dict(zip(syms_to_fetch, fetched_lists))
     nifty_hist = [b for b in (bars_map.get("^NSEI") or []) if b["date"] <= target_date]
     nifty_bullish = True
     if len(nifty_hist) >= 200:
