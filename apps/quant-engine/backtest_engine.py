@@ -4,6 +4,7 @@ Uses dedicated BACKTEST_GEMINI_API_KEY (Stage 2 Triage) & BACKTEST_GROK_API_KEY 
 so live terminal credits remain 100% untouched.
 """
 from __future__ import annotations
+import ssl
 import os
 import io
 import csv
@@ -55,17 +56,17 @@ async def _post_json_stdlib(
     if headers:
         req_headers.update(headers)
     data = json.dumps(payload).encode("utf-8")
+    ctx = ssl._create_unverified_context()
 
     def _do_req() -> tuple[int, str]:
         req = urllib.request.Request(url, data=data, headers=req_headers, method="POST")
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
                 return resp.getcode(), resp.read().decode("utf-8", errors="replace")
         except urllib.error.HTTPError as e:
             return e.code, e.read().decode("utf-8", errors="replace")
 
     return await asyncio.to_thread(_do_req)
-
 
 def _parse_json_safe(raw: str) -> Dict[str, Any]:
     cleaned = (raw or "").strip()
