@@ -249,7 +249,7 @@ async def _stage2_gemini_triage(
     if not candidates:
         return [], "No-Stage1-Candidates"
 
-    last_err = "No-Gemini-Key"
+    errors: List[str] = []
     if gemini_key:
         prompt = (
             f"You are Stage-2 Equity News Triage on date {target_date} (Indian NSE/BSE). "
@@ -265,7 +265,7 @@ async def _stage2_gemini_triage(
             "contents": [{"parts": [{"text": prompt}]}],
             "generationConfig": {"temperature": 0.0, "responseMimeType": "application/json"},
         }
-        for model_name in ("gemini-2.5-flash", "gemini-2.0-flash"):
+        for model_name in ("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-1.5-flash"):
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={gemini_key}"
             try:
                 async with httpx.AsyncClient(timeout=20.0, http2=False) as client:
@@ -289,30 +289,49 @@ async def _stage2_gemini_triage(
                             validated.append({**c, "symbol": sym})
                         if validated:
                             return validated[:8], f"Gemini-{model_name}"
-                        last_err = f"{model_name}-Empty-JSON"
+                        errors.append(f"{model_name}:Empty")
                     else:
-                        last_err = f"{model_name}-HTTP-{resp.status_code}"
+                        errors.append(f"{model_name}:HTTP-{resp.status_code}")
             except Exception as exc:
-                last_err = f"{model_name}-{type(exc).__name__}"
+                errors.append(f"{model_name}:{type(exc).__name__}")
                 continue
 
-    # Fallback: Match real headlines against NSE 2,000+ universe or Yahoo Search
+    # Fallback: Scan real corporate-action headlines and auto-resolve NSE tickers via Yahoo Search
+    action_words = (
+        "acquire", "acquisition", "merger", "order", "wins", "profit", "results",
+        "q1", "q2", "q3", "q4", "cfo", "ceo", "capex", "expansion", "stake", "deal", "upgrade"
+    )
     fallback: List[Dict[str, Any]] = []
     seen_syms = set()
     for c in candidates:
-        hint = c.get("symbol_hint") or _match_symbol_from_universe(
-            c.get("headline", ""), universe, target_date
-        )
-        if hint != "UNKNOWN" and hint not in seen_syms:
+        if len(fallback) >= 6:
+            break
+        headline = c.get("headline", "")
+        low = headline.lower()
+        hint = c.get("symbol_hint") or _match_symbol_from_universe(headline, universe, target_date)
+
+        if hint == "UNKNOWN" and any(w in low for w in action_words):
+            words = [w.strip(",.:;\"'()") for w in headline.split()]
+            cap_phrase = []
+            for w in words[:5]:
+                if w and w[0].isupper() and w.lower() not in ("brief", "update", "shares", "stocks", "why", "how"):
+                    cap_phrase.append(w)
+                elif cap_phrase:
+                    break
+            if cap_phrase:
+                hint = await _resolve_ticker_via_yahoo(" ".join(cap_phrase[:3]))
+
+        if hint not in ("", "UNKNOWN", "NONE", "N/A") and hint not in seen_syms:
             seen_syms.add(hint)
             fallback.append({
                 "symbol": hint,
-                "headline": c["headline"],
+                "headline": headline,
                 "catalyst_type": "Historical Catalyst",
-                "materiality_score": 78,
+                "materiality_score": 80,
             })
-    return fallback[:8], f"Fallback ({last_err})"
 
+    err_summary = " | ".join(errors) if errors else "No-Gemini-Key"
+    return fallback[:8], f"Fallback ({err_summary})"
 async def _fetch_10y_ohlc(symbol: str, anchor_date: str = "2023-01-01") -> List[Dict[str, Any]]:
     yf_sym = symbol if symbol.startswith("^") else f"{symbol.replace('.NS', '').strip().upper()}.NS"
     urls = [
