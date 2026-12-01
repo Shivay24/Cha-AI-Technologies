@@ -243,25 +243,52 @@ async def _stage2_gemini_triage(
     universe: Dict[str, Dict[str, str]],
 ) -> tuple[List[Dict[str, Any]], str]:
     """
-    STAGE 2 (BACKTEST_GEMINI_API_KEY): Filters noise and extracts true stock-specific
-    structural catalysts across all 2,000+ NSE symbols, returning (catalysts, engine_status).
+    STAGE 2: Filters noise and extracts true stock-specific structural catalysts
+    using Gemini (primary) with Groq LPU (secondary) and Yahoo auto-search fallback.
     """
     gemini_key = (os.getenv("BACKTEST_GEMINI_API_KEY") or os.getenv("GEMINI_API_KEY") or "").strip()
+    groq_key = (
+        os.getenv("BACKTEST_GROQ_API_KEY")
+        or os.getenv("BACKTEST_GROK_API_KEY")
+        or os.getenv("GROQ_API_KEY")
+        or ""
+    ).strip()
+
     if not candidates:
         return [], "No-Stage1-Candidates"
 
+    prompt = (
+        f"You are Stage-2 Equity News Triage on date {target_date} (Indian NSE/BSE). "
+        f"From these headlines, extract up to 8 concrete stock-specific corporate catalysts "
+        f"(earnings, order wins, M&A, capex, regulatory rulings, broker upgrades) with valid NSE tickers. "
+        f"DROP personal-finance advice, product reviews, or generic index wrap-ups. "
+        f"CRITICAL: Only pick companies ALREADY listed on NSE on {target_date} (no post-{target_date[:4]} IPOs).\n"
+        f"Headlines:\n{json.dumps(candidates, indent=2)}\n\n"
+        'Return strictly JSON: {"catalysts": [{"symbol": "NSE_TICKER", "company_name": "Company Name", "headline": "...", '
+        '"catalyst_type": "Order Win|Earnings|Capex|Corporate Action|Regulatory", "materiality_score": 85}]}'
+    )
+
+    async def _validate_cats(raw_cats: Any) -> List[Dict[str, Any]]:
+        cats = raw_cats if isinstance(raw_cats, list) else (raw_cats.get("catalysts") if isinstance(raw_cats, dict) else [])
+        validated: List[Dict[str, Any]] = []
+        seen_syms = set()
+        for c in (cats or []):
+            if not isinstance(c, dict):
+                continue
+            sym = _normalize_nse_symbol(str(c.get("symbol") or ""))
+            if sym in ("", "UNKNOWN", "NONE", "N/A") and c.get("company_name"):
+                sym = await _resolve_ticker_via_yahoo(str(c["company_name"]))
+            if sym in ("", "UNKNOWN", "NONE", "N/A") or sym in seen_syms:
+                continue
+            if universe and sym in universe:
+                if universe[sym].get("listing_date", "1995-01-01") > target_date:
+                    continue
+            seen_syms.add(sym)
+            validated.append({**c, "symbol": sym})
+        return validated[:8]
+
     errors: List[str] = []
     if gemini_key:
-        prompt = (
-            f"You are Stage-2 Equity News Triage on date {target_date} (Indian NSE/BSE). "
-            f"From these headlines, extract up to 8 concrete stock-specific corporate catalysts "
-            f"(earnings, order wins, M&A, capex, regulatory rulings, broker upgrades) with valid NSE tickers. "
-            f"DROP personal-finance advice, product reviews, or generic index wrap-ups. "
-            f"CRITICAL: Only pick companies ALREADY listed on NSE on {target_date} (no post-{target_date[:4]} IPOs).\n"
-            f"Headlines:\n{json.dumps(candidates, indent=2)}\n\n"
-            'Return strictly JSON: {"catalysts": [{"symbol": "NSE_TICKER", "company_name": "Company Name", "headline": "...", '
-            '"catalyst_type": "Order Win|Earnings|Capex|Corporate Action|Regulatory", "materiality_score": 85}]}'
-        )
         body = {
             "contents": [{"parts": [{"text": prompt}]}],
             "generationConfig": {"temperature": 0.0, "responseMimeType": "application/json"},
@@ -272,24 +299,13 @@ async def _stage2_gemini_triage(
                 async with httpx.AsyncClient(timeout=20.0, http2=False) as client:
                     resp = await client.post(url, json=body)
                     if resp.status_code == 200:
-                        txt = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
+                        cand_list = resp.json().get("candidates") or []
+                        parts = (cand_list[0].get("content", {}).get("parts") or []) if cand_list else []
+                        txt = "".join(str(p.get("text") or "") for p in parts if isinstance(p, dict)).strip()
                         parsed = _parse_json_safe(txt)
-                        cats = parsed.get("catalysts") or []
-                        validated: List[Dict[str, Any]] = []
-                        seen_syms = set()
-                        for c in cats:
-                            sym = _normalize_nse_symbol(c.get("symbol", ""))
-                            if sym in ("", "UNKNOWN", "NONE", "N/A") and c.get("company_name"):
-                                sym = await _resolve_ticker_via_yahoo(str(c["company_name"]))
-                            if sym in ("", "UNKNOWN", "NONE", "N/A") or sym in seen_syms:
-                                continue
-                            if universe and sym in universe:
-                                if universe[sym].get("listing_date", "1995-01-01") > target_date:
-                                    continue
-                            seen_syms.add(sym)
-                            validated.append({**c, "symbol": sym})
+                        validated = await _validate_cats(parsed)
                         if validated:
-                            return validated[:8], f"Gemini-{model_name}"
+                            return validated, f"Gemini-{model_name}"
                         errors.append(f"{model_name}:Empty")
                     else:
                         errors.append(f"{model_name}:HTTP-{resp.status_code}")
@@ -297,31 +313,37 @@ async def _stage2_gemini_triage(
                 errors.append(f"{model_name}:{type(exc).__name__}")
                 continue
 
-    # Fallback: Scan real corporate-action headlines and auto-resolve NSE tickers via Yahoo Search
-    action_words = (
-        "acquire", "acquisition", "merger", "order", "wins", "profit", "results",
-        "q1", "q2", "q3", "q4", "cfo", "ceo", "capex", "expansion", "stake", "deal", "upgrade"
-    )
+    # Secondary Stage-2 Triage via Groq LPU (if Gemini had a transient timeout/503)
+    if groq_key:
+        try:
+            async with httpx.AsyncClient(timeout=20.0, http2=False) as client:
+                resp = await client.post(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
+                    json={
+                        "model": "openai/gpt-oss-120b",
+                        "temperature": 0.0,
+                        "response_format": {"type": "json_object"},
+                        "messages": [{"role": "user", "content": prompt}],
+                    },
+                )
+                if resp.status_code == 200:
+                    txt = resp.json()["choices"][0]["message"]["content"]
+                    parsed = _parse_json_safe(txt)
+                    validated = await _validate_cats(parsed)
+                    if validated:
+                        return validated, "Groq-Stage2-Triage"
+        except Exception as exc:
+            errors.append(f"Groq2:{type(exc).__name__}")
+
+    # Final Fallback: Keyword + Yahoo Search
     fallback: List[Dict[str, Any]] = []
     seen_syms = set()
     for c in candidates:
         if len(fallback) >= 6:
             break
         headline = c.get("headline", "")
-        low = headline.lower()
         hint = c.get("symbol_hint") or _match_symbol_from_universe(headline, universe, target_date)
-
-        if hint == "UNKNOWN" and any(w in low for w in action_words):
-            words = [w.strip(",.:;\"'()") for w in headline.split()]
-            cap_phrase = []
-            for w in words[:5]:
-                if w and w[0].isupper() and w.lower() not in ("brief", "update", "shares", "stocks", "why", "how"):
-                    cap_phrase.append(w)
-                elif cap_phrase:
-                    break
-            if cap_phrase:
-                hint = await _resolve_ticker_via_yahoo(" ".join(cap_phrase[:3]))
-
         if hint not in ("", "UNKNOWN", "NONE", "N/A") and hint not in seen_syms:
             seen_syms.add(hint)
             fallback.append({
@@ -331,7 +353,7 @@ async def _stage2_gemini_triage(
                 "materiality_score": 80,
             })
 
-    err_summary = " | ".join(errors) if errors else "No-Gemini-Key"
+    err_summary = " | ".join(errors) if errors else "No-API-Keys"
     return fallback[:8], f"Fallback ({err_summary})"
 async def _fetch_10y_ohlc(symbol: str, anchor_date: str = "2023-01-01") -> List[Dict[str, Any]]:
     yf_sym = symbol if symbol.startswith("^") else f"{symbol.replace('.NS', '').strip().upper()}.NS"
