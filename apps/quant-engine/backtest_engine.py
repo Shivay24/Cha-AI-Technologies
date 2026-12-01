@@ -422,11 +422,99 @@ async def _fetch_10y_ohlc(symbol: str, anchor_date: str = "2023-01-01") -> List[
     return []
 
 
-async def _stage3_groq_horizon_audit(
+async def _fetch_active_learned_rules() -> List[Dict[str, Any]]:
+    """Fetches cumulative ACTIVE CIO rules from Supabase f10_backtest_rules."""
+    sb_url = (os.getenv("SUPABASE_URL") or "").strip().rstrip("/")
+    sb_key = (os.getenv("SUPABASE_SERVICE_ROLE_KEY") or os.getenv("SUPABASE_ANON_KEY") or "").strip()
+    if not sb_url or not sb_key:
+        return []
+    url = f"{sb_url}/rest/v1/f10_backtest_rules?status=eq.ACTIVE&order=created_at.asc&limit=30"
+    headers = {"apikey": sb_key, "Authorization": f"Bearer {sb_key}"}
+    try:
+        async with httpx.AsyncClient(timeout=8.0, http2=False) as client:
+            resp = await client.get(url, headers=headers)
+            if resp.status_code == 200 and isinstance(resp.json(), list):
+                return resp.json()
+    except Exception:
+        pass
+    return []
+
+
+async def distill_and_save_day_inference(replay_payload: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Distills 1 crisp, non-overfitted CIO rule from a completed replay day's outcomes
+    (missed winners vs saved traps) and appends it to Supabase f10_backtest_rules.
+    """
+    groq_key = (
+        os.getenv("BACKTEST_GROQ_API_KEY")
+        or os.getenv("BACKTEST_GROK_API_KEY")
+        or os.getenv("GROQ_API_KEY")
+        or ""
+    ).strip()
+    sb_url = (os.getenv("SUPABASE_URL") or "").strip().rstrip("/")
+    sb_key = (os.getenv("SUPABASE_SERVICE_ROLE_KEY") or os.getenv("SUPABASE_ANON_KEY") or "").strip()
+
+    replay_date = replay_payload.get("replay_date", "unknown")
+    trades = replay_payload.get("trades") or []
+    existing_rules = await _fetch_active_learned_rules()
+
+    prompt = (
+        "You are a Senior Quant Researcher refining a cumulative Indian equity CIO rulebook. "
+        "Review today's historical replay decisions and outcomes, plus existing rules. "
+        "Extract AT MOST ONE generalizable, non-overfitted rule that improves precision toward 85–90% "
+        "(either tightening entry filters after an SL_HIT/TIME_EXPIRED loss, or allowing high-conviction structural catalysts that were overly restricted). "
+        "Do NOT mention specific dates or stock tickers inside `rule_text`—write general quantitative/catalyst logic.\n"
+        f"Existing Rules: {json.dumps([r.get('rule_text') for r in existing_rules])}\n"
+        f"Replay Date: {replay_date} | Nifty Bullish: {replay_payload.get('nifty_above_200dma')}\n"
+        f"Trades Evaluated: {json.dumps(trades)}\n\n"
+        'Return strictly JSON: {"rule_text": "...", "evidence_symbols": "SYM1, SYM2"}'
+    )
+
+    new_rule = ""
+    evidence = ""
+    if groq_key:
+        async with httpx.AsyncClient(timeout=20.0, http2=False) as client:
+            resp = await client.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
+                json={
+                    "model": "openai/gpt-oss-120b",
+                    "temperature": 0.0,
+                    "response_format": {"type": "json_object"},
+                    "messages": [{"role": "user", "content": prompt}],
+                },
+            )
+            if resp.status_code == 200:
+                parsed = _parse_json_safe(resp.json()["choices"][0]["message"]["content"])
+                new_rule = str(parsed.get("rule_text") or "").strip()
+                evidence = str(parsed.get("evidence_symbols") or "").strip()
+
+    if new_rule and sb_url and sb_key:
+        async with httpx.AsyncClient(timeout=8.0, http2=False) as client:
+            await client.post(
+                f"{sb_url}/rest/v1/f10_backtest_rules",
+                headers={
+                    "apikey": sb_key,
+                    "Authorization": f"Bearer {sb_key}",
+                    "Content-Type": "application/json",
+                    "Prefer": "return=representation",
+                },
+                json={
+                    "rule_text": new_rule,
+                    "source_date": replay_date,
+                    "evidence_symbols": evidence,
+                    "status": "ACTIVE",
+                },
+            )
+
+    updated_rules = await _fetch_active_learned_rules()
+    return {"saved_rule": new_rule, "evidence": evidence, "active_rules": updated_rules}
+    async def _stage3_groq_horizon_audit(
     symbol: str,
     target_date: str,
     headline: str,
     snapshot: Dict[str, Any],
+    active_rules: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """
     STAGE 3 (BACKTEST_GROK_API_KEY -> Groq LPU): Runs point-in-time forensic + technical audit
@@ -440,12 +528,16 @@ async def _stage3_groq_horizon_audit(
     ).strip()
     cmp_val = snapshot["entry_price"]
     swing = float(snapshot.get("swing_3m_pct") or 18.0)
-
+    rules_block = ""
+    if active_rules:
+        rules_lines = "\n".join(f"{i+1}. {r.get('rule_text')}" for i, r in enumerate(active_rules))
+        rules_block = f"\nCUMULATIVE LEARNED CIO RULES FROM PRIOR BACKTEST DAYS (MANDATORY TO ENFORCE):\n{rules_lines}\n"
     sys_prompt = (
         "You are Stage-3 CIO Quant & Forensic Auditor running a strict Point-in-Time Historical Backtest. "
         "You ONLY know the stock's price, 50-DMA, 200-DMA, 3M swing volatility, Nifty 200-DMA status, and the catalyst headline on that exact historical date. "
         "CRITICAL RULE: If the headline starts with 'NO_NEWS_CATALYST' or lacks a concrete corporate catalyst (earnings, order win, M&A, capex, regulatory/rating action), "
-        "you MUST output verdict 'NOT_READY_YET'. Only approve 'READY' when BOTH a genuine corporate catalyst AND favorable DMA structure align. "
+        "you MUST output verdict 'NOT_READY_YET'. Only approve 'READY' when BOTH a genuine corporate catalyst AND favorable technical/rulebook criteria align. "
+        f"{rules_block}"
         "Choose `recommended_horizon` (`1M`, `3M`, `6M`, `9M`, or `1Y`), `ai_stop_loss`, and `ai_target_price`.\n"
         'Reply strictly in JSON: {"verdict": "READY|NOT_READY_YET", "recommended_horizon": "1M|3M|6M|9M|1Y", '
         '"ai_stop_loss": 0.0, "ai_target_price": 0.0, "confidence": 82, "rationale": "1 sentence"}'
