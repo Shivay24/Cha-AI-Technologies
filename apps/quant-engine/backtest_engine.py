@@ -177,7 +177,7 @@ async def _fetch_historical_day_headlines(
     async with httpx.AsyncClient(timeout=15.0, http2=False, follow_redirects=True) as client:
         for q in queries:
             encoded_q = urllib.parse.quote_plus(q)
-            rss_url = f"[https://news.google.com/rss/search?q=](https://news.google.com/rss/search?q=){encoded_q}&hl=en-IN&gl=IN&ceid=IN:en"
+            rss_url = f"https://news.google.com/rss/search?q={encoded_q}&hl=en-IN&gl=IN&ceid=IN:en"
             try:
                 resp = await client.get(rss_url, headers=headers)
                 if resp.status_code == 200 and "<item>" in resp.text:
@@ -264,7 +264,7 @@ async def _stage2_gemini_triage(
             "generationConfig": {"temperature": 0.0, "responseMimeType": "application/json"},
         }
         for model_name in ("gemini-2.5-flash", "gemini-2.0-flash"):
-            url = f"[https://generativelanguage.googleapis.com/v1beta/models/](https://generativelanguage.googleapis.com/v1beta/models/){model_name}:generateContent?key={gemini_key}"
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={gemini_key}"
             try:
                 async with httpx.AsyncClient(timeout=20.0, http2=False) as client:
                     resp = await client.post(url, json=body)
@@ -412,7 +412,7 @@ async def _stage3_groq_horizon_audit(
         try:
             async with httpx.AsyncClient(timeout=20.0, http2=False) as client:
                 resp = await client.post(
-                    "[https://api.groq.com/openai/v1/chat/completions](https://api.groq.com/openai/v1/chat/completions)",
+                     "https://api.groq.com/openai/v1/chat/completions",
                     headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
                     json={
                         "model": "openai/gpt-oss-120b",
