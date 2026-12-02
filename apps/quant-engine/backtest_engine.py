@@ -551,11 +551,12 @@ async def distill_and_save_day_inference(replay_payload: Dict[str, Any]) -> Dict
     existing_rules = await _fetch_active_learned_rules()
 
     prompt = (
-        "You are a Senior Quant Researcher refining a cumulative Indian equity CIO rulebook. "
+        "You are an institutional Chief Investment Officer refining a cumulative Indian equity CIO rulebook. "
         "Review today's historical replay decisions and outcomes, plus existing rules. "
-        "Extract AT MOST ONE generalizable, non-overfitted rule that improves precision toward 85–90% "
-        "(either tightening entry filters after an SL_HIT/TIME_EXPIRED loss, or allowing high-conviction structural catalysts that were overly restricted). "
-        "Do NOT mention specific dates or stock tickers inside `rule_text`—write general quantitative/catalyst logic.\n"
+        "Extract AT MOST ONE generalizable, company-agnostic FINANCIAL & FORENSIC rule "
+        "(focusing on earnings quality, cash-flow conversion, balance-sheet leverage/dilution, "
+        "governance red flags, and capital allocation — NOT technical indicator tweaking). "
+        "Do NOT mention specific dates, sectors, or stock tickers inside `rule_text`—keep it under 45 words.\n"
         f"Existing Rules: {json.dumps([r.get('rule_text') for r in existing_rules])}\n"
         f"Replay Date: {replay_date} | Nifty Bullish: {replay_payload.get('nifty_above_200dma')}\n"
         f"Trades Evaluated: {json.dumps(trades)}\n\n"
