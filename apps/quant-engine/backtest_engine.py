@@ -850,19 +850,28 @@ async def run_single_day_news_replay(
         w63 = min(63, len(hist))
         dma_50 = round(sum(b["close"] for b in hist[-w50:]) / w50, 2)
         dma_200 = round(sum(b["close"] for b in hist[-w200:]) / w200, 2)
+
+        ema_20 = hist[-min(60, len(hist))]["close"]
+        k = 2.0 / 21.0
+        for b in hist[-min(60, len(hist)):]:
+            ema_20 = (b["close"] * k) + (ema_20 * (1.0 - k))
+        ema_20 = round(ema_20, 2)
+
         swing_3m = round(
             ((max(b["high"] for b in hist[-w63:]) - min(b["low"] for b in hist[-w63:])) / min(b["low"] for b in hist[-w63:])) * 100.0,
             1,
         )
         snapshot = {
             "entry_price": cmp_val,
+            "ema_20": ema_20,
+            "above_20ema": cmp_val >= ema_20,
             "dma_50": dma_50,
+            "above_50dma": cmp_val >= dma_50,
             "dma_200": dma_200,
             "above_200dma": cmp_val >= dma_200,
             "swing_3m_pct": swing_3m,
             "nifty_above_200dma": nifty_bullish,
         }
-
         audit = await _stage3_groq_horizon_audit(
             sym, target_date, cat["headline"], snapshot, active_rules
         )
