@@ -234,8 +234,12 @@ async def _fetch_historical_day_headlines(
     raw_items: List[Dict[str, str]] = []
     seen_titles = set()
 
+    target_yr = int(target_date[:4])
+
     def _add_headline(title: str, src: str) -> None:
         clean_title = title.rsplit(" - ", 1)[0].strip() if " - " in title else title.strip()
+        if any(str(yr) in clean_title for yr in range(target_yr + 1, 2030)):
+            return
         key = clean_title.lower()[:75]
         if clean_title and len(clean_title) >= 14 and key not in seen_titles:
             seen_titles.add(key)
@@ -271,11 +275,11 @@ async def _fetch_historical_day_headlines(
         except Exception:
             continue
 
-    # 2. Secondary: Google News Archive RSS (if < 15 headlines found)
+    # 2. Secondary: Google News Archive RSS (strictly bounded by after/before window)
     if len(raw_items) < 15:
         rss_queries = [
             f"(site:economictimes.indiatimes.com OR site:livemint.com) shares OR profit OR order after:{d_after} before:{d_before}",
-            f"NSE BSE India stock market {month_year}",
+            f"NSE BSE India stock market {month_year} after:{d_after} before:{d_before}",
         ]
         for q in rss_queries:
             rss_url = f"https://news.google.com/rss/search?q={urllib.parse.quote_plus(q)}&hl=en-IN&gl=IN&ceid=IN:en"
@@ -296,7 +300,6 @@ async def _fetch_historical_day_headlines(
                 continue
 
     return raw_items
-
 def _stage1_python_noise_filter(raw_items: List[Dict[str, str]]) -> List[Dict[str, str]]:
     """
     Stage-1 Python Gate: Drops non-market noise AND generic SEO quote/dividend pages
