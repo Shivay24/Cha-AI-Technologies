@@ -202,7 +202,7 @@ def _match_symbol_from_universe(
 
 
 async def _resolve_ticker_via_yahoo(company_query: str) -> str:
-    url = f"[https://query1.finance.yahoo.com/v1/finance/search?q=](https://query1.finance.yahoo.com/v1/finance/search?q=){urllib.parse.quote(company_query)}&quotesCount=5&newsCount=0"
+    url = f"https://query1.finance.yahoo.com/v1/finance/search?q={urllib.parse.quote(company_query)}&quotesCount=5&newsCount=0"
     try:
         async with httpx.AsyncClient(timeout=8.0, http2=False) as client:
             resp = await client.get(url, headers={"User-Agent": "Mozilla/5.0"})
@@ -214,7 +214,6 @@ async def _resolve_ticker_via_yahoo(company_query: str) -> str:
     except Exception:
         pass
     return "UNKNOWN"
-
 
 async def _fetch_historical_day_headlines(
     target_date: str, universe: Dict[str, Dict[str, str]]
@@ -697,20 +696,19 @@ async def _stage3_groq_horizon_audit(
                     "engine": "Backtest-Groq-120B",
                 }
             else:
-                    fallback_reason = f"Groq-HTTP-{status_code}:{raw_text[:80]}"
+                fallback_reason = f"Groq-HTTP-{status_code}:{raw_text[:80]}"
         except Exception as exc:
             fallback_reason = f"Groq-Err-{type(exc).__name__}:{str(exc)[:60]}"
 
     rec_h = "3M" if swing >= 24 else ("6M" if snapshot["above_200dma"] else "1Y")
     upside = 0.14 if rec_h == "3M" else (0.22 if rec_h == "6M" else 0.30)
-    is_valid_catalyst = "NO_NEWS_CATALYST" not in headline
     return {
-        "verdict": "READY" if (snapshot["above_200dma"] and is_valid_catalyst) else "NOT_READY_YET",
+        "verdict": "NOT_READY_YET",
         "recommended_horizon": rec_h,
         "ai_stop_loss": round(cmp_val * 0.90, 2),
         "ai_target_price": round(cmp_val * (1.0 + upside), 2),
-        "confidence": 75 if (snapshot["above_200dma"] and is_valid_catalyst) else 55,
-        "rationale": "Fallback point-in-time DMA & volatility calibration.",
+        "confidence": 50,
+        "rationale": f"Stage-3 rulebook audit unavailable ({fallback_reason}); capital preserved.",
         "engine": f"Fallback ({fallback_reason})",
     }
 
