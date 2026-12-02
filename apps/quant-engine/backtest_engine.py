@@ -697,7 +697,7 @@ async def _stage3_groq_horizon_audit(
                     "engine": "Backtest-Groq-120B",
                 }
             else:
-                    fallback_reason = f"Groq-HTTP-{resp.status_code}:{raw_text[:80]}"
+                    fallback_reason = f"Groq-HTTP-{status_code}:{raw_text[:80]}"
         except Exception as exc:
             fallback_reason = f"Groq-Err-{type(exc).__name__}:{str(exc)[:60]}"
 
