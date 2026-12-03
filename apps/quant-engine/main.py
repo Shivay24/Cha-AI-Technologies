@@ -555,19 +555,21 @@ async def fetch_market_regime_and_sectors() -> Dict[str, Any]:
         sec_results = await asyncio.gather(*[_fetch_sector(k, v) for k, v in SECTOR_INDICES.items()])
         sector_matrix = [s for s in sec_results if s is not None]
 
-    # Check latest stored FII/DII row from Supabase if available
-    # Auto-fetch live EOD FII/DII Cash Flow from NSE India API with Supabase cache fallback
-    fii_dii_latest = {"date": datetime.now(IST).strftime("%Y-%m-%d"), "fii_net_cr": 0.0, "dii_net_cr": 0.0, "source": "Awaiting NSE EOD"}
+    # 3. Auto-fetch EOD FII/DII Cash Flow (NSE API -> Google News RSS Fallback -> Supabase Latest Non-Zero)
+    fii_dii_latest = {"date": datetime.now(IST).strftime("%Y-%m-%d"), "fii_net_cr": 0.0, "dii_net_cr": 0.0, "source": "Awaiting EOD"}
+
+    # Tier A: NSE India API
     try:
         nse_headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0 Safari/537.36",
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
             "Accept": "application/json, text/plain, */*",
+            "Accept-Language": "en-US,en;q=0.9",
             "Referer": "https://www.nseindia.com/reports/fii-dii",
         }
-        async with httpx.AsyncClient(timeout=8.0, headers=nse_headers, follow_redirects=True) as nse_cli:
+        async with httpx.AsyncClient(timeout=7.0, headers=nse_headers, follow_redirects=True) as nse_cli:
             await nse_cli.get("https://www.nseindia.com")
             fr = await nse_cli.get("https://www.nseindia.com/api/fiidiiTradeReact")
-            if fr.status_code == 200:
+            if fr.status_code == 200 and fr.text.strip().startswith("["):
                 items = fr.json()
                 fii_val, dii_val, raw_date = 0.0, 0.0, ""
                 for row in items:
@@ -591,25 +593,64 @@ async def fetch_market_regime_and_sectors() -> Dict[str, Any]:
                         "dii_net_cr": round(dii_val, 2),
                         "source": "NSE_LIVE_API",
                     }
-                    await _sb_request(
-                        "POST",
-                        "institutional_flows",
-                        params={"on_conflict": "flow_date"},
-                        json_body={
-                            "flow_date": parsed_dt,
-                            "fii_net_cr": round(fii_val, 2),
-                            "dii_net_cr": round(dii_val, 2),
-                        },
-                        prefer="resolution=merge-duplicates,return=minimal",
-                    )
     except Exception:
         pass
 
-    if fii_dii_latest.get("fii_net_cr", 0.0) == 0.0 and fii_dii_latest.get("dii_net_cr", 0.0) == 0.0:
+    # Tier B: Cloud-Safe Google News India RSS Parser (bypasses Vercel AWS IP block on NSE)
+    if fii_dii_latest["fii_net_cr"] == 0.0 and fii_dii_latest["dii_net_cr"] == 0.0:
         try:
-            rows = await _sb_request("GET", "institutional_flows", params={"select": "*", "order": "flow_date.desc", "limit": "1"})
+            rss_url = "https://news.google.com/rss/search?q=FIIs+DIIs+crore+shares+NSE+when:2d&hl=en-IN&gl=IN&ceid=IN:en"
+            async with httpx.AsyncClient(timeout=7.0, headers={"User-Agent": "Mozilla/5.0"}, follow_redirects=True) as g_cli:
+                gr = await g_cli.get(rss_url)
+                if gr.status_code == 200:
+                    soup = BeautifulSoup(gr.text, "xml")
+                    for item in soup.select("item")[:10]:
+                        txt = item.title.get_text(" ", strip=True) if item.title else ""
+                        fii_m = re.search(r"FIIs?\s+(?:net\s+)?(buy|bought|purchase|purchased|sell|sold|offload|offloaded)[^0-9\-]*?(?:Rs\.?|₹)?\s*([\d,]+(?:\.\d+)?)\s*(?:cr|crore)", txt, re.I)
+                        dii_m = re.search(r"DIIs?\s+(?:net\s+)?(buy|bought|purchase|purchased|sell|sold|offload|offloaded)[^0-9\-]*?(?:Rs\.?|₹)?\s*([\d,]+(?:\.\d+)?)\s*(?:cr|crore)", txt, re.I)
+                        if fii_m and dii_m:
+                            f_dir = -1 if any(w in fii_m.group(1).lower() for w in ("sell", "sold", "offload")) else 1
+                            d_dir = -1 if any(w in dii_m.group(1).lower() for w in ("sell", "sold", "offload")) else 1
+                            f_amt = _num(fii_m.group(2)) * f_dir
+                            d_amt = _num(dii_m.group(2)) * d_dir
+                            if f_amt != 0.0 or d_amt != 0.0:
+                                today_ist = datetime.now(IST).strftime("%Y-%m-%d")
+                                fii_dii_latest = {
+                                    "flow_date": today_ist,
+                                    "date": today_ist,
+                                    "fii_net_cr": round(f_amt, 2),
+                                    "dii_net_cr": round(d_amt, 2),
+                                    "source": "NEWS_EOD_FALLBACK",
+                                }
+                                break
+        except Exception:
+            pass
+
+    # Persist valid non-zero data to Supabase, or load latest non-zero session
+    if fii_dii_latest["fii_net_cr"] != 0.0 or fii_dii_latest["dii_net_cr"] != 0.0:
+        try:
+            await _sb_request(
+                "POST",
+                "institutional_flows",
+                params={"on_conflict": "flow_date"},
+                json_body={
+                    "flow_date": fii_dii_latest["date"],
+                    "fii_net_cr": fii_dii_latest["fii_net_cr"],
+                    "dii_net_cr": fii_dii_latest["dii_net_cr"],
+                },
+                prefer="resolution=merge-duplicates,return=minimal",
+            )
+        except Exception:
+            pass
+    else:
+        try:
+            rows = await _sb_request(
+                "GET",
+                "institutional_flows",
+                params={"select": "*", "or": "(fii_net_cr.neq.0,dii_net_cr.neq.0)", "order": "flow_date.desc", "limit": "1"},
+            )
             if rows:
-                fii_dii_latest = rows[0]
+                fii_dii_latest = {**rows[0], "date": rows[0].get("flow_date")}
         except Exception:
             pass
 
@@ -619,7 +660,6 @@ async def fetch_market_regime_and_sectors() -> Dict[str, Any]:
         "sector_matrix": sector_matrix,
         "updated_at_ist": datetime.now(IST).strftime("%d %b %Y, %I:%M %p IST"),
     }
-
 
 # ==========================================
 # PHASE 1: GOOGLE AUTHENTICATOR (/admin) CONTROL PANEL
