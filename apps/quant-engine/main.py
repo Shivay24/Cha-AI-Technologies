@@ -1848,11 +1848,18 @@ async def update_pms_config(req: CorpusUpdateRequest):
 async def add_pms_position(req: PositionCreateRequest):
     try:
         sym = req.symbol.replace(".NS", "").strip().upper()
+        # Agar frontend ne owner_id nahi bheja toh existing OPEN positions ka owner_id use karein
+        resolved_owner = req.owner_id
+        if not resolved_owner or resolved_owner == "00000000-0000-0000-0000-000000000001":
+            existing_open = await _sb_request("GET", "pms_positions", params={"select": "owner_id", "status": "eq.OPEN", "limit": "1"}) or []
+            if existing_open and existing_open[0].get("owner_id"):
+                resolved_owner = existing_open[0]["owner_id"]
+
         data = await _sb_request(
             "POST",
             "pms_positions",
             json_body={
-                "owner_id": req.owner_id,
+                "owner_id": resolved_owner,
                 "symbol": sym,
                 "quantity": req.quantity,
                 "avg_buy_price": req.avg_buy_price,
@@ -1865,7 +1872,6 @@ async def add_pms_position(req: PositionCreateRequest):
         return {"status": "ok", "position": data[0] if data else {}}
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Supabase Insert Error: {str(e)}")
-
 
 @app.patch("/portfolio/update/{position_id}")
 @app.patch("/api/portfolio/update/{position_id}")
