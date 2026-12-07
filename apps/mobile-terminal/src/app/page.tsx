@@ -57,6 +57,9 @@ interface HoldingRow {
   weight_pct: number;
   sl_dist_pct: number | null;
   risk_flag: string | null;
+  realized_pnl?: number;
+  sold_qty?: number;
+  transactions?: any[];
 }
 
 interface PmsData {
@@ -1106,12 +1109,15 @@ const handleDistillDayRule = async () => {
   const [ordQty, setOrdQty] = useState("");
   const [ordSl, setOrdSl] = useState("");
   const [ordTarget, setOrdTarget] = useState("");
+  const [ordDate, setOrdDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
   const [ordThesis, setOrdThesis] = useState("");
+  const [expandedLedgerId, setExpandedLedgerId] = useState<string | null>(null);
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [sellingId, setSellingId] = useState<string | null>(null);
   const [sellQty, setSellQty] = useState<string>("");
   const [sellPrice, setSellPrice] = useState<string>("");
+  const [sellDate, setSellDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
   const [sellNote, setSellNote] = useState<string>("");
   const [submittingSell, setSubmittingSell] = useState<boolean>(false);
 
@@ -1120,6 +1126,7 @@ const handleDistillDayRule = async () => {
     setSellingId(h.id);
     setSellQty(String(Math.max(1, Math.floor(Number(h.quantity || 1) * 0.25))));
     setSellPrice(String(h.cmp || h.avg_buy_price || ""));
+    setSellDate(new Date().toISOString().slice(0, 10));
     setSellNote("");
   };
 
@@ -1142,6 +1149,7 @@ const handleDistillDayRule = async () => {
         body: JSON.stringify({
           sell_qty: qtyNum,
           sell_price: priceNum,
+          trade_date: sellDate || new Date().toISOString().slice(0, 10),
           note: sellNote.trim(),
         }),
       });
@@ -1881,6 +1889,7 @@ const handleDistillDayRule = async () => {
           avg_buy_price: Number(ordBuy),
           stop_loss: Number(ordSl) || 0,
           target_price: Number(ordTarget) || 0,
+          trade_date: ordDate || new Date().toISOString().slice(0, 10),
           thesis_note: ordThesis,
         }),
       });
@@ -1893,6 +1902,7 @@ const handleDistillDayRule = async () => {
       setOrdQty("");
       setOrdSl("");
       setOrdTarget("");
+      setOrdDate(new Date().toISOString().slice(0, 10));
       setOrdThesis("");
       pushLog(`COMMIT_OK :: POSITION LEDGER UPDATED`);
       await fetchPmsSummary();
@@ -2632,18 +2642,22 @@ const handleDistillDayRule = async () => {
             </div>
 
             <form onSubmit={submitPmsPosition} className="cha-panel" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-              <div style={{ fontSize: 11, fontWeight: 700, color: "#10B981" }}>+ EXECUTE EQUITY POSITION TO CHA-AI PMS LEDGER</div>
+              <div style={{ fontSize: 11, fontWeight: 700, color: "#10B981" }}>
+                + EXECUTE / PYRAMID EQUITY LOT TO CHA-AI PMS LEDGER (AUTO-AVERAGES IF SYMBOL ALREADY HELD)
+              </div>
               <div className="cha-form-grid">
                 <input required placeholder="SYMBOL (e.g. TCS)" value={ordSymbol} onChange={(e) => setOrdSymbol(e.target.value)} className="cha-field" />
                 <input required type="number" placeholder="QTY" value={ordQty} onChange={(e) => setOrdQty(e.target.value)} className="cha-field" />
-                <input required type="number" step="0.01" placeholder="AVG BUY (₹)" value={ordBuy} onChange={(e) => setOrdBuy(e.target.value)} className="cha-field" />
+                <input required type="number" step="0.01" placeholder="BUY PRICE (₹)" value={ordBuy} onChange={(e) => setOrdBuy(e.target.value)} className="cha-field" />
+                <input type="date" title="Trade / Buy Date" value={ordDate} onChange={(e) => setOrdDate(e.target.value)} className="cha-field" />
                 <input type="number" step="0.01" placeholder="STOP LOSS (₹)" value={ordSl} onChange={(e) => setOrdSl(e.target.value)} className="cha-field" />
                 <input type="number" step="0.01" placeholder="1Y TARGET (₹)" value={ordTarget} onChange={(e) => setOrdTarget(e.target.value)} className="cha-field" />
-                <button type="submit" className="cha-btn cha-btn-green">COMMIT ORDER</button>
               </div>
-              <input placeholder="Forensic Thesis Note (optional)..." value={ordThesis} onChange={(e) => setOrdThesis(e.target.value)} className="cha-field" />
+              <div style={{ display: "flex", gap: 8 }}>
+                <input placeholder="Forensic Thesis / Lot Note (optional)..." value={ordThesis} onChange={(e) => setOrdThesis(e.target.value)} className="cha-field" style={{ flex: 1 }} />
+                <button type="submit" className="cha-btn cha-btn-green">COMMIT LOT</button>
+              </div>
             </form>
-
             {/* ACTIVE PMS HOLDINGS */}
             <div className="cha-panel" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
@@ -2682,9 +2696,9 @@ const handleDistillDayRule = async () => {
                           <div>
                             <strong style={{ color: "#38BDF8", fontSize: 15 }}>{h.symbol}</strong>
                             <span style={{ color: "#94A3B8", fontSize: 11, marginLeft: 8 }}>QTY {h.quantity} @ ₹{h.avg_buy_price}</span>
-                            {Number(h.realized_pnl || 0) !== 0 && (
-                              <div style={{ fontSize: 10, color: Number(h.realized_pnl) >= 0 ? "#10B981" : "#F43F5E", marginTop: 2 }}>
-                                Booked on {h.symbol}: {Number(h.realized_pnl) >= 0 ? "+" : ""}₹{Number(h.realized_pnl).toLocaleString("en-IN")}
+                            {(Number(h.realized_pnl || 0) !== 0 || Number(h.sold_qty || 0) > 0) && (
+                              <div style={{ fontSize: 10.5, fontWeight: 700, color: Number(h.realized_pnl || 0) >= 0 ? "#10B981" : "#F43F5E", marginTop: 2 }}>
+                                Booked Realized ({h.sold_qty || 0} sold): {Number(h.realized_pnl || 0) >= 0 ? "+" : ""}₹{Number(h.realized_pnl || 0).toLocaleString("en-IN")}
                               </div>
                             )}
                           </div>
@@ -2701,7 +2715,7 @@ const handleDistillDayRule = async () => {
                         {sellingId === h.id ? (
                           <div style={{ display: "flex", flexDirection: "column", gap: 6, background: "#0C1016", padding: 8, borderRadius: 4, border: "1px solid #F59E0B" }}>
                             <div style={{ fontSize: 10, fontWeight: 700, color: "#F59E0B" }}>PARTIAL TRIM / BOOK PROFIT ({h.symbol} — MAX {h.quantity} QTY)</div>
-                            <div style={{ display: "grid", gridTemplateColumns: "repeat(2, 1fr)", gap: 6 }}>
+                            <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 6 }}>
                               <div>
                                 <span style={{ fontSize: 9, color: "#64748B" }}>QTY TO SELL</span>
                                 <input type="number" min={1} max={h.quantity} value={sellQty} onChange={(e) => setSellQty(e.target.value)} className="cha-field" />
@@ -2709,6 +2723,10 @@ const handleDistillDayRule = async () => {
                               <div>
                                 <span style={{ fontSize: 9, color: "#64748B" }}>SELL PRICE (₹)</span>
                                 <input type="number" step="0.01" value={sellPrice} onChange={(e) => setSellPrice(e.target.value)} className="cha-field" />
+                              </div>
+                              <div>
+                                <span style={{ fontSize: 9, color: "#64748B" }}>SELL DATE</span>
+                                <input type="date" value={sellDate} onChange={(e) => setSellDate(e.target.value)} className="cha-field" />
                               </div>
                             </div>
                             <input placeholder="Trim reason (e.g. >10% cap trim / partial profit booking)..." value={sellNote} onChange={(e) => setSellNote(e.target.value)} className="cha-field" />
@@ -2757,6 +2775,71 @@ const handleDistillDayRule = async () => {
                               <div><span style={{ fontSize: 9, color: "#64748B", display: "block" }}>TARGET</span><strong style={{ color: "#10B981" }}>₹{h.target_price || "0"}</strong></div>
                             </div>
                             {h.risk_flag && <div style={{ color: "#F43F5E", fontSize: 10, fontWeight: 700 }}>⚠ RISK FLAG: {h.risk_flag}</div>}
+
+                            {/* TRENDLYNE-STYLE LOT LEDGER DRAWER */}
+                            <div style={{ borderTop: "1px solid #141C27", paddingTop: 6 }}>
+                              <button
+                                type="button"
+                                onClick={() => setExpandedLedgerId(expandedLedgerId === h.id ? null : h.id)}
+                                style={{ background: "none", border: "none", color: "#38BDF8", fontSize: 10, fontWeight: 700, cursor: "pointer", padding: 0 }}
+                              >
+                                {expandedLedgerId === h.id
+                                  ? `▼ HIDE ${h.symbol} LOT LEDGER`
+                                  : `▶ TRENDLYNE LOT LEDGER (${Array.isArray(h.transactions) ? h.transactions.length : 0} TXNS)`}
+                              </button>
+
+                              {expandedLedgerId === h.id && (
+                                <div style={{ marginTop: 6, overflowX: "auto", background: "#0C1016", border: "1px solid #1E293B", borderRadius: 4, padding: 6 }}>
+                                  <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 10 }}>
+                                    <thead>
+                                      <tr style={{ color: "#64748B", borderBottom: "1px solid #1E293B" }}>
+                                        <th style={{ textAlign: "left", padding: "4px 6px" }}>DATE</th>
+                                        <th style={{ textAlign: "left", padding: "4px 6px" }}>TYPE</th>
+                                        <th style={{ textAlign: "right", padding: "4px 6px" }}>QTY</th>
+                                        <th style={{ textAlign: "right", padding: "4px 6px" }}>PRICE</th>
+                                        <th style={{ textAlign: "right", padding: "4px 6px" }}>AVG COST</th>
+                                        <th style={{ textAlign: "right", padding: "4px 6px" }}>REALIZED P&amp;L</th>
+                                      </tr>
+                                    </thead>
+                                    <tbody>
+                                      {(h.transactions || []).map((tx: any, tIdx: number) => {
+                                        const tType = String(tx.trade_type || tx.action || "TXN");
+                                        const isSell = tType.includes("SELL") || tType.includes("EXIT");
+                                        const rPnl = Number(tx.realized_pnl || 0);
+                                        return (
+                                          <tr key={tx.id || tIdx} style={{ borderBottom: "1px solid #141C27" }}>
+                                            <td style={{ padding: "4px 6px", color: "#94A3B8" }}>
+                                              {tx.trade_date || String(tx.executed_at || "").slice(0, 10)}
+                                            </td>
+                                            <td style={{ padding: "4px 6px", fontWeight: 700, color: isSell ? "#F59E0B" : "#10B981" }}>
+                                              {tType}
+                                            </td>
+                                            <td style={{ padding: "4px 6px", textAlign: "right" }}>{tx.qty_sold}</td>
+                                            <td style={{ padding: "4px 6px", textAlign: "right" }}>
+                                              ₹{Number(isSell ? tx.sell_price : tx.avg_buy_price).toLocaleString("en-IN")}
+                                            </td>
+                                            <td style={{ padding: "4px 6px", textAlign: "right", color: "#94A3B8" }}>
+                                              ₹{Number(tx.avg_buy_price).toLocaleString("en-IN")}
+                                            </td>
+                                            <td
+                                              style={{
+                                                padding: "4px 6px",
+                                                textAlign: "right",
+                                                fontWeight: 700,
+                                                color: !isSell ? "#64748B" : rPnl >= 0 ? "#10B981" : "#F43F5E",
+                                              }}
+                                            >
+                                              {!isSell ? "—" : `${rPnl >= 0 ? "+" : ""}₹${rPnl.toLocaleString("en-IN")}`}
+                                            </td>
+                                          </tr>
+                                        );
+                                      })}
+                                    </tbody>
+                                  </table>
+                                </div>
+                              )}
+                            </div>
+
                             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", paddingTop: 6, borderTop: "1px solid #141C27", gap: 6, flexWrap: "wrap" }}>
                               <span style={{ fontSize: 10, color: "#64748B", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: "45%" }}>{h.thesis_note || "No thesis note"}</span>
                               <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
