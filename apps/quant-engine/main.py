@@ -1014,6 +1014,7 @@ class PositionCreateRequest(BaseModel):
     stop_loss: float = 0.0
     target_price: float = 0.0
     thesis_note: str = ""
+    trade_date: Optional[str] = None
 
 
 class PositionUpdateRequest(BaseModel):
@@ -1888,7 +1889,8 @@ async def update_pms_config(req: CorpusUpdateRequest):
 async def add_pms_position(req: PositionCreateRequest):
     try:
         sym = req.symbol.replace(".NS", "").strip().upper()
-        # Always align new positions with the active portfolio owner_id if default/mismatched
+        t_date = (req.trade_date or datetime.now(IST).strftime("%Y-%m-%d")).strip()
+
         target_owner = req.owner_id
         existing_pf = await _sb_request(
             "GET",
@@ -1897,6 +1899,58 @@ async def add_pms_position(req: PositionCreateRequest):
         ) or []
         if existing_pf and existing_pf[0].get("owner_id"):
             target_owner = existing_pf[0]["owner_id"]
+
+        # Check if an OPEN position already exists for this symbol (Pyramid / Add More)
+        open_same = await _sb_request(
+            "GET",
+            "pms_positions",
+            params={"select": "*", "owner_id": f"eq.{target_owner}", "symbol": f"eq.{sym}", "status": "eq.OPEN"},
+        ) or []
+
+        if open_same:
+            pos = open_same[0]
+            old_qty = int(pos.get("quantity") or 0)
+            old_avg = float(pos.get("avg_buy_price") or 0.0)
+            new_total_qty = old_qty + req.quantity
+            new_wavg = round(((old_qty * old_avg) + (req.quantity * req.avg_buy_price)) / new_total_qty, 2)
+
+            patch_data: Dict[str, Any] = {
+                "quantity": new_total_qty,
+                "avg_buy_price": new_wavg,
+            }
+            if req.stop_loss > 0:
+                patch_data["stop_loss"] = req.stop_loss
+            if req.target_price > 0:
+                patch_data["target_price"] = req.target_price
+            if req.thesis_note.strip():
+                patch_data["thesis_note"] = req.thesis_note.strip()
+
+            updated = await _sb_request(
+                "PATCH",
+                "pms_positions",
+                params={"id": f"eq.{pos['id']}"},
+                json_body=patch_data,
+            )
+
+            await _sb_request(
+                "POST",
+                "pms_trade_history",
+                json_body={
+                    "owner_id": target_owner,
+                    "position_id": pos["id"],
+                    "symbol": sym,
+                    "action": "ADD_MORE",
+                    "trade_type": "ADD_MORE",
+                    "qty_sold": req.quantity,
+                    "avg_buy_price": req.avg_buy_price,
+                    "sell_price": req.avg_buy_price,
+                    "realized_pnl": 0.0,
+                    "trade_date": t_date,
+                    "note": req.thesis_note or f"Added {req.quantity} shares @ ₹{req.avg_buy_price} (New Avg ₹{new_wavg})",
+                },
+                prefer="return=minimal",
+            )
+            return {"status": "ok", "mode": "ADDED_TO_EXISTING_LOT", "position": updated[0] if updated else {}}
 
         data = await _sb_request(
             "POST",
@@ -1909,12 +1963,35 @@ async def add_pms_position(req: PositionCreateRequest):
                 "stop_loss": req.stop_loss,
                 "target_price": req.target_price,
                 "thesis_note": req.thesis_note,
-                "status": "OPEN"
-            }
+                "opened_at": f"{t_date}T09:15:00+05:30",
+                "status": "OPEN",
+            },
         )
-        return {"status": "ok", "position": data[0] if data else {}}
+        created = data[0] if data else {}
+        if created.get("id"):
+            await _sb_request(
+                "POST",
+                "pms_trade_history",
+                json_body={
+                    "owner_id": target_owner,
+                    "position_id": created["id"],
+                    "symbol": sym,
+                    "action": "INITIAL_BUY",
+                    "trade_type": "INITIAL_BUY",
+                    "qty_sold": req.quantity,
+                    "avg_buy_price": req.avg_buy_price,
+                    "sell_price": req.avg_buy_price,
+                    "realized_pnl": 0.0,
+                    "trade_date": t_date,
+                    "note": req.thesis_note or f"Initial buy of {req.quantity} shares @ ₹{req.avg_buy_price}",
+                },
+                prefer="return=minimal",
+            )
+        return {"status": "ok", "mode": "NEW_POSITION", "position": created}
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Supabase Insert Error: {str(e)}")
+
+
 @app.patch("/portfolio/update/{position_id}")
 @app.patch("/api/portfolio/update/{position_id}")
 async def update_pms_position(position_id: str, req: PositionUpdateRequest):
@@ -1949,6 +2026,15 @@ async def update_pms_position(position_id: str, req: PositionUpdateRequest):
 @app.delete("/api/portfolio/close/{position_id}")
 async def close_pms_position(position_id: str, exit_price: float = 0.0):
     try:
+        rows = await _sb_request("GET", "pms_positions", params={"select": "*", "id": f"eq.{position_id}"}) or []
+        pos = rows[0] if rows else {}
+        curr_qty = int(pos.get("quantity") or 0)
+        avg_buy = float(pos.get("avg_buy_price") or 0.0)
+        prev_realized = float(pos.get("realized_pnl") or 0.0)
+        prev_sold_qty = int(pos.get("sold_qty") or 0)
+        booked_pnl = round((exit_price - avg_buy) * curr_qty, 2) if (exit_price > 0 and curr_qty > 0) else 0.0
+        t_date = datetime.now(IST).strftime("%Y-%m-%d")
+
         data = await _sb_request(
             "PATCH",
             "pms_positions",
@@ -1956,18 +2042,40 @@ async def close_pms_position(position_id: str, exit_price: float = 0.0):
             json_body={
                 "status": "CLOSED",
                 "exit_price": exit_price,
+                "realized_pnl": round(prev_realized + booked_pnl, 2),
+                "sold_qty": prev_sold_qty + curr_qty,
                 "closed_at": datetime.now(timezone.utc).isoformat()
             }
         )
-        return {"status": "ok", "closed": data[0] if data else {}}
+        if pos and curr_qty > 0:
+            await _sb_request(
+                "POST",
+                "pms_trade_history",
+                json_body={
+                    "owner_id": pos.get("owner_id") or "00000000-0000-0000-0000-000000000001",
+                    "position_id": position_id,
+                    "symbol": pos.get("symbol", ""),
+                    "action": "FULL_EXIT",
+                    "trade_type": "FULL_EXIT",
+                    "qty_sold": curr_qty,
+                    "avg_buy_price": avg_buy,
+                    "sell_price": exit_price,
+                    "realized_pnl": booked_pnl,
+                    "trade_date": t_date,
+                    "note": f"FULL_EXIT: {curr_qty} qty @ ₹{exit_price} (Avg ₹{avg_buy})",
+                },
+                prefer="return=minimal",
+            )
+        return {"status": "ok", "booked_realized_pnl": booked_pnl, "closed": data[0] if data else {}}
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Supabase Close Error: {str(e)}")
+
 
 class PartialSellRequest(BaseModel):
     sell_qty: int
     sell_price: float
+    trade_date: Optional[str] = None
     note: str = ""
-
 
 @app.post("/portfolio/partial-sell/{position_id}")
 @app.post("/api/portfolio/partial-sell/{position_id}")
@@ -2075,7 +2183,7 @@ async def get_pms_summary(owner_id: str = "00000000-0000-0000-0000-000000000001"
         trade_logs = await _sb_request(
             "GET",
             "pms_trade_history",
-            params={"select": "*", "owner_id": f"eq.{owner_id}", "order": "executed_at.desc", "limit": "25"}
+            params={"select": "*", "owner_id": f"eq.{owner_id}", "order": "trade_date.desc,executed_at.desc", "limit": "200"}
         ) or []
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Supabase Summary Error: {str(e)}")
@@ -2168,6 +2276,11 @@ async def get_pms_summary(owner_id: str = "00000000-0000-0000-0000-000000000001"
         total_prev_value += prev_val
         total_day_pnl += day_pnl
 
+        stock_txns = [
+            t for t in trade_logs
+            if str(t.get("symbol") or "").upper() == sym
+        ]
+
         enriched_holdings.append({
             **p,
             "cmp": round(cmp, 2),
@@ -2180,13 +2293,15 @@ async def get_pms_summary(owner_id: str = "00000000-0000-0000-0000-000000000001"
             "day_pnl_pct": round(day_pnl_pct, 2),
             "weight_pct": round(weight_pct, 2),
             "sl_dist_pct": round(sl_dist_pct, 2) if sl_dist_pct is not None else None,
-            "risk_flag": risk_flag
+            "risk_flag": risk_flag,
+            "realized_pnl": round(float(p.get("realized_pnl") or 0.0), 2),
+            "sold_qty": int(p.get("sold_qty") or 0),
+            "transactions": stock_txns,
         })
 
     total_pnl = total_current - total_invested
     total_pnl_pct = (total_pnl / total_invested * 100.0) if total_invested > 0 else 0.0
     total_day_pnl_pct = (total_day_pnl / total_prev_value * 100.0) if total_prev_value > 0 else 0.0
-
     return {
         "config": cfg,
         "summary": {
