@@ -39,6 +39,6 @@ jobs:
         env:
           BASE_URL: ${{ secrets.QUANT_API_URL }}
         run: |
-          TARGET_URL="${BASE_URL:-https://quant-engine-final.vercel.app}"
+          TARGET_URL="${BASE_URL:-https://cha-ai-technologies.onrender.com}"
           curl --fail --silent --show-error -X GET "${TARGET_URL}/news/auto-pulse?force=true" \
             -H "Accept: application/json"
