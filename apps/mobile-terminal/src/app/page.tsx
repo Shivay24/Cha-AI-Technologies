@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useCallback, useRef } from "react";
 
-const ENGINE_URL = "https://quant-engine-final.vercel.app";
+const ENGINE_URL = "https://cha-ai-technologies.onrender.com";
 const getOrCreateDeviceId = (): string => {
   if (typeof window === "undefined") return "";
   let devId = localStorage.getItem("CHA_AI_DEVICE_ID");
@@ -1183,7 +1183,7 @@ const handleDistillDayRule = async () => {
   const [cliInput, setCliInput] = useState("");
   const [sysLogs, setSysLogs] = useState<string[]>([
     "[BOOT] CHA-AI PMS TECH :: FULL SUITE v5.6 [DEEP-LINK + HIGH-PRIORITY PUSH] ONLINE",
-    "[TLS ] UPLINK -> quant-engine-final.vercel.app [200 OK]",
+    "[TLS ] UPLINK -> cha-ai-technologies.onrender.com [200 OK]",
     "[AI  ] [F6] GEMINI FORENSIC WIRE | [F7] GROK/GROQ CIO PERSISTENT QUEUE",
   ]);
   const [alertMsg, setAlertMsg] = useState<string | null>(null);
