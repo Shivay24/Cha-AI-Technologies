@@ -5,11 +5,11 @@ const config: CapacitorConfig = {
   appName: 'Cha-AI PMS Tech',
   webDir: 'out',
   server: {
-    url: 'https://cha-ai-technologies-tchs.vercel.app',
+    url: 'https://c4b75975.cha-ai-technologies.pages.dev/',
     cleartext: false,
     allowNavigation: [
-      'cha-ai-technologies-tchs.vercel.app',
-      'quant-engine-final.vercel.app',
+      'https://c4b75975.cha-ai-technologies.pages.dev/',
+      'https://cha-ai-technologies.onrender.com',
       '*.supabase.co'
     ]
   },
