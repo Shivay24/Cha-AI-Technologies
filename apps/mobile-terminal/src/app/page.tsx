@@ -170,8 +170,18 @@ function urlBase64ToUint8Array(base64String: string) {
 }
 
 const TERMINAL_CSS = `
-- { box-sizing: border-box; margin: 0; padding: 0; }
-  body { background: #07090C; color: #E2E8F0; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+* { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    background: #07090C;
+    color: #E2E8F0;
+    -webkit-text-size-adjust: 100% !important;
+    text-size-adjust: 100% !important;
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace !important;
+    font-size: 13px !important;
+    font-weight: 600 !important;
+    overflow-x: hidden;
+    max-width: 100vw;
+  }
   .cha-app {
     min-height: 100vh;
     background-color: #07090C;
@@ -434,7 +444,19 @@ const TERMINAL_CSS = `
   .cha-sector-btn.has-pass { background: rgba(16,185,129,0.08); border-color: rgba(16,185,129,0.45); }
   .cha-sector-btn.selected { background: rgba(56,189,248,0.18); border-color: #38BDF8; }
   .cha-mobile-cards { display: grid; grid-template-columns: 1fr; gap: 10px; }
-  .cha-holdings-grid { display: grid; grid-template-columns: 1fr; gap: 10px; }
+  .cha-holdings-grid {
+  display: grid !important;
+  grid-template-columns: minmax(0, 1fr) !important;
+  gap: 12px !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  overflow: hidden !important;
+}
+.cha-holdings-grid > * {
+  min-width: 0 !important;
+  max-width: 100% !important;
+  overflow: hidden !important;
+}
   .cha-desktop-table-wrap { display: none; overflow-x: auto; }
   .cha-table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
   .cha-table th { background: #0F151E; border-bottom: 1px solid #1E293B; padding: 9px 8px; font-size: 10px; color: #64748B; text-align: right; }
@@ -468,7 +490,7 @@ const TERMINAL_CSS = `
     .cha-cmd-bar { flex-direction: row; }
     .cha-sector-grid { grid-template-columns: repeat(3, 1fr); }
     .cha-mobile-cards { grid-template-columns: repeat(2, 1fr); }
-    .cha-holdings-grid { grid-template-columns: repeat(2, 1fr); }
+    .cha-holdings-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
     .cha-form-grid { grid-template-columns: repeat(3, 1fr); }
   }
   @media (min-width: 1024px) {
@@ -479,7 +501,7 @@ const TERMINAL_CSS = `
     .cha-pms-top { grid-template-columns: 1fr 2fr; }
     .cha-form-grid { grid-template-columns: repeat(6, 1fr); }
     .cha-audit-grid { grid-template-columns: 1fr 2fr; }
-    .cha-holdings-grid { grid-template-columns: repeat(2, 1fr); }
+    .cha-holdings-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
   }
 `;
 
