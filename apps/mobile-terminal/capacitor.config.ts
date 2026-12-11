@@ -5,10 +5,11 @@ const config: CapacitorConfig = {
   appName: 'Cha-AI PMS Tech',
   webDir: 'out',
   server: {
-    url: 'https://c4b75975.cha-ai-technologies.pages.dev/',
+    url: 'https://cha-ai-technologies.pages.dev',
     cleartext: false,
     allowNavigation: [
-      'https://c4b75975.cha-ai-technologies.pages.dev/',
+      'https://cha-ai-technologies.pages.dev',
+      'https://*.cha-ai-technologies.pages.dev',
       'https://cha-ai-technologies.onrender.com',
       '*.supabase.co'
     ]
