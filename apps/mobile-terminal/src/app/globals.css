@@ -1,3 +1,5 @@
+@import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&display=swap');
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
@@ -25,8 +27,39 @@ body {
   padding: 0;
   background-color: var(--bg-obsidian);
   color: var(--text-main);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+  -webkit-text-size-adjust: 100% !important;
+  text-size-adjust: 100% !important;
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace !important;
+  font-size: 13px !important;
+  font-weight: 600 !important;
+  letter-spacing: 0.01em;
+  overflow-x: hidden;
+  max-width: 100vw;
   -webkit-font-smoothing: antialiased;
+}
+
+/* =====================================================================
+   LOCKED 2-COLUMN PMS HOLDINGS GRID (10 TO 100+ SHARES)
+   ===================================================================== */
+.cha-holdings-grid {
+  display: grid !important;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  gap: 16px !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  overflow: hidden !important;
+}
+
+.cha-holdings-grid > * {
+  min-width: 0 !important;
+  max-width: 100% !important;
+  overflow: hidden !important;
+}
+
+@media (max-width: 900px) {
+  .cha-holdings-grid {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
 }
 
 /* Custom Bloomberg Scrollbar (Dark) */
@@ -133,7 +166,7 @@ body.theme-light,
 .theme-light .text-emerald-300,
 .theme-light .text-green-400,
 .theme-light .text-\[\#00e676\] {
-  color: #047857 !important; /* Deep Forest Emerald */
+  color: #047857 !important;
   font-weight: 600;
 }
 
@@ -141,21 +174,21 @@ body.theme-light,
 .theme-light .text-amber-300,
 .theme-light .text-yellow-400,
 .theme-light .text-\[\#ff9900\] {
-  color: #b45309 !important; /* Rich Burnished Amber */
+  color: #b45309 !important;
   font-weight: 600;
 }
 
 .theme-light .text-rose-400,
 .theme-light .text-red-400,
 .theme-light .text-\[\#ff3b5c\] {
-  color: #b91c1c !important; /* Deep Crimson */
+  color: #b91c1c !important;
   font-weight: 600;
 }
 
 .theme-light .text-sky-400,
 .theme-light .text-cyan-400,
 .theme-light .text-\[\#38bdf8\] {
-  color: #1d4ed8 !important; /* Royal Cobalt Blue */
+  color: #1d4ed8 !important;
   font-weight: 600;
 }
 
@@ -168,6 +201,7 @@ html:has(.theme-light) ::-webkit-scrollbar-thumb,
 .theme-light ::-webkit-scrollbar-thumb {
   background: #94a3b8;
 }
+
 /* Universal Light Theme Force-White Canvas & Crisp Ink */
 html.theme-light,
 html.light,
@@ -206,17 +240,4 @@ body:has(.theme-light),
   background-color: #f8fafc !important;
   border-color: #cbd5e1 !important;
   box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06) !important;
-}
-
-@import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&display=swap');
-
-html, body {
-  -webkit-text-size-adjust: 100% !important;
-  text-size-adjust: 100% !important;
-  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace !important;
-  font-size: 13px !important;
-  font-weight: 600 !important;
-  letter-spacing: 0.01em;
-  overflow-x: hidden;
-  max-width: 100vw;
 }
