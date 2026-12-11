@@ -2680,6 +2680,9 @@ const handleDistillDayRule = async () => {
                         id={`focus-${String(h.symbol || "").toUpperCase()}`}
                         key={h.id}
                         style={{
+                          minWidth: 0,
+                          width: "100%",
+                          overflow: "hidden",
                           background: "#07090C",
                           border: isFocused ? "2px solid #F59E0B" : "1px solid #1E293B",
                           boxShadow: isFocused ? "0 0 22px rgba(245, 158, 11, 0.55)" : "none",
