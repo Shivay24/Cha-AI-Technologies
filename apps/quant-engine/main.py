@@ -922,6 +922,8 @@ async def quant_admin_auth(request: Request):
         err_msg = urllib.parse.quote_plus(f"Auth Error: {str(ex)}")
         return HTMLResponse(status_code=303, headers={"Location": f"/admin?err={err_msg}"})
 
+
+
 @app.get("/admin/logout")
 @app.get("/api/admin/logout")
 async def quant_admin_logout():
@@ -985,6 +987,52 @@ def portfolio_relative_performance(payload: dict):
         stock_rows.append({"symbol": sym, "returns": rets})
 
     return {"benchmarks": bench_data, "stocks": stock_rows, "debug": debug}
+@app.get("/watchlist")
+def get_user_watchlist(owner_id: str = "00000000-0000-0000-0000-000000000001"):
+    try:
+        res = (
+            supabase.table("user_watchlist")
+            .select("symbols, updated_at")
+            .eq("owner_id", owner_id)
+            .maybe_single()
+            .execute()
+        )
+        if res and res.data and isinstance(res.data.get("symbols"), list):
+            return {"symbols": res.data["symbols"], "updated_at": res.data.get("updated_at")}
+        return {"symbols": None, "updated_at": None}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Watchlist fetch failed: {e}")
+
+
+@app.post("/watchlist")
+def save_user_watchlist(payload: dict):
+    try:
+        owner_id = str(payload.get("owner_id") or "00000000-0000-0000-0000-000000000001")
+        raw_symbols = payload.get("symbols")
+        if not isinstance(raw_symbols, list):
+            raise HTTPException(status_code=400, detail="symbols must be a list")
+
+        cleaned = []
+        seen = set()
+        for s in raw_symbols:
+            sym = str(s).replace(".NS", "").strip().upper()
+            if sym and sym not in seen:
+                seen.add(sym)
+                cleaned.append(sym)
+
+        supabase.table("user_watchlist").upsert(
+            {
+                "owner_id": owner_id,
+                "symbols": cleaned,
+            },
+            on_conflict="owner_id",
+        ).execute()
+
+        return {"ok": True, "symbols": cleaned, "count": len(cleaned)}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Watchlist save failed: {e}")
 
 
 @app.post("/push/test")
