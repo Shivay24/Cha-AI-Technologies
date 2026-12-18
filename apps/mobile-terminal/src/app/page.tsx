@@ -1992,119 +1992,370 @@ const handleDistillDayRule = async () => {
     }
   };
   const downloadPmsPdfStatement = () => {
-    const todayStr = new Date().toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
-    const tradeRows = ((pms as any).trade_history || [])
-      .map(
-        (tr: any) => `
-      <tr>
-        <td>${tr.trade_date || String(tr.executed_at || "").slice(0, 10)}</td>
-        <td><strong>${tr.symbol}</strong></td>
-        <td>${tr.action || tr.trade_type || "SELL"}</td>
-        <td style="text-align:right">${tr.qty_sold}</td>
-        <td style="text-align:right">₹${Number(tr.avg_buy_price || 0).toLocaleString("en-IN")}</td>
-        <td style="text-align:right">₹${Number(tr.sell_price || 0).toLocaleString("en-IN")}</td>
-        <td style="text-align:right;font-weight:700;color:${Number(tr.realized_pnl || 0) >= 0 ? "#047857" : "#b91c1c"}">
-          ${Number(tr.realized_pnl || 0) >= 0 ? "+" : ""}₹${Number(tr.realized_pnl || 0).toLocaleString("en-IN")}
-        </td>
-      </tr>`
-      )
-      .join("");
+    const todayStr = new Date().toLocaleDateString("en-IN", {
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+    });
+    const timeStr = new Date().toLocaleTimeString("en-IN", {
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: true,
+    });
+    const logoUrl =
+      typeof window !== "undefined"
+        ? `${window.location.origin}/icon-512.png`
+        : "/icon-512.png";
+
+    const totalCorpus = Number(pms.summary.total_corpus || 0);
+    const investedVal = Number(pms.summary.invested_value || 0);
+    const currentVal = Number(pms.summary.current_value || 0);
+    const cashAvail = Number(pms.summary.cash_available || 0);
+    const openPnl = Number(pms.summary.unrealized_pnl || 0);
+    const openPnlPct = Number(pms.summary.unrealized_pnl_pct || 0);
+    const realizedPnl = Number((pms.summary as any).realized_pnl ?? 0);
+    const netTotalPnl = Number((pms.summary as any).net_total_pnl ?? openPnl + realizedPnl);
+    const dayPnl = Number(pms.summary.day_pnl ?? 0);
+    const dayPnlPct = Number(pms.summary.day_pnl_pct ?? 0);
+    const deployedPctPrint = totalCorpus > 0 ? Math.min(100, Math.round((investedVal / totalCorpus) * 100)) : 0;
+
+    const tradeHistory = Array.isArray((pms as any).trade_history) ? (pms as any).trade_history : [];
+    const totalProfitBooked = tradeHistory
+      .filter((t: any) => Number(t.realized_pnl || 0) > 0)
+      .reduce((acc: number, t: any) => acc + Number(t.realized_pnl || 0), 0);
+    const totalLossBooked = tradeHistory
+      .filter((t: any) => Number(t.realized_pnl || 0) < 0)
+      .reduce((acc: number, t: any) => acc + Number(t.realized_pnl || 0), 0);
+
+    const fmtInr = (val: number) =>
+      `₹${Math.abs(val).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    const fmtSignedInr = (val: number) => `${val >= 0 ? "+" : "-"}${fmtInr(val)}`;
 
     const holdingRows = pms.holdings
-      .map((h) => {
+      .map((h, i) => {
         const firstTxn = Array.isArray(h.transactions) && h.transactions.length > 0 ? h.transactions[0] : null;
         const buyDate = firstTxn?.trade_date || String(firstTxn?.executed_at || "—").slice(0, 10);
+        const hPnl = Number(h.pnl || 0);
+        const hDay = Number(h.day_pnl || 0);
         return `
-      <tr>
-        <td>${buyDate}</td>
-        <td><strong>${h.symbol}</strong></td>
-        <td style="text-align:right">${h.quantity}</td>
-        <td style="text-align:right">₹${Number(h.avg_buy_price).toLocaleString("en-IN")}</td>
-        <td style="text-align:right">₹${Number(h.cmp).toLocaleString("en-IN")}</td>
-        <td style="text-align:right">₹${Number(h.invested_value).toLocaleString("en-IN")}</td>
-        <td style="text-align:right">₹${Number(h.current_value).toLocaleString("en-IN")}</td>
-        <td style="text-align:right;font-weight:700;color:${h.pnl >= 0 ? "#047857" : "#b91c1c"}">
-          ${h.pnl >= 0 ? "+" : ""}₹${Number(h.pnl).toLocaleString("en-IN")} (${h.pnl_pct}%)
+      <tr class="${i % 2 === 1 ? "alt" : ""}">
+        <td class="mono">${buyDate}</td>
+        <td>
+          <div class="sym">${h.symbol}</div>
+          <div class="sub">${h.thesis_note ? String(h.thesis_note).slice(0, 42) : "Core Holding"}</div>
         </td>
+        <td class="num">${Number(h.quantity).toLocaleString("en-IN")}</td>
+        <td class="num">${fmtInr(Number(h.avg_buy_price || 0))}</td>
+        <td class="num">${fmtInr(Number(h.cmp || 0))}</td>
+        <td class="num">${fmtInr(Number(h.invested_value || 0))}</td>
+        <td class="num">${fmtInr(Number(h.current_value || 0))}</td>
+        <td class="num">${Number(h.weight_pct || 0).toFixed(1)}%</td>
+        <td class="num ${hDay >= 0 ? "pos" : "neg"}">${fmtSignedInr(hDay)}</td>
+        <td class="num bold ${hPnl >= 0 ? "pos" : "neg"}">
+          ${fmtSignedInr(hPnl)}
+          <div class="sub ${hPnl >= 0 ? "pos" : "neg"}">(${hPnl >= 0 ? "+" : ""}${Number(h.pnl_pct || 0).toFixed(2)}%)</div>
+        </td>
+      </tr>`;
+      })
+      .join("");
+
+    const tradeRows = tradeHistory
+      .map((tr: any, i: number) => {
+        const rPnl = Number(tr.realized_pnl || 0);
+        const isSell = String(tr.action || tr.trade_type || "SELL").toUpperCase().includes("SELL") ||
+                       String(tr.action || tr.trade_type || "").toUpperCase().includes("EXIT");
+        return `
+      <tr class="${i % 2 === 1 ? "alt" : ""}">
+        <td class="mono">${tr.trade_date || String(tr.executed_at || "").slice(0, 10)}</td>
+        <td class="sym">${tr.symbol}</td>
+        <td><span class="pill ${isSell ? "pill-sell" : "pill-buy"}">${tr.action || tr.trade_type || "SELL"}</span></td>
+        <td class="num">${tr.qty_sold}</td>
+        <td class="num">${fmtInr(Number(tr.avg_buy_price || 0))}</td>
+        <td class="num">${fmtInr(Number(tr.sell_price || 0))}</td>
+        <td class="num bold ${rPnl >= 0 ? "pos" : "neg"}">${fmtSignedInr(rPnl)}</td>
       </tr>`;
       })
       .join("");
 
     const win = window.open("", "_blank");
     if (!win) {
-      alert("Please allow popups to download the PDF statement.");
+      alert("Please allow popups to generate the PDF statement.");
       return;
     }
+
     win.document.write(`
       <!DOCTYPE html>
       <html>
       <head>
-        <title>Cha-AI PMS P&L Statement - ${todayStr}</title>
+        <meta charset="utf-8" />
+        <title>Cha-AI PMS Tech — P&L Statement (${todayStr})</title>
         <style>
-          body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; padding: 28px; color: #0f172a; }
-          .header { display: flex; justify-content: space-between; border-bottom: 2px solid #0f172a; padding-bottom: 12px; margin-bottom: 20px; }
-          .kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 24px; }
-          .kpi { border: 1px solid #cbd5e1; border-radius: 6px; padding: 10px 12px; background: #f8fafc; }
-          .kpi label { font-size: 10px; text-transform: uppercase; color: #475569; font-weight: 700; display: block; }
-          .kpi strong { font-size: 16px; }
-          h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 0.05em; margin: 22px 0 8px; color: #0369a1; }
-          table { width: 100%; border-collapse: collapse; font-size: 11px; margin-bottom: 18px; }
-          th, td { border: 1px solid #cbd5e1; padding: 6px 8px; }
-          th { background: #e2e8f0; text-align: left; font-size: 10px; text-transform: uppercase; }
+          @page { size: A4 landscape; margin: 12mm; }
+          * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+          body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+            margin: 0;
+            padding: 20px 24px;
+            color: #0f172a;
+            background: #ffffff;
+          }
+          .topbar {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            border-bottom: 3px solid #0f172a;
+            padding-bottom: 14px;
+            margin-bottom: 16px;
+          }
+          .brand { display: flex; align-items: center; gap: 14px; }
+          .logo {
+            width: 52px;
+            height: 52px;
+            border-radius: 10px;
+            object-fit: cover;
+            border: 1.5px solid #059669;
+          }
+          .brand-name { font-size: 21px; font-weight: 900; letter-spacing: 0.06em; color: #0f172a; line-height: 1.1; }
+          .brand-tag { font-size: 10px; font-weight: 700; letter-spacing: 0.14em; color: #059669; margin-top: 2px; text-transform: uppercase; }
+          .brand-sub { font-size: 11px; color: #475569; margin-top: 2px; }
+          .meta { text-align: right; font-size: 11px; color: #334155; line-height: 1.55; }
+          .meta strong { color: #0f172a; }
+          .kpi-row {
+            display: grid;
+            grid-template-columns: repeat(5, 1fr);
+            gap: 10px;
+            margin-bottom: 14px;
+          }
+          .kpi {
+            background: #f8fafc;
+            border: 1px solid #cbd5e1;
+            border-top: 3px solid #0f172a;
+            border-radius: 6px;
+            padding: 10px 12px;
+          }
+          .kpi.accent-green { border-top-color: #059669; background: #f0fdf4; }
+          .kpi.accent-red { border-top-color: #dc2626; background: #fef2f2; }
+          .kpi.accent-blue { border-top-color: #0284c7; background: #f0f9ff; }
+          .kpi label {
+            display: block;
+            font-size: 9px;
+            font-weight: 800;
+            text-transform: uppercase;
+            letter-spacing: 0.07em;
+            color: #475569;
+            margin-bottom: 4px;
+          }
+          .kpi .val { font-size: 15px; font-weight: 800; font-variant-numeric: tabular-nums; }
+          .kpi .hint { font-size: 9.5px; color: #475569; margin-top: 2px; }
+          .alloc-bar-wrap {
+            background: #f1f5f9;
+            border: 1px solid #cbd5e1;
+            border-radius: 6px;
+            padding: 8px 12px;
+            margin-bottom: 18px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 16px;
+            font-size: 10.5px;
+          }
+          .bar-track { flex: 1; height: 8px; background: #e2e8f0; border-radius: 4px; overflow: hidden; }
+          .bar-fill { height: 100%; background: linear-gradient(90deg, #0284c7, #059669); width: ${deployedPctPrint}%; }
+          .section-head {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin: 16px 0 6px;
+            padding-bottom: 4px;
+            border-bottom: 1.5px solid #cbd5e1;
+          }
+          .section-head h2 {
+            margin: 0;
+            font-size: 12px;
+            font-weight: 800;
+            letter-spacing: 0.06em;
+            text-transform: uppercase;
+            color: #0f172a;
+          }
+          .section-head span { font-size: 10px; color: #475569; font-weight: 600; }
+          table { width: 100%; border-collapse: collapse; font-size: 10.5px; margin-bottom: 14px; }
+          thead th {
+            background: #0f172a;
+            color: #f8fafc;
+            padding: 7px 8px;
+            font-size: 9px;
+            font-weight: 700;
+            letter-spacing: 0.06em;
+            text-transform: uppercase;
+            text-align: left;
+            border: 1px solid #0f172a;
+          }
+          thead th.num { text-align: right; }
+          tbody td { padding: 6px 8px; border: 1px solid #e2e8f0; vertical-align: middle; }
+          tbody tr.alt { background: #f8fafc; }
+          .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+          .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 9.5px; color: #334155; white-space: nowrap; }
+          .sym { font-weight: 800; color: #0369a1; font-size: 11px; }
+          .sub { font-size: 9px; color: #64748b; margin-top: 1px; }
+          .bold { font-weight: 800; }
+          .pos { color: #047857 !important; }
+          .neg { color: #b91c1c !important; }
+          .pill {
+            display: inline-block;
+            padding: 2px 6px;
+            border-radius: 3px;
+            font-size: 8.5px;
+            font-weight: 800;
+            letter-spacing: 0.04em;
+          }
+          .pill-sell { background: #fef3c7; color: #92400e; border: 1px solid #f59e0b; }
+          .pill-buy { background: #d1fae5; color: #065f46; border: 1px solid #10b981; }
+          tfoot td {
+            background: #f1f5f9;
+            font-weight: 800;
+            padding: 7px 8px;
+            border: 1px solid #cbd5e1;
+            font-size: 10.5px;
+          }
+          .footer {
+            margin-top: 18px;
+            padding-top: 8px;
+            border-top: 1px solid #cbd5e1;
+            display: flex;
+            justify-content: space-between;
+            font-size: 9px;
+            color: #64748b;
+          }
           @media print { body { padding: 0; } }
         </style>
       </head>
       <body>
-        <div class="header">
-          <div>
-            <h1 style="margin:0;font-size:20px;">CHA-AI PMS TECH</h1>
-            <div style="font-size:11px;color:#475569;">Institutional Portfolio &amp; Profit/Loss Statement</div>
+        <div class="topbar">
+          <div class="brand">
+            <img src="${logoUrl}" class="logo" alt="Cha-AI PMS Tech Logo" />
+            <div>
+              <div class="brand-name">CHA-AI PMS TECH</div>
+              <div class="brand-tag">As Simple As A Cup Of Tea</div>
+              <div class="brand-sub">Official Portfolio Valuation &amp; Realized / Unrealized P&amp;L Statement</div>
+            </div>
           </div>
-          <div style="text-align:right;font-size:11px;">
-            <div><strong>Account:</strong> ${authUser?.email || "Owner"}</div>
-            <div><strong>Statement Date:</strong> ${todayStr}</div>
+          <div class="meta">
+            <div><strong>Account:</strong> ${authUser?.full_name || "Portfolio Owner"} (${authUser?.email || "Owner"})</div>
+            <div><strong>Statement Date:</strong> ${todayStr} &nbsp;|&nbsp; ${timeStr} IST</div>
+            <div><strong>Currency:</strong> INR (₹) &nbsp;|&nbsp; <strong>Open Positions:</strong> ${pms.holdings.length}</div>
           </div>
         </div>
 
-        <div class="kpi-grid">
-          <div class="kpi"><label>Total Corpus</label><strong>₹${pms.summary.total_corpus.toLocaleString("en-IN")}</strong></div>
-          <div class="kpi"><label>Invested Capital</label><strong>₹${pms.summary.invested_value.toLocaleString("en-IN")}</strong></div>
-          <div class="kpi"><label>Live Open P&amp;L</label><strong style="color:${pms.summary.unrealized_pnl >= 0 ? "#047857" : "#b91c1c"}">${pms.summary.unrealized_pnl >= 0 ? "+" : ""}₹${pms.summary.unrealized_pnl.toLocaleString("en-IN")} (${pms.summary.unrealized_pnl_pct}%)</strong></div>
-          <div class="kpi"><label>Booked Realized P&amp;L</label><strong style="color:${((pms.summary as any).realized_pnl ?? 0) >= 0 ? "#047857" : "#b91c1c"}">${((pms.summary as any).realized_pnl ?? 0) >= 0 ? "+" : ""}₹${((pms.summary as any).realized_pnl ?? 0).toLocaleString("en-IN")}</strong></div>
+        <div class="kpi-row">
+          <div class="kpi accent-blue">
+            <label>Total Corpus (AUM)</label>
+            <div class="val">${fmtInr(totalCorpus)}</div>
+            <div class="hint">Max Wt: ${pms.config.max_stock_weight_pct}% | Risk: ${pms.config.risk_per_trade_pct}%</div>
+          </div>
+          <div class="kpi">
+            <label>Invested / Current Value</label>
+            <div class="val">${fmtInr(currentVal)}</div>
+            <div class="hint">Cost: ${fmtInr(investedVal)}</div>
+          </div>
+          <div class="kpi ${openPnl >= 0 ? "accent-green" : "accent-red"}">
+            <label>Unrealized (Open) P&amp;L</label>
+            <div class="val ${openPnl >= 0 ? "pos" : "neg"}">${fmtSignedInr(openPnl)}</div>
+            <div class="hint">Return: ${openPnlPct >= 0 ? "+" : ""}${openPnlPct.toFixed(2)}% | 1D: ${fmtSignedInr(dayPnl)} (${dayPnlPct}%)</div>
+          </div>
+          <div class="kpi ${realizedPnl >= 0 ? "accent-green" : "accent-red"}">
+            <label>Realized (Booked) P&amp;L</label>
+            <div class="val ${realizedPnl >= 0 ? "pos" : "neg"}">${fmtSignedInr(realizedPnl)}</div>
+            <div class="hint">Gain: +${fmtInr(totalProfitBooked)} | Loss: -${fmtInr(totalLossBooked)}</div>
+          </div>
+          <div class="kpi ${netTotalPnl >= 0 ? "accent-green" : "accent-red"}">
+            <label>Net Total P&amp;L</label>
+            <div class="val ${netTotalPnl >= 0 ? "pos" : "neg"}">${fmtSignedInr(netTotalPnl)}</div>
+            <div class="hint">Dry Cash: ${fmtInr(cashAvail)}</div>
+          </div>
         </div>
 
-        <h2>1. Active Portfolio Holdings (${pms.holdings.length})</h2>
+        <div class="alloc-bar-wrap">
+          <strong>Capital Deployment: ${deployedPctPrint}% Deployed</strong>
+          <div class="bar-track"><div class="bar-fill"></div></div>
+          <span>Cash Reserve: <strong>${100 - deployedPctPrint}% (${fmtInr(cashAvail)})</strong></span>
+        </div>
+
+        <div class="section-head">
+          <h2>1. Active Portfolio Holdings (${pms.holdings.length})</h2>
+          <span>Mark-to-Market Live NSE Valuation</span>
+        </div>
         <table>
           <thead>
             <tr>
-              <th>Buy Date</th><th>Symbol</th><th style="text-align:right">Qty</th>
-              <th style="text-align:right">Avg Buy</th><th style="text-align:right">Live CMP</th>
-              <th style="text-align:right">Invested</th><th style="text-align:right">Current Value</th>
-              <th style="text-align:right">Open P&amp;L</th>
+              <th>Entry Date</th>
+              <th>Instrument / Thesis</th>
+              <th class="num">Qty</th>
+              <th class="num">Avg Buy</th>
+              <th class="num">Live CMP</th>
+              <th class="num">Invested</th>
+              <th class="num">Market Value</th>
+              <th class="num">Wt %</th>
+              <th class="num">1D P&amp;L</th>
+              <th class="num">Unrealized P&amp;L</th>
             </tr>
           </thead>
-          <tbody>${holdingRows || '<tr><td colspan="8" style="text-align:center">No active holdings</td></tr>'}</tbody>
+          <tbody>
+            ${holdingRows || '<tr><td colspan="10" style="text-align:center;padding:14px;">No active holdings in portfolio.</td></tr>'}
+          </tbody>
+          <tfoot>
+            <tr>
+              <td colspan="5">TOTAL ACTIVE PORTFOLIO</td>
+              <td class="num">${fmtInr(investedVal)}</td>
+              <td class="num">${fmtInr(currentVal)}</td>
+              <td class="num">${deployedPctPrint}%</td>
+              <td class="num ${dayPnl >= 0 ? "pos" : "neg"}">${fmtSignedInr(dayPnl)}</td>
+              <td class="num ${openPnl >= 0 ? "pos" : "neg"}">${fmtSignedInr(openPnl)} (${openPnlPct >= 0 ? "+" : ""}${openPnlPct.toFixed(2)}%)</td>
+            </tr>
+          </tfoot>
         </table>
 
-        <h2>2. Realized Profit / Loss Booked Ledger (${((pms as any).trade_history || []).length} Executions)</h2>
+        <div class="section-head">
+          <h2>2. Realized Profit &amp; Loss Execution Ledger (${tradeHistory.length})</h2>
+          <span>Booked Gains &amp; Losses from Partial Trims / Full Exits</span>
+        </div>
         <table>
           <thead>
             <tr>
-              <th>Date</th><th>Symbol</th><th>Action</th><th style="text-align:right">Qty</th>
-              <th style="text-align:right">Avg Buy</th><th style="text-align:right">Sell Price</th>
-              <th style="text-align:right">Realized P&amp;L</th>
+              <th>Execution Date</th>
+              <th>Symbol</th>
+              <th>Action</th>
+              <th class="num">Qty</th>
+              <th class="num">Avg Cost</th>
+              <th class="num">Exit / Trim Price</th>
+              <th class="num">Realized P&amp;L</th>
             </tr>
           </thead>
-          <tbody>${tradeRows || '<tr><td colspan="7" style="text-align:center">No booked trades yet</td></tr>'}</tbody>
+          <tbody>
+            ${tradeRows || '<tr><td colspan="7" style="text-align:center;padding:14px;">No booked executions recorded yet.</td></tr>'}
+          </tbody>
+          <tfoot>
+            <tr>
+              <td colspan="6">NET BOOKED REALIZED P&amp;L</td>
+              <td class="num ${realizedPnl >= 0 ? "pos" : "neg"}">${fmtSignedInr(realizedPnl)}</td>
+            </tr>
+          </tfoot>
         </table>
 
-        <script>window.onload = () => { window.print(); };</script>
+        <div class="footer">
+          <span>Generated by <strong>Cha-AI PMS Tech</strong> Quantitative Workstation</span>
+          <span>Confidential — For Personal Portfolio Record &amp; Review Only. Market values reflect latest fetched NSE quotes.</span>
+        </div>
+
+        <script>
+          window.addEventListener("load", () => {
+            setTimeout(() => { window.print(); }, 450);
+          });
+        </script>
       </body>
       </html>
     `);
     win.document.close();
   };
-
   const saveCapitalRules = async () => {
     pushLog(`CONFIG :: UPDATING CORPUS=₹${cfgCorpus} MAX_WT=${cfgMaxWt}%`);
     try {
