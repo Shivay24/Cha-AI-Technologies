@@ -2279,9 +2279,9 @@ const handleDistillDayRule = async () => {
         <meta charset="utf-8" />
         <title>Cha-AI PMS Tech — P&L, Analytics & Tax Statement (${todayStr})</title>
         <style>
-          @page { size: A4 landscape; margin: 10mm; }
+          @page { size: A4 portrait; margin: 8mm; }
           * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
-          body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif; margin: 0; padding: 16px 20px; color: #0f172a; background: #ffffff; }
+          body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif; margin: 0; padding: 10px 12px; color: #0f172a; background: #ffffff; }
           .topbar { display: flex; justify-content: space-between; align-items: center; border-bottom: 3px solid #0f172a; padding-bottom: 12px; margin-bottom: 14px; }
           .brand { display: flex; align-items: center; gap: 14px; }
           .logo { width: 52px; height: 52px; border-radius: 10px; object-fit: cover; border: 1.5px solid #059669; }
@@ -2289,7 +2289,7 @@ const handleDistillDayRule = async () => {
           .brand-tag { font-size: 10px; font-weight: 700; letter-spacing: 0.14em; color: #059669; margin-top: 2px; text-transform: uppercase; }
           .brand-sub { font-size: 11px; color: #475569; margin-top: 2px; }
           .meta { text-align: right; font-size: 11px; color: #334155; line-height: 1.55; }
-          .kpi-row { display: grid; grid-template-columns: repeat(5, 1fr); gap: 9px; margin-bottom: 12px; }
+          .kpi-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 10px; }
           .kpi { background: #f8fafc; border: 1px solid #cbd5e1; border-top: 3px solid #0f172a; border-radius: 6px; padding: 9px 11px; }
           .kpi.accent-green { border-top-color: #059669; background: #f0fdf4; }
           .kpi.accent-red { border-top-color: #dc2626; background: #fef2f2; }
@@ -2297,7 +2297,7 @@ const handleDistillDayRule = async () => {
           .kpi label { display: block; font-size: 8.5px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.07em; color: #475569; margin-bottom: 3px; }
           .kpi .val { font-size: 14px; font-weight: 800; font-variant-numeric: tabular-nums; }
           .kpi .hint { font-size: 8.5px; color: #475569; margin-top: 2px; }
-          .analytics-grid { display: grid; grid-template-columns: 1fr 1.15fr; gap: 12px; margin-bottom: 14px; page-break-inside: avoid; }
+          .analytics-grid { display: grid; grid-template-columns: 1fr; gap: 10px; margin-bottom: 12px; page-break-inside: avoid; }
           .card { border: 1px solid #cbd5e1; border-radius: 8px; padding: 11px 13px; background: #f8fafc; }
           .card-title { font-size: 10px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.07em; color: #0f172a; border-bottom: 1px solid #e2e8f0; padding-bottom: 5px; margin-bottom: 8px; }
           .alpha-box { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 10px; }
@@ -2316,11 +2316,11 @@ const handleDistillDayRule = async () => {
           .section-head { display: flex; justify-content: space-between; align-items: center; margin: 14px 0 6px; padding-bottom: 4px; border-bottom: 1.5px solid #cbd5e1; page-break-after: avoid; }
           .section-head h2 { margin: 0; font-size: 11px; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; color: #0f172a; }
           .section-head span { font-size: 9px; color: #475569; font-weight: 600; }
-          table { width: 100%; border-collapse: collapse; font-size: 9.8px; margin-bottom: 12px; page-break-inside: auto; }
+          table { width: 100%; border-collapse: collapse; font-size: 8.5px; margin-bottom: 10px; page-break-inside: auto; }
           tr { page-break-inside: avoid; }
-          thead th { background: #0f172a; color: #f8fafc; padding: 6px 7px; font-size: 8.5px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; text-align: left; border: 1px solid #0f172a; }
+          thead th { background: #0f172a; color: #f8fafc; padding: 4px 5px; font-size: 7.5px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; text-align: left; border: 1px solid #0f172a; }
           thead th.num { text-align: right; }
-          tbody td { padding: 5px 7px; border: 1px solid #e2e8f0; vertical-align: middle; }
+          tbody td { padding: 4px 5px; border: 1px solid #e2e8f0; vertical-align: middle; }
           tbody tr.alt { background: #f8fafc; }
           .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
           .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 9px; color: #334155; white-space: nowrap; }
@@ -2332,8 +2332,8 @@ const handleDistillDayRule = async () => {
           .pill { display: inline-block; padding: 2px 5px; border-radius: 3px; font-size: 8px; font-weight: 800; }
           .pill-sell { background: #fef3c7; color: #92400e; border: 1px solid #f59e0b; }
           .pill-buy { background: #d1fae5; color: #065f46; border: 1px solid #10b981; }
-          tfoot td { background: #f1f5f9; font-weight: 800; padding: 6px 7px; border: 1px solid #cbd5e1; font-size: 9.8px; }
-          .tax-summary { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 10px; page-break-inside: avoid; }
+          tfoot td { background: #f1f5f9; font-weight: 800; padding: 4px 5px; border: 1px solid #cbd5e1; font-size: 8.5px; }
+          .tax-summary { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-bottom: 10px; page-break-inside: avoid; }
           .footer { margin-top: 10px; padding-top: 7px; border-top: 1px solid #cbd5e1; display: flex; justify-content: space-between; font-size: 8.5px; color: #64748b; }
           @media print { body { padding: 0; } }
         </style>
