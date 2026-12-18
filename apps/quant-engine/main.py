@@ -938,22 +938,43 @@ def portfolio_relative_performance(payload: dict):
         "1W": 5, "1M": 21, "3M": 63, "6M": 126,
         "1Y": 252, "3Y": 756, "5Y": 1260
     }
+    debug = {}
 
     def calc_returns(ticker_sym: str):
         try:
-            hist = yf.Ticker(ticker_sym).history(period="5y", interval="1d")["Close"].dropna()
-            if hist.empty:
+            df = yf.download(
+                ticker_sym,
+                period="5y",
+                interval="1d",
+                auto_adjust=True,
+                progress=False,
+                threads=False,
+            )
+            if df is None or df.empty:
+                debug[ticker_sym] = "empty_df"
                 return {}
-            last = float(hist.iloc[-1])
+
+            close_col = df["Close"]
+            if hasattr(close_col, "columns"):
+                close_series = close_col.iloc[:, 0].dropna()
+            else:
+                close_series = close_col.dropna()
+
+            if close_series.empty:
+                debug[ticker_sym] = "empty_close"
+                return {}
+
+            last = float(close_series.iloc[-1])
             out = {}
             for label, bars in periods.items():
-                if len(hist) > bars:
-                    prev = float(hist.iloc[-(bars + 1)])
+                if len(close_series) > bars:
+                    prev = float(close_series.iloc[-(bars + 1)])
                     out[label] = round(((last - prev) / prev) * 100, 2) if prev > 0 else 0.0
                 else:
                     out[label] = None
             return out
-        except Exception:
+        except Exception as e:
+            debug[ticker_sym] = str(e)
             return {}
 
     bench_data = {name: calc_returns(tk) for name, tk in benchmarks.items()}
@@ -963,7 +984,7 @@ def portfolio_relative_performance(payload: dict):
         rets = calc_returns(yf_sym)
         stock_rows.append({"symbol": sym, "returns": rets})
 
-    return {"benchmarks": bench_data, "stocks": stock_rows}
+    return {"benchmarks": bench_data, "stocks": stock_rows, "debug": debug}
 
 
 @app.post("/push/test")
