@@ -641,7 +641,7 @@ const handleDistillDayRule = async () => {
   }, []);
 
   const verifySavedMobileBiometric = useCallback(
-    async (savedEmail: string, devId: string) => {
+    async (savedEmail: string, _devId?: string) => {
       setBiometricPending(true);
       setLoginError("");
       try {
@@ -649,48 +649,31 @@ const handleDistillDayRule = async () => {
         if (!bioOk) {
           setBiometricPending(false);
           setAuthChecking(false);
-          setLoginError("Fingerprint verification cancelled. Tap Fingerprint Unlock or enter password.");
+          setLoginError("Fingerprint cancelled. Tap Fingerprint Unlock or enter password.");
           return;
         }
 
-        // 1. Optimistic Instant Unlock if cached profile exists (<100ms)
+        // Local Instant Unlock (no Supabase / Render call)
         const cachedProfRaw = localStorage.getItem("CHA_AI_SAVED_PROFILE");
         if (cachedProfRaw) {
           try {
             const cachedProf = JSON.parse(cachedProfRaw);
-            if (cachedProf?.email?.toLowerCase() === savedEmail) {
+            if (cachedProf?.email) {
               setAuthUser(cachedProf);
-              setBiometricPending(false);
-              setAuthChecking(false);
+              return;
             }
           } catch {}
         }
 
-        // 2. Silent Background Server Verification (revokes if removed from Supabase)
-        const res = await fetch(`${ENGINE_URL}/auth/verify-device`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ email: savedEmail, device_id: devId }),
+        // Fallback if only email was saved locally
+        setAuthUser({
+          email: savedEmail,
+          full_name: savedEmail.split("@")[0] || "Owner",
+          role: "OWNER",
+          owner_id: DEFAULT_OWNER_ID,
         });
-        if (res.ok) {
-          const data = await res.json();
-          if (data.authenticated && data.profile) {
-            localStorage.setItem("CHA_AI_SAVED_PROFILE", JSON.stringify(data.profile));
-            setAuthUser(data.profile);
-            return;
-          }
-        }
-
-        // Revoked or deleted in Supabase -> immediately lock back
-        localStorage.removeItem("CHA_AI_SAVED_EMAIL");
-        localStorage.removeItem("CHA_AI_SAVED_PROFILE");
-        localStorage.removeItem("CHA_AI_BIO_TRUSTED");
-        setAuthUser(null);
-        setLoginError("Account access changed or removed. Please sign in with Email & Password.");
       } catch {
-        if (!localStorage.getItem("CHA_AI_SAVED_PROFILE")) {
-          setLoginError("Unable to verify device with server. Please sign in.");
-        }
+        setLoginError("Biometric unlock failed. Please sign in with password.");
       } finally {
         setBiometricPending(false);
         setAuthChecking(false);
@@ -698,64 +681,54 @@ const handleDistillDayRule = async () => {
     },
     [triggerHardwareBiometric]
   );
-  // Smart Device-Aware Auth:
-  // - Mobile/Tablet with Fingerprint sensor: Single fingerprint prompt -> verify email & device_id -> Direct Login
-  // - PC/Laptop: Standard email/password or trusted session check (no fingerprint prompt)
+
+  // Instant Local Device Auth (no black screen, no Supabase verification on startup)
   useEffect(() => {
     const initDeviceAuth = async () => {
       if (typeof window === "undefined") return;
       const savedEmail = (localStorage.getItem("CHA_AI_SAVED_EMAIL") || "").trim().toLowerCase();
-      const devId = getOrCreateDeviceId();
+      const bioTrusted = localStorage.getItem("CHA_AI_BIO_TRUSTED") === "1";
 
       let mobileBioAvailable = false;
       try {
-        const isMobileOrTablet =
-          /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || navigator.maxTouchPoints > 1;
-        if (
-          isMobileOrTablet &&
-          window.PublicKeyCredential &&
-          typeof PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable === "function"
-        ) {
-          mobileBioAvailable = await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
+        const cap = (window as any).Capacitor;
+        if (cap && cap.isNativePlatform && cap.isNativePlatform()) {
+          const { BiometricAuth } = await import("@aparajita/capacitor-biometric-auth");
+          const check = await BiometricAuth.checkBiometry();
+          mobileBioAvailable = Boolean(check.isAvailable || check.deviceIsSecure);
+        } else {
+          const isMobileOrTablet =
+            /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || navigator.maxTouchPoints > 1;
+          if (
+            isMobileOrTablet &&
+            window.PublicKeyCredential &&
+            typeof PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable === "function"
+          ) {
+            mobileBioAvailable = await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
+          }
         }
       } catch {
         mobileBioAvailable = false;
       }
-      setIsMobileBiometricDevice(mobileBioAvailable);
 
-      if (!savedEmail || !devId) {
-        setAuthChecking(false);
-        return;
+      // Show blue Fingerprint button if device has biometrics OR was previously trusted
+      const showBio = mobileBioAvailable || bioTrusted;
+      setIsMobileBiometricDevice(showBio);
+
+      if (savedEmail) {
+        setLoginEmail(savedEmail);
       }
 
-      setLoginEmail(savedEmail);
-
-      if (mobileBioAvailable) {
-        await verifySavedMobileBiometric(savedEmail, devId);
-        return;
-      }
-
-      try {
-        const res = await fetch(`${ENGINE_URL}/auth/verify-device`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ email: savedEmail, device_id: devId }),
-        });
-        if (res.ok) {
-          const data = await res.json();
-          if (data.authenticated && data.profile) {
-            setAuthUser(data.profile);
-            setAuthChecking(false);
-            return;
-          }
-        }
-        localStorage.removeItem("CHA_AI_SAVED_EMAIL");
-      } catch {}
+      // Immediately hide "VERIFYING..." black screen so Login / Fingerprint button renders instantly
       setAuthChecking(false);
+
+      // On trusted biometric mobile/APK, auto-prompt fingerprint right away
+      if (savedEmail && showBio) {
+        await verifySavedMobileBiometric(savedEmail);
+      }
     };
     initDeviceAuth();
   }, [verifySavedMobileBiometric]);
-
   const handleProfileLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoginSubmitting(true);
@@ -1982,6 +1955,119 @@ const handleDistillDayRule = async () => {
       setAlertMsg(`EXIT ERR: ${e.message}`);
     }
   };
+  const downloadPmsPdfStatement = () => {
+    const todayStr = new Date().toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
+    const tradeRows = ((pms as any).trade_history || [])
+      .map(
+        (tr: any) => `
+      <tr>
+        <td>${tr.trade_date || String(tr.executed_at || "").slice(0, 10)}</td>
+        <td><strong>${tr.symbol}</strong></td>
+        <td>${tr.action || tr.trade_type || "SELL"}</td>
+        <td style="text-align:right">${tr.qty_sold}</td>
+        <td style="text-align:right">₹${Number(tr.avg_buy_price || 0).toLocaleString("en-IN")}</td>
+        <td style="text-align:right">₹${Number(tr.sell_price || 0).toLocaleString("en-IN")}</td>
+        <td style="text-align:right;font-weight:700;color:${Number(tr.realized_pnl || 0) >= 0 ? "#047857" : "#b91c1c"}">
+          ${Number(tr.realized_pnl || 0) >= 0 ? "+" : ""}₹${Number(tr.realized_pnl || 0).toLocaleString("en-IN")}
+        </td>
+      </tr>`
+      )
+      .join("");
+
+    const holdingRows = pms.holdings
+      .map((h) => {
+        const firstTxn = Array.isArray(h.transactions) && h.transactions.length > 0 ? h.transactions[0] : null;
+        const buyDate = firstTxn?.trade_date || String(firstTxn?.executed_at || "—").slice(0, 10);
+        return `
+      <tr>
+        <td>${buyDate}</td>
+        <td><strong>${h.symbol}</strong></td>
+        <td style="text-align:right">${h.quantity}</td>
+        <td style="text-align:right">₹${Number(h.avg_buy_price).toLocaleString("en-IN")}</td>
+        <td style="text-align:right">₹${Number(h.cmp).toLocaleString("en-IN")}</td>
+        <td style="text-align:right">₹${Number(h.invested_value).toLocaleString("en-IN")}</td>
+        <td style="text-align:right">₹${Number(h.current_value).toLocaleString("en-IN")}</td>
+        <td style="text-align:right;font-weight:700;color:${h.pnl >= 0 ? "#047857" : "#b91c1c"}">
+          ${h.pnl >= 0 ? "+" : ""}₹${Number(h.pnl).toLocaleString("en-IN")} (${h.pnl_pct}%)
+        </td>
+      </tr>`;
+      })
+      .join("");
+
+    const win = window.open("", "_blank");
+    if (!win) {
+      alert("Please allow popups to download the PDF statement.");
+      return;
+    }
+    win.document.write(`
+      <!DOCTYPE html>
+      <html>
+      <head>
+        <title>Cha-AI PMS P&L Statement - ${todayStr}</title>
+        <style>
+          body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; padding: 28px; color: #0f172a; }
+          .header { display: flex; justify-content: space-between; border-bottom: 2px solid #0f172a; padding-bottom: 12px; margin-bottom: 20px; }
+          .kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 24px; }
+          .kpi { border: 1px solid #cbd5e1; border-radius: 6px; padding: 10px 12px; background: #f8fafc; }
+          .kpi label { font-size: 10px; text-transform: uppercase; color: #475569; font-weight: 700; display: block; }
+          .kpi strong { font-size: 16px; }
+          h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 0.05em; margin: 22px 0 8px; color: #0369a1; }
+          table { width: 100%; border-collapse: collapse; font-size: 11px; margin-bottom: 18px; }
+          th, td { border: 1px solid #cbd5e1; padding: 6px 8px; }
+          th { background: #e2e8f0; text-align: left; font-size: 10px; text-transform: uppercase; }
+          @media print { body { padding: 0; } }
+        </style>
+      </head>
+      <body>
+        <div class="header">
+          <div>
+            <h1 style="margin:0;font-size:20px;">CHA-AI PMS TECH</h1>
+            <div style="font-size:11px;color:#475569;">Institutional Portfolio &amp; Profit/Loss Statement</div>
+          </div>
+          <div style="text-align:right;font-size:11px;">
+            <div><strong>Account:</strong> ${authUser?.email || "Owner"}</div>
+            <div><strong>Statement Date:</strong> ${todayStr}</div>
+          </div>
+        </div>
+
+        <div class="kpi-grid">
+          <div class="kpi"><label>Total Corpus</label><strong>₹${pms.summary.total_corpus.toLocaleString("en-IN")}</strong></div>
+          <div class="kpi"><label>Invested Capital</label><strong>₹${pms.summary.invested_value.toLocaleString("en-IN")}</strong></div>
+          <div class="kpi"><label>Live Open P&amp;L</label><strong style="color:${pms.summary.unrealized_pnl >= 0 ? "#047857" : "#b91c1c"}">${pms.summary.unrealized_pnl >= 0 ? "+" : ""}₹${pms.summary.unrealized_pnl.toLocaleString("en-IN")} (${pms.summary.unrealized_pnl_pct}%)</strong></div>
+          <div class="kpi"><label>Booked Realized P&amp;L</label><strong style="color:${((pms.summary as any).realized_pnl ?? 0) >= 0 ? "#047857" : "#b91c1c"}">${((pms.summary as any).realized_pnl ?? 0) >= 0 ? "+" : ""}₹${((pms.summary as any).realized_pnl ?? 0).toLocaleString("en-IN")}</strong></div>
+        </div>
+
+        <h2>1. Active Portfolio Holdings (${pms.holdings.length})</h2>
+        <table>
+          <thead>
+            <tr>
+              <th>Buy Date</th><th>Symbol</th><th style="text-align:right">Qty</th>
+              <th style="text-align:right">Avg Buy</th><th style="text-align:right">Live CMP</th>
+              <th style="text-align:right">Invested</th><th style="text-align:right">Current Value</th>
+              <th style="text-align:right">Open P&amp;L</th>
+            </tr>
+          </thead>
+          <tbody>${holdingRows || '<tr><td colspan="8" style="text-align:center">No active holdings</td></tr>'}</tbody>
+        </table>
+
+        <h2>2. Realized Profit / Loss Booked Ledger (${((pms as any).trade_history || []).length} Executions)</h2>
+        <table>
+          <thead>
+            <tr>
+              <th>Date</th><th>Symbol</th><th>Action</th><th style="text-align:right">Qty</th>
+              <th style="text-align:right">Avg Buy</th><th style="text-align:right">Sell Price</th>
+              <th style="text-align:right">Realized P&amp;L</th>
+            </tr>
+          </thead>
+          <tbody>${tradeRows || '<tr><td colspan="7" style="text-align:center">No booked trades yet</td></tr>'}</tbody>
+        </table>
+
+        <script>window.onload = () => { window.print(); };</script>
+      </body>
+      </html>
+    `);
+    win.document.close();
+  };
 
   const saveCapitalRules = async () => {
     pushLog(`CONFIG :: UPDATING CORPUS=₹${cfgCorpus} MAX_WT=${cfgMaxWt}%`);
@@ -2680,11 +2766,18 @@ const handleDistillDayRule = async () => {
                 <button type="submit" className="cha-btn cha-btn-green">COMMIT LOT</button>
               </div>
             </form>
-            {/* ACTIVE PMS HOLDINGS */}
+           {/* ACTIVE PMS HOLDINGS */}
             <div className="cha-panel" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
                 <span style={{ fontSize: 11, fontWeight: 700, color: "#38BDF8" }}>ACTIVE PMS HOLDINGS ({pms.holdings.length})</span>
-                <button onClick={fetchPmsSummary} className="cha-btn cha-btn-ghost" style={{ padding: "3px 8px", fontSize: 10 }}>SYNC LEDGER</button>
+                <div style={{ display: "flex", gap: 6 }}>
+                  <button onClick={downloadPmsPdfStatement} className="cha-btn cha-btn-amber" style={{ padding: "3px 10px", fontSize: 10 }}>
+                    📄 EXPORT P&amp;L PDF
+                  </button>
+                  <button onClick={fetchPmsSummary} className="cha-btn cha-btn-ghost" style={{ padding: "3px 8px", fontSize: 10 }}>
+                    SYNC LEDGER
+                  </button>
+                </div>
               </div>
               {pms.holdings.length === 0 ? (
                 <div style={{ fontSize: 12, color: "#64748B", textAlign: "center", padding: "18px 0" }}>
