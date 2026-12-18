@@ -931,81 +931,93 @@ async def quant_admin_logout():
     resp.delete_cookie("cha_admin_session")
     return resp
 
+import time
+import requests
+
+_REL_PERF_CACHE = {"ts": 0.0, "data": {}}
+
 @app.post("/portfolio/relative-performance")
 def portfolio_relative_performance(payload: dict):
-    import yfinance as yf
     symbols = [str(s).strip().upper() for s in payload.get("symbols", []) if str(s).strip()]
     benchmarks = {"NIFTY_50": "^NSEI", "SENSEX": "^BSESN"}
     periods = {
         "1W": 5, "1M": 21, "3M": 63, "6M": 126,
-        "1Y": 252, "3Y": 756, "5Y": 1260
+        "1Y": 252, "3Y": 756, "5Y": 1260,
     }
     debug = {}
+    now = time.time()
+    session = requests.Session()
+    session.headers.update({
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        "Accept": "application/json",
+    })
 
-    def calc_returns(ticker_sym: str):
+    def fetch_closes(ticker_sym: str):
+        cached = _REL_PERF_CACHE["data"].get(ticker_sym)
+        if cached and (now - cached["ts"] < 43200):  # 12h cache
+            return cached["closes"]
+
         try:
-            df = yf.download(
-                ticker_sym,
-                period="5y",
-                interval="1d",
-                auto_adjust=True,
-                progress=False,
-                threads=False,
-            )
-            if df is None or df.empty:
-                debug[ticker_sym] = "empty_df"
-                return {}
-
-            close_col = df["Close"]
-            if hasattr(close_col, "columns"):
-                close_series = close_col.iloc[:, 0].dropna()
+            url = f"https://query1.finance.yahoo.com/v8/finance/chart/{ticker_sym}?range=5y&interval=1d"
+            r = session.get(url, timeout=10)
+            if r.status_code != 200:
+                debug[ticker_sym] = f"http_{r.status_code}"
+                return []
+            res = r.json().get("chart", {}).get("result", [])
+            if not res:
+                debug[ticker_sym] = "no_result"
+                return []
+            raw_closes = res[0].get("indicators", {}).get("quote", [{}])[0].get("close", [])
+            closes = [float(c) for c in raw_closes if c is not None]
+            if closes:
+                _REL_PERF_CACHE["data"][ticker_sym] = {"ts": now, "closes": closes}
             else:
-                close_series = close_col.dropna()
-
-            if close_series.empty:
-                debug[ticker_sym] = "empty_close"
-                return {}
-
-            last = float(close_series.iloc[-1])
-            out = {}
-            for label, bars in periods.items():
-                if len(close_series) > bars:
-                    prev = float(close_series.iloc[-(bars + 1)])
-                    out[label] = round(((last - prev) / prev) * 100, 2) if prev > 0 else 0.0
-                else:
-                    out[label] = None
-            return out
+                debug[ticker_sym] = "empty_closes"
+            return closes
         except Exception as e:
             debug[ticker_sym] = str(e)
+            return []
+
+    def calc_returns(ticker_sym: str):
+        closes = fetch_closes(ticker_sym)
+        if not closes:
             return {}
+        last = closes[-1]
+        out = {}
+        for label, bars in periods.items():
+            if len(closes) > bars:
+                prev = closes[-(bars + 1)]
+                out[label] = round(((last - prev) / prev) * 100, 2) if prev > 0 else 0.0
+            else:
+                out[label] = None
+        return out
 
     bench_data = {name: calc_returns(tk) for name, tk in benchmarks.items()}
     stock_rows = []
     for sym in symbols:
         yf_sym = sym if sym.endswith(".NS") or sym.endswith(".BO") else f"{sym}.NS"
-        rets = calc_returns(yf_sym)
-        stock_rows.append({"symbol": sym, "returns": rets})
+        stock_rows.append({"symbol": sym, "returns": calc_returns(yf_sym)})
 
     return {"benchmarks": bench_data, "stocks": stock_rows, "debug": debug}
 @app.get("/watchlist")
-def get_user_watchlist(owner_id: str = "00000000-0000-0000-0000-000000000001"):
+@app.get("/api/watchlist")
+async def get_user_watchlist(owner_id: str = "00000000-0000-0000-0000-000000000001"):
     try:
-        res = (
-            supabase.table("user_watchlist")
-            .select("symbols, updated_at")
-            .eq("owner_id", owner_id)
-            .maybe_single()
-            .execute()
-        )
-        if res and res.data and isinstance(res.data.get("symbols"), list):
-            return {"symbols": res.data["symbols"], "updated_at": res.data.get("updated_at")}
+        rows = await _sb_request(
+            "GET",
+            "user_watchlist",
+            params={"select": "symbols,updated_at", "owner_id": f"eq.{owner_id}", "limit": "1"},
+        ) or []
+        if rows and isinstance(rows[0].get("symbols"), list):
+            return {"symbols": rows[0]["symbols"], "updated_at": rows[0].get("updated_at")}
         return {"symbols": None, "updated_at": None}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Watchlist fetch failed: {e}")
 
 
 @app.post("/watchlist")
-def save_user_watchlist(payload: dict):
+@app.post("/api/watchlist")
+async def save_user_watchlist(payload: dict = Body(...)):
     try:
         owner_id = str(payload.get("owner_id") or "00000000-0000-0000-0000-000000000001")
         raw_symbols = payload.get("symbols")
@@ -1020,20 +1032,22 @@ def save_user_watchlist(payload: dict):
                 seen.add(sym)
                 cleaned.append(sym)
 
-        supabase.table("user_watchlist").upsert(
-            {
+        await _sb_request(
+            "POST",
+            "user_watchlist",
+            params={"on_conflict": "owner_id"},
+            json_body={
                 "owner_id": owner_id,
                 "symbols": cleaned,
+                "updated_at": datetime.now(timezone.utc).isoformat(),
             },
-            on_conflict="owner_id",
-        ).execute()
-
+            prefer="resolution=merge-duplicates,return=minimal",
+        )
         return {"ok": True, "symbols": cleaned, "count": len(cleaned)}
     except HTTPException:
         raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Watchlist save failed: {e}")
-
 
 @app.post("/push/test")
 @app.post("/api/push/test")
