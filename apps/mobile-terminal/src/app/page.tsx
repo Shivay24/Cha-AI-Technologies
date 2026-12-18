@@ -505,7 +505,7 @@ const TERMINAL_CSS = `
   }
 `;
 
-type TabKey = "SCREENER" | "PMS" | "AUDIT" | "VAULT" | "WATCHLIST" | "NEWS" | "ALERTS" | "INSTITUTIONAL" | "RESEARCH" | "BACKTEST" ;
+type TabKey = "SCREENER" | "PMS" | "AUDIT" | "VAULT" | "WATCHLIST" | "NEWS" | "ALERTS" | "INSTITUTIONAL" | "RESEARCH" | "BENCHMARK";
 
 export default function ChaAiPmsTechWorkstation() {
   const [authUser, setAuthUser] = useState<{ email: string; full_name: string; role: string; owner_id: string } | null>(null);
@@ -1020,6 +1020,27 @@ const handleDistillDayRule = async () => {
   const [persistedAlerts, setPersistedAlerts] = useState<CioApprovedSetup[]>([]);
   const [alertHoursFilter, setAlertHoursFilter] = useState<number | null>(null);
   const [loadingAlerts, setLoadingAlerts] = useState(false);
+  const [relPerf, setRelPerf] = useState<{
+    benchmarks: Record<string, Record<string, number | null>>;
+    stocks: any[];
+  } | null>(null);
+  const [relLoading, setRelLoading] = useState(false);
+
+  const fetchRelativePerf = useCallback(async () => {
+    const syms = pms.holdings.map((h) => h.symbol);
+    if (syms.length === 0) return;
+    setRelLoading(true);
+    try {
+      const res = await fetch(`${ENGINE_URL}/portfolio/relative-performance`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ symbols: syms }),
+      });
+      if (res.ok) setRelPerf(await res.json());
+    } finally {
+      setRelLoading(false);
+    }
+  }, [pms.holdings]);
   const [pushStatus, setPushStatus] = useState<"IDLE" | "SUBSCRIBING" | "ACTIVE" | "UNSUPPORTED">("IDLE");
 
   const pendingDossierSymbolRef = useRef<string>("");
@@ -2268,6 +2289,7 @@ const handleDistillDayRule = async () => {
     { key: "ALERTS", label: `[F7] ALERTS (${totalAlertBadge})`, short: `CIO(${totalAlertBadge})` },
     { key: "INSTITUTIONAL", label: "[F8] INSTITUTIONAL", short: "INST" },
     { key: "RESEARCH", label: `[F9] RESEARCH (${researchData.telemetry.active_trades})`, short: `F9(${researchData.telemetry.active_trades})` },
+    { key: "BENCHMARK", label: "[F10] BENCHMARK", short: "ALPHA" },
     
   ];
 
@@ -4305,6 +4327,66 @@ const handleDistillDayRule = async () => {
           </div>
         )}
 
+        {/* ==================== [F10] BENCHMARK RELATIVE PERFORMANCE ==================== */}
+        {activeTab === "BENCHMARK" && (
+          <div className="cha-panel" style={{ overflowX: "auto", display: "flex", flexDirection: "column", gap: 12 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+              <div>
+                <div style={{ fontSize: 12, fontWeight: 800, color: "#38BDF8" }}>
+                  [F10] RELATIVE PERFORMANCE // PORTFOLIO vs. NIFTY 50 &amp; SENSEX
+                </div>
+                <div style={{ fontSize: 10, color: "#94A3B8" }}>
+                  Timeframes: 1W • 1M • 3M • 6M • 1Y • 3Y • 5Y (Green = Outperforming Nifty 50)
+                </div>
+              </div>
+              <button onClick={fetchRelativePerf} disabled={relLoading} className="cha-btn cha-btn-green">
+                {relLoading ? "CALCULATING..." : "↻ COMPARE VS BENCHMARKS"}
+              </button>
+            </div>
+
+            <table className="cha-table">
+              <thead>
+                <tr>
+                  <th>TICKER</th>
+                  {["1W", "1M", "3M", "6M", "1Y", "3Y", "5Y"].map((tf) => (
+                    <th key={tf}>{tf}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {["NIFTY_50", "SENSEX"].map((bKey) => (
+                  <tr key={bKey} style={{ background: "rgba(56,189,248,0.08)" }}>
+                    <td style={{ fontWeight: 800, color: "#F59E0B" }}>{bKey.replace("_", " ")}</td>
+                    {["1W", "1M", "3M", "6M", "1Y", "3Y", "5Y"].map((tf) => {
+                      const v = relPerf?.benchmarks?.[bKey]?.[tf];
+                      return (
+                        <td key={tf} style={{ fontWeight: 700 }}>
+                          {v === null || v === undefined ? "—" : `${v >= 0 ? "+" : ""}${v}%`}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                ))}
+                {(relPerf?.stocks || []).map((row) => (
+                  <tr key={row.symbol}>
+                    <td style={{ fontWeight: 800, color: "#38BDF8" }}>{row.symbol}</td>
+                    {["1W", "1M", "3M", "6M", "1Y", "3Y", "5Y"].map((tf) => {
+                      const sv = row.returns?.[tf];
+                      const nv = relPerf?.benchmarks?.NIFTY_50?.[tf];
+                      if (sv === null || sv === undefined) return <td key={tf}>—</td>;
+                      const beatsNifty = nv !== null && nv !== undefined ? sv >= nv : sv >= 0;
+                      return (
+                        <td key={tf} style={{ color: beatsNifty ? "#10B981" : "#F43F5E", fontWeight: 700 }}>
+                          {sv >= 0 ? "+" : ""}{sv}%
+                        </td>
+                      );
+                    })}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
         {/* ==================== INTERACTIVE UNIVERSAL CLI SHELL ==================== */}
         <section className="cha-console">
           <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10, color: "#64748B" }}>
