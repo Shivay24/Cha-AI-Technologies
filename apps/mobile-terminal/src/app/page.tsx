@@ -445,18 +445,18 @@ const TERMINAL_CSS = `
   .cha-sector-btn.selected { background: rgba(56,189,248,0.18); border-color: #38BDF8; }
   .cha-mobile-cards { display: grid; grid-template-columns: 1fr; gap: 10px; }
   .cha-holdings-grid {
-  display: grid !important;
-  grid-template-columns: minmax(0, 1fr) !important;
-  gap: 12px !important;
-  width: 100% !important;
-  max-width: 100% !important;
-  overflow: hidden !important;
-}
-.cha-holdings-grid > * {
-  min-width: 0 !important;
-  max-width: 100% !important;
-  overflow: hidden !important;
-}
+    display: grid !important;
+    grid-template-columns: minmax(0, 1fr) !important;
+    gap: 12px !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    overflow: hidden !important;
+  }
+  .cha-holdings-grid > * {
+    min-width: 0 !important;
+    max-width: 100% !important;
+    overflow: hidden !important;
+  }
   .cha-desktop-table-wrap { display: none; overflow-x: auto; }
   .cha-table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
   .cha-table th { background: #0F151E; border-bottom: 1px solid #1E293B; padding: 9px 8px; font-size: 10px; color: #64748B; text-align: right; }
@@ -614,7 +614,21 @@ const handleDistillDayRule = async () => {
 
   const triggerHardwareBiometric = useCallback(async (emailLabel: string): Promise<boolean> => {
     try {
-      if (typeof window === "undefined" || !window.PublicKeyCredential) return false;
+      if (typeof window === "undefined") return false;
+      const cap = (window as any).Capacitor;
+      if (cap && cap.isNativePlatform && cap.isNativePlatform()) {
+        const { BiometricAuth } = await import("@aparajita/capacitor-biometric-auth");
+        await BiometricAuth.authenticate({
+          reason: `Unlock Cha-AI PMS (${emailLabel || "Terminal"})`,
+          cancelTitle: "Use Password",
+          allowDeviceCredential: true,
+          androidTitle: "Cha-AI PMS Biometric Lock",
+          androidSubtitle: "Verify fingerprint to access terminal",
+        });
+        return true;
+      }
+
+      if (!window.PublicKeyCredential) return false;
       const challenge = new Uint8Array(32);
       crypto.getRandomValues(challenge);
       const cred = await navigator.credentials.create({
@@ -1020,27 +1034,6 @@ const handleDistillDayRule = async () => {
   const [persistedAlerts, setPersistedAlerts] = useState<CioApprovedSetup[]>([]);
   const [alertHoursFilter, setAlertHoursFilter] = useState<number | null>(null);
   const [loadingAlerts, setLoadingAlerts] = useState(false);
-  const [relPerf, setRelPerf] = useState<{
-    benchmarks: Record<string, Record<string, number | null>>;
-    stocks: any[];
-  } | null>(null);
-  const [relLoading, setRelLoading] = useState(false);
-
-  const fetchRelativePerf = useCallback(async () => {
-    const syms = pms.holdings.map((h) => h.symbol);
-    if (syms.length === 0) return;
-    setRelLoading(true);
-    try {
-      const res = await fetch(`${ENGINE_URL}/portfolio/relative-performance`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ symbols: syms }),
-      });
-      if (res.ok) setRelPerf(await res.json());
-    } finally {
-      setRelLoading(false);
-    }
-  }, [pms.holdings]);
   const [pushStatus, setPushStatus] = useState<"IDLE" | "SUBSCRIBING" | "ACTIVE" | "UNSUPPORTED">("IDLE");
 
   const pendingDossierSymbolRef = useRef<string>("");
@@ -1119,6 +1112,28 @@ const handleDistillDayRule = async () => {
     holdings: [],
   });
   const [loadingPms, setLoadingPms] = useState(false);
+
+  const [relPerf, setRelPerf] = useState<{
+    benchmarks: Record<string, Record<string, number | null>>;
+    stocks: any[];
+  } | null>(null);
+  const [relLoading, setRelLoading] = useState(false);
+
+  const fetchRelativePerf = useCallback(async () => {
+    const syms = pms.holdings.map((h) => h.symbol);
+    if (syms.length === 0) return;
+    setRelLoading(true);
+    try {
+      const res = await fetch(`${ENGINE_URL}/portfolio/relative-performance`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ symbols: syms }),
+      });
+      if (res.ok) setRelPerf(await res.json());
+    } finally {
+      setRelLoading(false);
+    }
+  }, [pms.holdings]);
 
   const [ordSymbol, setOrdSymbol] = useState("");
   const [ordBuy, setOrdBuy] = useState("");
@@ -2788,7 +2803,7 @@ const handleDistillDayRule = async () => {
                 <button type="submit" className="cha-btn cha-btn-green">COMMIT LOT</button>
               </div>
             </form>
-           {/* ACTIVE PMS HOLDINGS */}
+            {/* ACTIVE PMS HOLDINGS */}
             <div className="cha-panel" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
                 <span style={{ fontSize: 11, fontWeight: 700, color: "#38BDF8" }}>ACTIVE PMS HOLDINGS ({pms.holdings.length})</span>
@@ -4475,7 +4490,7 @@ const handleDistillDayRule = async () => {
 
               <div style={{ background: terminalTheme === "light" ? "#F8FAFC" : "#070B14", border: "1px solid rgba(148,163,184,0.2)", borderRadius: 8, padding: 14 }}>
                 <div style={{ fontSize: 11, fontWeight: 800, letterSpacing: "0.06em", color: "#38BDF8", textTransform: "uppercase", marginBottom: 6 }}>
-                  1. Company Business Profile
+1. Company Business Profile
                 </div>
                 <p style={{ fontSize: 14, lineHeight: 1.6, margin: 0 }}>
                   {inspectLoading
@@ -4488,7 +4503,7 @@ const handleDistillDayRule = async () => {
 
               <div style={{ background: terminalTheme === "light" ? "#F8FAFC" : "#070B14", border: "1px solid rgba(148,163,184,0.2)", borderRadius: 8, padding: 14 }}>
                 <div style={{ fontSize: 11, fontWeight: 800, letterSpacing: "0.06em", color: "#F59E0B", textTransform: "uppercase", marginBottom: 8 }}>
-                  2. Key Financial Guardrails
+2. Key Financial Guardrails
                 </div>
                 {inspectLoading ? (
                   <div style={{ fontSize: 13.5, opacity: 0.75 }}>Loading ROCE, CFO/PAT, Valuation &amp; Balance Sheet metrics...</div>
@@ -4508,7 +4523,7 @@ const handleDistillDayRule = async () => {
 
               <div style={{ background: terminalTheme === "light" ? "#ECFDF5" : "rgba(16, 185, 129, 0.08)", border: "1px solid rgba(16, 185, 129, 0.45)", borderRadius: 8, padding: 14 }}>
                 <div style={{ fontSize: 11, fontWeight: 800, letterSpacing: "0.06em", color: "#10B981", textTransform: "uppercase", marginBottom: 6 }}>
-                  3. Why AI Selected This Stock (News → Buy Thesis)
+3. Why AI Selected This Stock (News → Buy Thesis)
                 </div>
                 <p style={{ fontSize: 14.5, lineHeight: 1.65, margin: 0 }}>
                   {inspectLoading && !inspectCleanSummary ? (
@@ -4608,7 +4623,7 @@ const handleDistillDayRule = async () => {
         )}
             </main>
 
-      {/* MOBILE BOTTOM DOCK (F1..F9) */}
+      {/* MOBILE BOTTOM DOCK (F1..F10) */}
       <nav className="cha-dock">
         {TABS.map((t, idx) => (
           <button
