@@ -929,6 +929,42 @@ async def quant_admin_logout():
     resp.delete_cookie("cha_admin_session")
     return resp
 
+@app.post("/portfolio/relative-performance")
+def portfolio_relative_performance(payload: dict):
+    import yfinance as yf
+    symbols = [str(s).strip().upper() for s in payload.get("symbols", []) if str(s).strip()]
+    benchmarks = {"NIFTY_50": "^NSEI", "SENSEX": "^BSESN"}
+    periods = {
+        "1W": 5, "1M": 21, "3M": 63, "6M": 126,
+        "1Y": 252, "3Y": 756, "5Y": 1260
+    }
+
+    def calc_returns(ticker_sym: str):
+        try:
+            hist = yf.Ticker(ticker_sym).history(period="5y", interval="1d")["Close"].dropna()
+            if hist.empty:
+                return {}
+            last = float(hist.iloc[-1])
+            out = {}
+            for label, bars in periods.items():
+                if len(hist) > bars:
+                    prev = float(hist.iloc[-(bars + 1)])
+                    out[label] = round(((last - prev) / prev) * 100, 2) if prev > 0 else 0.0
+                else:
+                    out[label] = None
+            return out
+        except Exception:
+            return {}
+
+    bench_data = {name: calc_returns(tk) for name, tk in benchmarks.items()}
+    stock_rows = []
+    for sym in symbols:
+        yf_sym = sym if sym.endswith(".NS") or sym.endswith(".BO") else f"{sym}.NS"
+        rets = calc_returns(yf_sym)
+        stock_rows.append({"symbol": sym, "returns": rets})
+
+    return {"benchmarks": bench_data, "stocks": stock_rows}
+
 
 @app.post("/push/test")
 @app.post("/api/push/test")
