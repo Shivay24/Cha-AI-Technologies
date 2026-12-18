@@ -695,7 +695,7 @@ const handleDistillDayRule = async () => {
         if (cap && cap.isNativePlatform && cap.isNativePlatform()) {
           const { BiometricAuth } = await import("@aparajita/capacitor-biometric-auth");
           const check = await BiometricAuth.checkBiometry();
-          mobileBioAvailable = Boolean(check.isAvailable || check.deviceIsSecure);
+          mobileBioAvailable = Boolean(check.isAvailable || (check as any).deviceIsSecure);
         } else {
           const isMobileOrTablet =
             /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || navigator.maxTouchPoints > 1;
