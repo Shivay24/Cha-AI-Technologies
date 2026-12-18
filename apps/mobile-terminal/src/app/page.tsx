@@ -1008,7 +1008,17 @@ const handleDistillDayRule = async () => {
   const [allStocks, setAllStocks] = useState<StockRow[]>([]);
   const [loadingScan, setLoadingScan] = useState(false);
 
-  const [watchlist, setWatchlist] = useState<string[]>(DEFAULT_WATCHLIST);
+  const [watchlist, setWatchlist] = useState<string[]>(() => {
+  if (typeof window === "undefined") return DEFAULT_WATCHLIST;
+  try {
+    const saved = localStorage.getItem("CHA_AI_WATCHLIST");
+    if (saved) {
+      const parsed = JSON.parse(saved);
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {}
+  return DEFAULT_WATCHLIST;
+});
   const [newWatchTicker, setNewWatchTicker] = useState("");
 
   const [newsSymbol, setNewsSymbol] = useState("CDSL");
@@ -1262,7 +1272,7 @@ const handleDistillDayRule = async () => {
       if (savedWl) {
         try {
           const parsed = JSON.parse(savedWl);
-          if (Array.isArray(parsed) && parsed.length > 0) {
+          if (Array.isArray(parsed)) {
             setWatchlist(parsed);
             const joined = parsed.join(", ");
             setCustomTickers(joined);
@@ -1364,10 +1374,40 @@ const handleDistillDayRule = async () => {
     return () => clearTimeout(timer);
   }, [focusedItemId, activeTab, persistedAlerts.length, fetchPersistedAlerts]);
 
-  const persistWatchlist = (next: string[]) => {
-    setWatchlist(next);
-    if (typeof window !== "undefined") localStorage.setItem("CHA_AI_WATCHLIST", JSON.stringify(next));
-  };
+  const persistWatchlist = useCallback(
+  (next: string[]) => {
+    const clean = Array.from(
+      new Set(next.map((s) => s.replace(".NS", "").trim().toUpperCase()).filter(Boolean))
+    );
+    setWatchlist(clean);
+    setCustomTickers(clean.join(", "));
+    if (typeof window !== "undefined") {
+      localStorage.setItem("CHA_AI_WATCHLIST", JSON.stringify(clean));
+    }
+    // Sync to Render/Supabase in background
+    fetch(`${ENGINE_URL}/watchlist`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ owner_id: activeOwnerId, symbols: clean }),
+    }).catch(() => {});
+  },
+  [activeOwnerId]
+);
+  const fetchSyncedWatchlist = useCallback(async () => {
+  try {
+    const res = await fetch(`${ENGINE_URL}/watchlist?owner_id=${encodeURIComponent(activeOwnerId)}`);
+    if (!res.ok) return;
+    const data = await res.json();
+    // Only overwrite local if Supabase has a saved watchlist array (even if empty)
+    if (Array.isArray(data.symbols)) {
+      setWatchlist(data.symbols);
+      setCustomTickers(data.symbols.join(", "));
+      if (typeof window !== "undefined") {
+        localStorage.setItem("CHA_AI_WATCHLIST", JSON.stringify(data.symbols));
+      }
+    }
+  } catch {}
+}, [activeOwnerId]);
 
   const toggleNotif = (key: keyof typeof notifPrefs) => {
     const updated = { ...notifPrefs, [key]: !notifPrefs[key] };
@@ -1746,7 +1786,7 @@ const handleDistillDayRule = async () => {
   );
 
   useEffect(() => {
-    Promise.allSettled([fetchPmsSummary(), fetchPersistedAlerts()]);
+    Promise.allSettled([fetchPmsSummary(), fetchPersistedAlerts(), fetchSyncedWatchlist()]);
 
     const bgTimer = setTimeout(() => {
       if (typeof window !== "undefined") {
