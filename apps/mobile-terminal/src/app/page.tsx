@@ -2052,7 +2052,11 @@ const handleDistillDayRule = async () => {
     const currentVal = Number(pms.summary.current_value || 0);
     const cashAvail = Number(pms.summary.cash_available || 0);
     const openPnl = Number(pms.summary.unrealized_pnl || 0);
-    const openPnlPct = Number(pms.summary.unrealized_pnl_pct || 0);
+    const openPnlPctOnDeployed =
+      investedVal > 0 ? Number(((openPnl / investedVal) * 100).toFixed(2)) : 0;
+    const openPnlPctOnCorpus =
+      totalCorpus > 0 ? Number(((openPnl / totalCorpus) * 100).toFixed(2)) : 0;
+
     const realizedPnl = Number((pms.summary as any).realized_pnl ?? 0);
     const netTotalPnl = Number((pms.summary as any).net_total_pnl ?? openPnl + realizedPnl);
     const dayPnl = Number(pms.summary.day_pnl ?? 0);
@@ -2060,17 +2064,14 @@ const handleDistillDayRule = async () => {
     const deployedPctPrint =
       totalCorpus > 0 ? Math.min(100, Math.round((investedVal / totalCorpus) * 100)) : 0;
 
-    // 1. Holding Period & Nifty 50 Comparison
     const nowMs = Date.now();
     let weightedDaysSum = 0;
     let weightedInvSum = 0;
 
-    // 2. Per-Share Tax & Brokerage Calculation (FY 2026-27 India Equity Delivery Rules)
-    // STT: 0.1% buy + 0.1% sell | Stamp Duty: ~0.015% buy | Exchange + SEBI + GST: ~0.007% round-trip
-    // STCG (<=365d): 20% + 4% cess | LTCG (>365d): 12.5% above Rs 1.25L exemption + 4% cess
+    // 1. Per-Share Exit Charges & Gain Classification (FY 2026-27 India Equity Delivery Rules)
     let totalCharges = 0;
-    let totalStcgGross = 0;
-    let totalLtcgGross = 0;
+    let openStcgAfterCharges = 0;
+    let openLtcgAfterCharges = 0;
 
     const taxBreakdownRows = pms.holdings.map((h) => {
       const txns = Array.isArray(h.transactions) ? h.transactions : [];
@@ -2089,19 +2090,18 @@ const handleDistillDayRule = async () => {
       weightedInvSum += Math.max(1, inv);
 
       const isLtcg = daysHeld > 365;
-      const sttBuy = Math.round(inv * 0.001);
-      const sttSell = Math.round(cur * 0.001);
-      const stampDuty = Math.round(inv * 0.00015);
+      const sttBuy = inv * 0.001;
+      const sttSell = cur * 0.001;
+      const stampDuty = inv * 0.00015;
       const exchSebiGst = (inv + cur) * 0.000035 * 1.18;
-      const dpCharge = cur > 0 ? 15.93 : 0; // typical CDSL/NSDL DP charge per scrip sell
+      const dpCharge = cur > 0 ? 15.93 : 0;
       const estCharges = Math.round((sttBuy + sttSell + stampDuty + exchSebiGst + dpCharge) * 100) / 100;
 
       const gainAfterCharges = grossPnl - estCharges;
       totalCharges += estCharges;
-      if (isLtcg) totalLtcgGross += gainAfterCharges;
-      else totalStcgGross += gainAfterCharges;
+      if (isLtcg) openLtcgAfterCharges += gainAfterCharges;
+      else openStcgAfterCharges += gainAfterCharges;
 
-      // Per-share standalone estimated tax (without 1.25L shared exemption for clarity)
       const standaloneTax =
         gainAfterCharges > 0
           ? Math.round(gainAfterCharges * (isLtcg ? 0.125 : 0.2) * 1.04 * 100) / 100
@@ -2119,15 +2119,26 @@ const handleDistillDayRule = async () => {
       };
     });
 
-    // Collective Portfolio Tax (with statutory Rs 1.25L LTCG exemption + loss set-off rules)
-    const stcgTaxable = Math.max(0, totalStcgGross);
-    const ltcgAfterSetoff =
-      totalStcgGross < 0 ? totalLtcgGross + totalStcgGross : totalLtcgGross;
-    const ltcgTaxable = Math.max(0, ltcgAfterSetoff - 125000);
-    const collectiveStcgTax = Math.round(stcgTaxable * 0.2 * 1.04 * 100) / 100;
-    const collectiveLtcgTax = Math.round(ltcgTaxable * 0.125 * 1.04 * 100) / 100;
+    // 2. Collective Tax with Realized P&L Set-Off (e.g., +7.51L Open STCG - 1L Realized Loss - Charges)
+    const stcgPool = openStcgAfterCharges + realizedPnl; // Assumes booked realized loss/gain is short-term
+    let taxableStcg = 0;
+    let taxableLtcg = openLtcgAfterCharges;
+
+    if (stcgPool >= 0) {
+      taxableStcg = stcgPool;
+    } else {
+      // Short-term net loss sets off against LTCG too
+      taxableLtcg = openLtcgAfterCharges + stcgPool;
+    }
+
+    const ltcgAfterExemption = Math.max(0, taxableLtcg - 125000);
+    const collectiveStcgTax = Math.round(taxableStcg * 0.2 * 1.04 * 100) / 100;
+    const collectiveLtcgTax = Math.round(ltcgAfterExemption * 0.125 * 1.04 * 100) / 100;
     const totalCollectiveTax = Math.round((collectiveStcgTax + collectiveLtcgTax) * 100) / 100;
-    const totalNetInHandPnl = Math.round((openPnl - totalCharges - totalCollectiveTax) * 100) / 100;
+
+    // Final Settled Net In-Hand P&L (Open + Realized - Charges - Tax)
+    const totalSettledGross = openPnl + realizedPnl;
+    const totalNetInHandPnl = Math.round((totalSettledGross - totalCharges - totalCollectiveTax) * 100) / 100;
 
     const avgDaysHeld =
       weightedInvSum > 0 ? Math.max(1, Math.round(weightedDaysSum / weightedInvSum)) : 90;
@@ -2254,7 +2265,7 @@ const handleDistillDayRule = async () => {
         <td>
           <div class="sym">${h.symbol}</div>
           <div class="sub">${SECTOR_MAP[String(h.symbol || "").toUpperCase()] || "NSE"} ${
-          h.thesis_note ? "• " + String(h.thesis_note).slice(0, 34) : ""
+          h.thesis_note ? "• " + String(h.thesis_note).slice(0, 28) : ""
         }</div>
         </td>
         <td class="num">${Number(h.quantity).toLocaleString("en-IN")}</td>
@@ -2322,40 +2333,40 @@ const handleDistillDayRule = async () => {
           @page { size: A4 portrait; margin: 8mm; }
           * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
           body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif; margin: 0; padding: 10px 12px; color: #0f172a; background: #ffffff; }
-          .topbar { display: flex; justify-content: space-between; align-items: center; border-bottom: 3px solid #0f172a; padding-bottom: 12px; margin-bottom: 14px; }
-          .brand { display: flex; align-items: center; gap: 14px; }
-          .logo { width: 52px; height: 52px; border-radius: 10px; object-fit: cover; border: 1.5px solid #059669; }
-          .brand-name { font-size: 21px; font-weight: 900; letter-spacing: 0.06em; color: #0f172a; line-height: 1.1; }
-          .brand-tag { font-size: 10px; font-weight: 700; letter-spacing: 0.14em; color: #059669; margin-top: 2px; text-transform: uppercase; }
-          .brand-sub { font-size: 11px; color: #475569; margin-top: 2px; }
-          .meta { text-align: right; font-size: 11px; color: #334155; line-height: 1.55; }
+          .topbar { display: flex; justify-content: space-between; align-items: center; border-bottom: 3px solid #0f172a; padding-bottom: 10px; margin-bottom: 12px; }
+          .brand { display: flex; align-items: center; gap: 12px; }
+          .logo { width: 46px; height: 46px; border-radius: 10px; object-fit: cover; border: 1.5px solid #059669; }
+          .brand-name { font-size: 18px; font-weight: 900; letter-spacing: 0.06em; color: #0f172a; line-height: 1.1; }
+          .brand-tag { font-size: 9px; font-weight: 700; letter-spacing: 0.14em; color: #059669; margin-top: 2px; text-transform: uppercase; }
+          .brand-sub { font-size: 10px; color: #475569; margin-top: 2px; }
+          .meta { text-align: right; font-size: 9.5px; color: #334155; line-height: 1.5; }
           .kpi-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 10px; }
-          .kpi { background: #f8fafc; border: 1px solid #cbd5e1; border-top: 3px solid #0f172a; border-radius: 6px; padding: 9px 11px; }
+          .kpi { background: #f8fafc; border: 1px solid #cbd5e1; border-top: 3px solid #0f172a; border-radius: 6px; padding: 8px 10px; }
           .kpi.accent-green { border-top-color: #059669; background: #f0fdf4; }
           .kpi.accent-red { border-top-color: #dc2626; background: #fef2f2; }
           .kpi.accent-blue { border-top-color: #0284c7; background: #f0f9ff; }
-          .kpi label { display: block; font-size: 8.5px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.07em; color: #475569; margin-bottom: 3px; }
-          .kpi .val { font-size: 14px; font-weight: 800; font-variant-numeric: tabular-nums; }
-          .kpi .hint { font-size: 8.5px; color: #475569; margin-top: 2px; }
+          .kpi label { display: block; font-size: 8px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em; color: #475569; margin-bottom: 2px; }
+          .kpi .val { font-size: 13px; font-weight: 800; font-variant-numeric: tabular-nums; }
+          .kpi .hint { font-size: 8px; color: #475569; margin-top: 2px; line-height: 1.3; }
           .analytics-grid { display: grid; grid-template-columns: 1fr; gap: 10px; margin-bottom: 12px; page-break-inside: avoid; }
-          .card { border: 1px solid #cbd5e1; border-radius: 8px; padding: 11px 13px; background: #f8fafc; }
-          .card-title { font-size: 10px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.07em; color: #0f172a; border-bottom: 1px solid #e2e8f0; padding-bottom: 5px; margin-bottom: 8px; }
-          .alpha-box { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 10px; }
-          .mini-stat { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 6px; padding: 7px 9px; }
-          .mini-stat label { display: block; font-size: 8px; text-transform: uppercase; font-weight: 700; color: #64748b; }
-          .mini-stat strong { font-size: 12.5px; font-variant-numeric: tabular-nums; }
-          .meter-track { height: 12px; background: linear-gradient(90deg, #10b981 0%, #3b82f6 40%, #f59e0b 70%, #ef4444 100%); border-radius: 6px; position: relative; margin: 8px 0 5px; }
-          .meter-pin { position: absolute; top: -3px; width: 4px; height: 18px; background: #0f172a; border: 1px solid #ffffff; border-radius: 2px; }
-          .meter-labels { display: flex; justify-content: space-between; font-size: 8.5px; color: #64748b; font-weight: 600; }
-          .sec-row { margin-bottom: 7px; }
-          .sec-top { display: flex; justify-content: space-between; font-size: 9.5px; margin-bottom: 3px; gap: 6px; }
-          .sec-syms { color: #64748b; font-size: 8.5px; }
-          .sec-trend { color: #0369a1; font-weight: 700; font-size: 8.5px; }
-          .sec-track { height: 7px; background: #e2e8f0; border-radius: 4px; overflow: hidden; }
-          .sec-fill { height: 100%; background: linear-gradient(90deg, #0284c7, #059669); border-radius: 4px; }
-          .section-head { display: flex; justify-content: space-between; align-items: center; margin: 14px 0 6px; padding-bottom: 4px; border-bottom: 1.5px solid #cbd5e1; page-break-after: avoid; }
-          .section-head h2 { margin: 0; font-size: 11px; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; color: #0f172a; }
-          .section-head span { font-size: 9px; color: #475569; font-weight: 600; }
+          .card { border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px 12px; background: #f8fafc; }
+          .card-title { font-size: 9.5px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em; color: #0f172a; border-bottom: 1px solid #e2e8f0; padding-bottom: 4px; margin-bottom: 7px; }
+          .alpha-box { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 8px; }
+          .mini-stat { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 6px; padding: 6px 8px; }
+          .mini-stat label { display: block; font-size: 7.5px; text-transform: uppercase; font-weight: 700; color: #64748b; }
+          .mini-stat strong { font-size: 11.5px; font-variant-numeric: tabular-nums; }
+          .meter-track { height: 10px; background: linear-gradient(90deg, #10b981 0%, #3b82f6 40%, #f59e0b 70%, #ef4444 100%); border-radius: 5px; position: relative; margin: 7px 0 4px; }
+          .meter-pin { position: absolute; top: -3px; width: 4px; height: 16px; background: #0f172a; border: 1px solid #ffffff; border-radius: 2px; }
+          .meter-labels { display: flex; justify-content: space-between; font-size: 8px; color: #64748b; font-weight: 600; }
+          .sec-row { margin-bottom: 6px; }
+          .sec-top { display: flex; justify-content: space-between; font-size: 8.8px; margin-bottom: 2px; gap: 6px; }
+          .sec-syms { color: #64748b; font-size: 8px; }
+          .sec-trend { color: #0369a1; font-weight: 700; font-size: 8px; }
+          .sec-track { height: 6px; background: #e2e8f0; border-radius: 3px; overflow: hidden; }
+          .sec-fill { height: 100%; background: linear-gradient(90deg, #0284c7, #059669); border-radius: 3px; }
+          .section-head { display: flex; justify-content: space-between; align-items: center; margin: 12px 0 5px; padding-bottom: 3px; border-bottom: 1.5px solid #cbd5e1; page-break-after: avoid; }
+          .section-head h2 { margin: 0; font-size: 10px; font-weight: 800; letter-spacing: 0.05em; text-transform: uppercase; color: #0f172a; }
+          .section-head span { font-size: 8px; color: #475569; font-weight: 600; }
           table { width: 100%; border-collapse: collapse; font-size: 8.5px; margin-bottom: 10px; page-break-inside: auto; }
           tr { page-break-inside: avoid; }
           thead th { background: #0f172a; color: #f8fafc; padding: 4px 5px; font-size: 7.5px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; text-align: left; border: 1px solid #0f172a; }
@@ -2363,18 +2374,18 @@ const handleDistillDayRule = async () => {
           tbody td { padding: 4px 5px; border: 1px solid #e2e8f0; vertical-align: middle; }
           tbody tr.alt { background: #f8fafc; }
           .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-          .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 9px; color: #334155; white-space: nowrap; }
-          .sym { font-weight: 800; color: #0369a1; font-size: 10px; }
-          .sub { font-size: 8px; color: #64748b; margin-top: 1px; }
+          .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 8px; color: #334155; white-space: nowrap; }
+          .sym { font-weight: 800; color: #0369a1; font-size: 8.8px; }
+          .sub { font-size: 7.5px; color: #64748b; margin-top: 1px; }
           .bold { font-weight: 800; }
           .pos { color: #047857 !important; }
           .neg { color: #b91c1c !important; }
-          .pill { display: inline-block; padding: 2px 5px; border-radius: 3px; font-size: 8px; font-weight: 800; }
+          .pill { display: inline-block; padding: 1px 4px; border-radius: 3px; font-size: 7.2px; font-weight: 800; }
           .pill-sell { background: #fef3c7; color: #92400e; border: 1px solid #f59e0b; }
           .pill-buy { background: #d1fae5; color: #065f46; border: 1px solid #10b981; }
           tfoot td { background: #f1f5f9; font-weight: 800; padding: 4px 5px; border: 1px solid #cbd5e1; font-size: 8.5px; }
-          .tax-summary { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-bottom: 10px; page-break-inside: avoid; }
-          .footer { margin-top: 10px; padding-top: 7px; border-top: 1px solid #cbd5e1; display: flex; justify-content: space-between; font-size: 8.5px; color: #64748b; }
+          .tax-summary { display: grid; grid-template-columns: repeat(2, 1fr); gap: 7px; margin-bottom: 8px; page-break-inside: avoid; }
+          .footer { margin-top: 10px; padding-top: 6px; border-top: 1px solid #cbd5e1; display: flex; justify-content: space-between; font-size: 7.5px; color: #64748b; }
           @media print { body { padding: 0; } }
         </style>
       </head>
@@ -2409,12 +2420,20 @@ const handleDistillDayRule = async () => {
           <div class="kpi ${openPnl >= 0 ? "accent-green" : "accent-red"}">
             <label>Unrealized (Open) P&amp;L</label>
             <div class="val ${openPnl >= 0 ? "pos" : "neg"}">${fmtSignedInr(openPnl)}</div>
-            <div class="hint">${openPnlPct >= 0 ? "+" : ""}${openPnlPct.toFixed(2)}% | 1D: ${fmtSignedInr(dayPnl)} (${dayPnlPct}%)</div>
+            <div class="hint">
+              Deployed: <strong>${openPnlPctOnDeployed >= 0 ? "+" : ""}${openPnlPctOnDeployed}%</strong> &nbsp;|&nbsp;
+              Total Cap: <strong>${openPnlPctOnCorpus >= 0 ? "+" : ""}${openPnlPctOnCorpus}%</strong>
+            </div>
+          </div>
+          <div class="kpi ${realizedPnl >= 0 ? "accent-green" : "accent-red"}">
+            <label>Realized (Booked) P&amp;L</label>
+            <div class="val ${realizedPnl >= 0 ? "pos" : "neg"}">${fmtSignedInr(realizedPnl)}</div>
+            <div class="hint">1D: ${fmtSignedInr(dayPnl)} (${dayPnlPct}%)</div>
           </div>
           <div class="kpi ${totalNetInHandPnl >= 0 ? "accent-green" : "accent-red"}">
-            <label>Post-Tax Net P&amp;L (If Sold)</label>
+            <label>Post-Tax Net In-Hand P&amp;L</label>
             <div class="val ${totalNetInHandPnl >= 0 ? "pos" : "neg"}">${fmtSignedInr(totalNetInHandPnl)}</div>
-            <div class="hint">After Est. Tax + Charges (${fmtInr(totalCharges + totalCollectiveTax)})</div>
+            <div class="hint">After Set-Off, Tax &amp; Charges</div>
           </div>
           <div class="kpi ${alphaVsNiftyPct >= 0 ? "accent-green" : "accent-red"}">
             <label>Alpha vs. Nifty 50</label>
@@ -2431,7 +2450,7 @@ const handleDistillDayRule = async () => {
               <div class="mini-stat"><label>Nifty 50 (~${avgDaysHeld}d Avg)</label><strong>+${niftyExpectedPctForPeriod}%</strong></div>
               <div class="mini-stat"><label>Outperformance</label><strong class="${alphaVsNiftyPct >= 0 ? "pos" : "neg"}">${alphaVsNiftyPct >= 0 ? "+" : ""}${alphaVsNiftyPct}%</strong></div>
             </div>
-            <div style="display:flex;justify-content:space-between;align-items:center;font-size:10px;margin-top:6px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;font-size:9px;margin-top:5px;">
               <span>Risk Profile: <strong style="color:${aggrColor}">${aggrLabel}</strong></span>
               <span>Est. Beta: <strong>${portfolioBeta}x</strong> &nbsp;|&nbsp; Score: <strong>${aggressivenessScore}/100</strong></span>
             </div>
@@ -2441,7 +2460,7 @@ const handleDistillDayRule = async () => {
 
           <div class="card">
             <div class="card-title">Sector Allocation Ratio &amp; 1Y–3Y Performance Context</div>
-            ${sectorBarRowsHtml || '<div style="font-size:10px;color:#64748b;">No active holdings to break down.</div>'}
+            ${sectorBarRowsHtml || '<div style="font-size:9px;color:#64748b;">No active holdings to break down.</div>'}
           </div>
         </div>
 
@@ -2457,7 +2476,7 @@ const handleDistillDayRule = async () => {
               <th class="num">Wt %</th><th class="num">1D P&amp;L</th><th class="num">Unrealized P&amp;L</th>
             </tr>
           </thead>
-          <tbody>${holdingRows || '<tr><td colspan="10" style="text-align:center;padding:12px;">No active holdings.</td></tr>'}</tbody>
+          <tbody>${holdingRows || '<tr><td colspan="10" style="text-align:center;padding:10px;">No active holdings.</td></tr>'}</tbody>
           <tfoot>
             <tr>
               <td colspan="5">TOTAL ACTIVE PORTFOLIO</td>
@@ -2465,7 +2484,7 @@ const handleDistillDayRule = async () => {
               <td class="num">${fmtInr(currentVal)}</td>
               <td class="num">${deployedPctPrint}%</td>
               <td class="num ${dayPnl >= 0 ? "pos" : "neg"}">${fmtSignedInr(dayPnl)}</td>
-              <td class="num ${openPnl >= 0 ? "pos" : "neg"}">${fmtSignedInr(openPnl)} (${openPnlPct >= 0 ? "+" : ""}${openPnlPct.toFixed(2)}%)</td>
+              <td class="num ${openPnl >= 0 ? "pos" : "neg"}">${fmtSignedInr(openPnl)} (${openPnlPctOnDeployed}% Dep / ${openPnlPctOnCorpus}% Cap)</td>
             </tr>
           </tfoot>
         </table>
@@ -2481,7 +2500,7 @@ const handleDistillDayRule = async () => {
               <th class="num">Avg Cost</th><th class="num">Exit / Trim Price</th><th class="num">Realized P&amp;L</th>
             </tr>
           </thead>
-          <tbody>${tradeRows || '<tr><td colspan="7" style="text-align:center;padding:12px;">No booked executions recorded yet.</td></tr>'}</tbody>
+          <tbody>${tradeRows || '<tr><td colspan="7" style="text-align:center;padding:10px;">No booked executions recorded yet.</td></tr>'}</tbody>
           <tfoot>
             <tr>
               <td colspan="6">NET BOOKED REALIZED P&amp;L</td>
@@ -2492,13 +2511,13 @@ const handleDistillDayRule = async () => {
 
         <div class="section-head">
           <h2>3. Tax &amp; Brokerage Exit Simulation (FY 2026-27 Indian Tax Laws)</h2>
-          <span>STT 0.1% Buy+Sell • Stamp/Exch/GST/DP • STCG 20% + 4% Cess • LTCG 12.5% above ₹1.25L + 4% Cess</span>
+          <span>Includes Realized P&amp;L Set-Off • STCG 20% + 4% Cess • LTCG 12.5% above ₹1.25L + 4% Cess</span>
         </div>
         <div class="tax-summary">
-          <div class="mini-stat"><label>Gross Open P&amp;L</label><strong class="${openPnl >= 0 ? "pos" : "neg"}">${fmtSignedInr(openPnl)}</strong></div>
+          <div class="mini-stat"><label>Gross Settled P&amp;L (Open + Realized)</label><strong class="${totalSettledGross >= 0 ? "pos" : "neg"}">${fmtSignedInr(totalSettledGross)}</strong></div>
           <div class="mini-stat"><label>Est. Statutory &amp; DP Charges</label><strong class="neg">-${fmtInr(totalCharges)}</strong></div>
-          <div class="mini-stat"><label>Est. Tax (After ₹1.25L LTCG Exempt)</label><strong class="neg">-${fmtInr(totalCollectiveTax)}</strong></div>
-          <div class="mini-stat" style="background:#f0fdf4;border-color:#86efac;"><label>Collective Net In-Hand P&amp;L</label><strong class="${totalNetInHandPnl >= 0 ? "pos" : "neg"}">${fmtSignedInr(totalNetInHandPnl)}</strong></div>
+          <div class="mini-stat"><label>Est. Tax (Post Set-Off &amp; Exemption)</label><strong class="neg">-${fmtInr(totalCollectiveTax)}</strong></div>
+          <div class="mini-stat" style="background:#f0fdf4;border-color:#86efac;"><label>Final Net In-Hand Profit</label><strong class="${totalNetInHandPnl >= 0 ? "pos" : "neg"}">${fmtSignedInr(totalNetInHandPnl)}</strong></div>
         </div>
         <table>
           <thead>
@@ -2508,11 +2527,11 @@ const handleDistillDayRule = async () => {
               <th class="num">Standalone Tax</th><th class="num">Net P&amp;L (After Tax)</th>
             </tr>
           </thead>
-          <tbody>${taxHtmlRows || '<tr><td colspan="7" style="text-align:center;padding:12px;">No holdings for tax simulation.</td></tr>'}</tbody>
+          <tbody>${taxHtmlRows || '<tr><td colspan="7" style="text-align:center;padding:10px;">No holdings for tax simulation.</td></tr>'}</tbody>
           <tfoot>
             <tr>
-              <td colspan="3">COLLECTIVE PORTFOLIO (WITH ₹1.25L LTCG EXEMPTION &amp; LOSS SET-OFF)</td>
-              <td class="num ${openPnl >= 0 ? "pos" : "neg"}">${fmtSignedInr(openPnl)}</td>
+              <td colspan="3">COLLECTIVE SETTLED (OPEN ${fmtSignedInr(openPnl)} + REALIZED ${fmtSignedInr(realizedPnl)})</td>
+              <td class="num ${totalSettledGross >= 0 ? "pos" : "neg"}">${fmtSignedInr(totalSettledGross)}</td>
               <td class="num neg">-${fmtInr(totalCharges)}</td>
               <td class="num neg">-${fmtInr(totalCollectiveTax)}</td>
               <td class="num ${totalNetInHandPnl >= 0 ? "pos" : "neg"}">${fmtSignedInr(totalNetInHandPnl)}</td>
@@ -2522,7 +2541,7 @@ const handleDistillDayRule = async () => {
 
         <div class="footer">
           <span>Generated by <strong>Cha-AI PMS Tech</strong> Quantitative Workstation</span>
-          <span>*Tax estimate assumes ₹0 delivery brokerage and standard FY 2026-27 resident individual rates (surcharge excluded). Verify with a CA before ITR filing.</span>
+          <span>*Tax estimate assumes ₹0 delivery brokerage &amp; FY 2026-27 resident individual rates. Verify with a CA before ITR filing.</span>
         </div>
 
         <script>
