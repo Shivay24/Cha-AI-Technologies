@@ -351,3 +351,19 @@ async def super_admin_unbind_devices(profile_id: str, request: Request):
     )
     await _log_audit("super-admin", "DEVICE_UNBIND", profile_id, "Unbound all trusted devices (force logout)")
     return {"ok": True, "profile_id": profile_id}
+
+    
+    @router.delete("/model-portfolio/{symbol}")
+async def delete_model_portfolio_target(symbol: str, request: Request):
+    _require_super_admin(request)
+    clean_sym = symbol.replace(".NS", "").strip().upper()
+    if not clean_sym:
+        raise HTTPException(status_code=400, detail="Invalid symbol")
+    await _deps["sb_request"](
+        "DELETE",
+        "model_portfolio_targets",
+        params={"symbol": f"eq.{clean_sym}"},
+        prefer="return=minimal",
+    )
+    await _log_audit("super-admin", "DELETE_TARGET", clean_sym, f"Removed {clean_sym} from Model Portfolio")
+    return {"status": "deleted", "symbol": clean_sym}
