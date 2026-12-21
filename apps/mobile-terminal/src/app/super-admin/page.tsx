@@ -324,11 +324,21 @@ export default function SuperAdminPortal() {
           <div className="sa-brand" style={{ fontSize: "19px" }}>CHA-AI SUPER ADMIN // RESEARCH DESK</div>
           <div className="sa-sub">Institutional Multi-Client Command, Risk Governance &amp; Model Portfolio</div>
         </div>
-        <div style={{ display: "flex", gap: "8px" }}>
+        <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
           <button onClick={fetchOverview} className="sa-btn">{loading ? "SYNCING..." : "↻ REFRESH"}</button>
-          <a href="/" className="sa-btn" style={{ borderColor: "#0369a1", color: "#38bdf8" }}>← TERMINAL</a>
+          <a
+            href="/?tab=F1&sa_bypass=1"
+            onClick={() => {
+              if (typeof window !== "undefined") {
+                const t = getToken();
+                if (t) localStorage.setItem("CHA_SA_PERSONAL_BYPASS", t);
+              }
+            }}
+            className="sa-btn sa-btn-green"
+          >
+            ⚡ MY PERSONAL TERMINAL →
+          </a>
         </div>
-      </div>
 
       <div className="sa-tabs">
         {(
@@ -343,6 +353,36 @@ export default function SuperAdminPortal() {
           <button key={id} onClick={() => setTab(id)} className={`sa-btn ${tab === id ? "sa-btn-green" : ""}`}>
             {label}
           </button>
+        ))}
+      </div>
+
+      {/* Trimmed Terminal Tabs for Super Admin (No PMS / No Benchmark) */}
+      <div className="sa-tabs" style={{ marginTop: "-10px", paddingBottom: "10px", borderBottom: "1px solid #1e293b" }}>
+        <span className="sa-label" style={{ alignSelf: "center", marginRight: "6px" }}>DESK TABS:</span>
+        {[
+          ["F1", "[F1] SCREENER"],
+          ["F3", "[F3] AUDIT"],
+          ["F4", "[F4] VAULT"],
+          ["F5", "[F5] WATCHLIST"],
+          ["F6", "[F6] NEWS"],
+          ["F7", "[F7] ALERTS"],
+          ["F8", "[F8] INSTITUTIONAL"],
+          ["F9", "[F9] RESEARCH"],
+        ].map(([code, label]) => (
+          <a
+            key={code}
+            href={`/?tab=${code}&sa_bypass=1`}
+            onClick={() => {
+              if (typeof window !== "undefined") {
+                const t = getToken();
+                if (t) localStorage.setItem("CHA_SA_PERSONAL_BYPASS", t);
+              }
+            }}
+            className="sa-btn"
+            style={{ fontSize: "10px", padding: "5px 9px", borderColor: "#0369a1", color: "#38bdf8" }}
+          >
+            {label}
+          </a>
         ))}
       </div>
 
