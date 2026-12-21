@@ -834,6 +834,61 @@ const handleDistillDayRule = async () => {
     } catch {}
     setLoadingResearch(false);
   }, []);
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const rawTab = (params.get("tab") || "F1").toUpperCase();
+    const isSaBypass = params.get("sa_bypass") === "1";
+
+    const TAB_MAP: Record<string, TabKey> = {
+      F1: "SCREENER",
+      F2: "PMS",
+      F3: "AUDIT",
+      F4: "VAULT",
+      F5: "WATCHLIST",
+      F6: "NEWS",
+      F7: "ALERTS",
+      F8: "INSTITUTIONAL",
+      F9: "RESEARCH",
+      F10: "BENCHMARK",
+      SCREENER: "SCREENER",
+      PMS: "PMS",
+      AUDIT: "AUDIT",
+      VAULT: "VAULT",
+      WATCHLIST: "WATCHLIST",
+      NEWS: "NEWS",
+      ALERTS: "ALERTS",
+      INSTITUTIONAL: "INSTITUTIONAL",
+      RESEARCH: "RESEARCH",
+      BENCHMARK: "BENCHMARK",
+    };
+
+    const mappedTab = TAB_MAP[rawTab] || "SCREENER";
+
+    // One-click Super Admin -> Personal Owner Terminal bypass (no password / 2FA prompt)
+    if (isSaBypass) {
+      const saToken =
+        localStorage.getItem("CHA_SA_PERSONAL_BYPASS") ||
+        sessionStorage.getItem("CHA_SUPER_ADMIN_TOKEN");
+      if (saToken) {
+        const ownerProfile = {
+          id: "super-admin-owner",
+          email: "owner@cha-ai.internal",
+          full_name: "Anshu Garg (Owner)",
+          role: "OWNER",
+          owner_id: "00000000-0000-0000-0000-000000000001",
+        };
+        if (typeof setAuthUser === "function") setAuthUser(ownerProfile);
+        setActiveTab(mappedTab);
+        window.history.replaceState({}, "", "/");
+        return;
+      }
+    }
+
+    if (params.get("tab") && TAB_MAP[rawTab]) {
+      setActiveTab(mappedTab);
+    }
+  }, []);
 
   const runHorizonStressTest = async (symbol: string, recHorizon: string, chosenHorizon: string, catalyst: string = "") => {
     setStressTestLoading(true);
