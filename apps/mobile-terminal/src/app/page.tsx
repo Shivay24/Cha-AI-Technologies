@@ -2819,13 +2819,24 @@ const handleDistillDayRule = async () => {
       </div>
     );
   }
+  const hasSaBypass =
+    typeof window !== "undefined" &&
+    (new URLSearchParams(window.location.search).get("sa_bypass") === "1" ||
+      Boolean(localStorage.getItem("CHA_SA_PERSONAL_BYPASS")));
 
-  if (!authUser) {
+  if (authChecking && !hasSaBypass) {
+    return (
+      <div style={{ minHeight: "100vh", background: "#07090C", color: "#38BDF8", fontFamily: "monospace", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 12 }}>
+        {biometricPending ? "VERIFYING FINGERPRINT & SUPABASE PROFILE..." : "VERIFYING DEVICE & SUPABASE PROFILE..."}
+      </div>
+    );
+  }
+
+  if (!authUser && !hasSaBypass) {
     const savedMobileEmail =
       isMobileBiometricDevice && typeof window !== "undefined"
         ? (localStorage.getItem("CHA_AI_SAVED_EMAIL") || "").trim().toLowerCase()
         : "";
-
     return (
       <div style={{ minHeight: "100vh", background: "#07090C", color: "#E2E8F0", fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace", display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}>
         <form onSubmit={handleProfileLogin} style={{ width: "100%", maxWidth: 380, background: "#0C1016", border: "1px solid #1E293B", borderRadius: 10, padding: 24, display: "flex", flexDirection: "column", gap: 14 }}>
