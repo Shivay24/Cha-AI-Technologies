@@ -30,6 +30,7 @@ export default function SuperAdminPortal() {
   // S1-S5 States
   const [overview, setOverview] = useState<any>(null);
   const [selectedOwnerId, setSelectedOwnerId] = useState<string>("");
+  const [selectedClient, setSelectedClient] = useState<any>(null);
   const [clientDetail, setClientDetail] = useState<any>(null);
   const [metaForm, setMetaForm] = useState<any>({});
   const [savingMeta, setSavingMeta] = useState(false);
@@ -268,11 +269,15 @@ export default function SuperAdminPortal() {
     }
   };
 
-  const openClientDetail = async (ownerId: string) => {
+  const openClientDetail = async (clientRow: any) => {
+    const ownerId = clientRow.owner_id;
+    const profileId = clientRow.profile_id || "";
     setSelectedOwnerId(ownerId);
+    setSelectedClient(clientRow);
     setTab("CLIENTS");
     try {
-      const res = await fetch(`${ENGINE_URL}/super-admin/api/client/${ownerId}`, {
+      const qs = profileId ? `?profile_id=${encodeURIComponent(profileId)}` : "";
+      const res = await fetch(`${ENGINE_URL}/super-admin/api/client/${ownerId}${qs}`, {
         headers: authHeaders(),
         credentials: "include",
       });
@@ -280,8 +285,134 @@ export default function SuperAdminPortal() {
         const data = await res.json();
         setClientDetail(data);
         setMetaForm(data.internal_metadata || {});
+      } else {
+        setClientDetail({ holdings: [], internal_metadata: {}, portfolio: { summary: {} } });
       }
-    } catch {}
+    } catch {
+      setClientDetail({ holdings: [], internal_metadata: {}, portfolio: { summary: {} } });
+    }
+  };
+
+  const generateClientStatementPdf = () => {
+    if (!selectedClient || !clientDetail) {
+      showToast("Please select a client first.");
+      return;
+    }
+    const holdings: any[] = clientDetail.holdings || clientDetail.portfolio?.holdings || [];
+    const summary: any = clientDetail.portfolio?.summary || {};
+    const cName = selectedClient.full_name || selectedClient.email || "Client";
+    const cEmail = selectedClient.email || "";
+    const today = new Date().toLocaleDateString("en-IN", {
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+    });
+
+    const corpus = Number(summary.total_corpus ?? selectedClient.corpus ?? 0);
+    const invested = Number(summary.invested_value ?? selectedClient.invested ?? 0);
+    const current = Number(summary.current_value ?? selectedClient.current ?? 0);
+    const cash = Number(summary.cash_available ?? selectedClient.cash ?? corpus - invested);
+    const uPnl = Number(summary.unrealized_pnl ?? selectedClient.pnl ?? current - invested);
+    const uPnlPct = Number(summary.unrealized_pnl_pct ?? selectedClient.pnl_pct ?? 0);
+
+    const rowsHtml =
+      holdings.length === 0
+        ? `<tr><td colspan="7" style="text-align:center;color:#64748b;padding:18px;">No open holdings allocated in this account.</td></tr>`
+        : holdings
+            .map((h: any) => {
+              const pnlVal = Number(h.pnl || 0);
+              const pnlPct = Number(h.pnl_pct || 0);
+              const color = pnlVal >= 0 ? "#059669" : "#dc2626";
+              return `
+                <tr>
+                  <td><strong>${h.symbol}</strong></td>
+                  <td style="text-align:right;">${h.quantity}</td>
+                  <td style="text-align:right;">₹${Number(h.avg_buy_price || 0).toFixed(2)}</td>
+                  <td style="text-align:right;">₹${Number(h.cmp || h.avg_buy_price || 0).toFixed(2)}</td>
+                  <td style="text-align:right;">${fmtInr(h.invested_value)}</td>
+                  <td style="text-align:right;">${fmtInr(h.current_value)}</td>
+                  <td style="text-align:right;color:${color};font-weight:700;">
+                    ${pnlVal >= 0 ? "+" : ""}${fmtInr(pnlVal)} (${pnlPct >= 0 ? "+" : ""}${pnlPct.toFixed(2)}%)
+                  </td>
+                </tr>`;
+            })
+            .join("");
+
+    const win = window.open("", "_blank", "width=950,height=720");
+    if (!win) {
+      showToast("Popup blocked. Allow popups to download PDF.");
+      return;
+    }
+
+    win.document.write(`
+      <!DOCTYPE html>
+      <html>
+      <head>
+        <title>Cha-AI Portfolio Statement — ${cName}</title>
+        <style>
+          body { font-family: ui-sans-serif, system-ui, sans-serif; color: #0f172a; margin: 32px; }
+          .hdr { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #059669; padding-bottom: 14px; margin-bottom: 20px; }
+          .brand { font-size: 20px; font-weight: 800; color: #059669; }
+          .sub { font-size: 12px; color: #475569; margin-top: 3px; }
+          .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 22px; }
+          .box { border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px; background: #f8fafc; }
+          .lbl { font-size: 10px; color: #64748b; text-transform: uppercase; font-weight: 700; }
+          .val { font-size: 16px; font-weight: 800; margin-top: 4px; }
+          table { width: 100%; border-collapse: collapse; font-size: 12px; }
+          th { text-align: left; background: #f1f5f9; padding: 9px 10px; border-bottom: 1px solid #cbd5e1; font-size: 10px; text-transform: uppercase; color: #475569; }
+          td { padding: 9px 10px; border-bottom: 1px solid #e2e8f0; }
+          .footer { margin-top: 28px; font-size: 11px; color: #64748b; border-top: 1px solid #e2e8f0; padding-top: 10px; }
+          @media print { .no-print { display: none; } body { margin: 16px; } }
+        </style>
+      </head>
+      <body>
+        <div class="no-print" style="margin-bottom:14px;text-align:right;">
+          <button onclick="window.print()" style="background:#059669;color:#fff;border:none;padding:8px 16px;border-radius:6px;font-weight:700;cursor:pointer;">
+            🖨️ Print / Save as PDF
+          </button>
+        </div>
+        <div class="hdr">
+          <div>
+            <div class="brand">CHA-AI PMS // PORTFOLIO STATEMENT</div>
+            <div class="sub">Client: <strong>${cName}</strong> (${cEmail})</div>
+          </div>
+          <div style="text-align:right;">
+            <div class="sub">Statement Date: <strong>${today}</strong></div>
+            <div class="sub">KYC: ${metaForm.kyc_status || selectedClient.kyc_status || "PENDING"} | Risk: ${metaForm.risk_appetite || selectedClient.risk_appetite || "MODERATE"}</div>
+          </div>
+        </div>
+
+        <div class="grid">
+          <div class="box"><div class="lbl">Total Corpus (AUM)</div><div class="val">${fmtInr(corpus)}</div></div>
+          <div class="box"><div class="lbl">Deployed Capital</div><div class="val">${fmtInr(invested)}</div></div>
+          <div class="box"><div class="lbl">Available Cash</div><div class="val">${fmtInr(cash)}</div></div>
+          <div class="box"><div class="lbl">Unrealized P&amp;L</div><div class="val" style="color:${uPnl >= 0 ? "#059669" : "#dc2626"};">${uPnl >= 0 ? "+" : ""}${fmtInr(uPnl)} (${uPnlPct >= 0 ? "+" : ""}${uPnlPct.toFixed(2)}%)</div></div>
+        </div>
+
+        <h3 style="font-size:13px;text-transform:uppercase;color:#334155;margin:0 0 8px 0;">Open Equity Holdings (${holdings.length})</h3>
+        <table>
+          <thead>
+            <tr>
+              <th>Symbol</th>
+              <th style="text-align:right;">Qty</th>
+              <th style="text-align:right;">Avg Buy</th>
+              <th style="text-align:right;">CMP</th>
+              <th style="text-align:right;">Invested</th>
+              <th style="text-align:right;">Current</th>
+              <th style="text-align:right;">P&amp;L (₹ / %)</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+
+        <div class="footer">
+          Generated from Cha-AI Super Admin Portal • All valuations are indicative based on latest available NSE market prices.
+        </div>
+        <script>setTimeout(() => { window.print(); }, 450);</script>
+      </body>
+      </html>
+    `);
+    win.document.close();
   };
 
   const saveClientMeta = async () => {
@@ -442,6 +573,7 @@ export default function SuperAdminPortal() {
     .sa-otp { font-size: 24px; letter-spacing: 0.45em; text-align: center; color: ${isDark ? "#10b981" : "#059669"}; padding: 12px; margin: 16px 0; font-family: ui-monospace, monospace; }
     .sa-btn { background: var(--card-alt); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 7px 12px; font-size: 11px; font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; }
     .sa-btn-accent { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+    .sa-btn-blue { background: ${isDark ? "#0c4a6e" : "#e0f2fe"}; color: var(--blue); border-color: ${isDark ? "#0284c7" : "#7dd3fc"}; }
     .sa-btn-red { background: ${isDark ? "#450a0a" : "#fee2e2"}; color: var(--neg); border-color: ${isDark ? "#991b1b" : "#fca5a5"}; }
     .sa-header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; border-bottom: 1px solid var(--border); padding-bottom: 14px; margin-bottom: 16px; }
     .sa-tabs { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 18px; }
@@ -505,6 +637,7 @@ export default function SuperAdminPortal() {
   const breaches = overview?.breach_queue || [];
   const apiTelemetry = overview?.api_telemetry || {};
   const periods = ["1W", "1M", "3M", "6M", "1Y", "3Y"];
+  const selectedHoldings = clientDetail?.holdings || clientDetail?.portfolio?.holdings || [];
 
   return (
     <div className="sa-root">
@@ -526,7 +659,7 @@ export default function SuperAdminPortal() {
         </div>
       </div>
 
-      {/* Native Unified Tab Bar (No Iframe, No PMS, No Standalone Benchmark) */}
+      {/* Native Unified Tab Bar */}
       <div className="sa-tabs">
         {(
           [
@@ -590,7 +723,15 @@ export default function SuperAdminPortal() {
               breaches.map((b: any, i: number) => (
                 <div key={i} className="sa-breach">
                   <div><strong className="sa-neg">{b.client}</strong> — {b.detail}</div>
-                  <button onClick={() => openClientDetail(b.owner_id)} className="sa-btn">INSPECT →</button>
+                  <button
+                    onClick={() => {
+                      const matched = clients.find((x: any) => x.owner_id === b.owner_id);
+                      openClientDetail(matched || { owner_id: b.owner_id, full_name: b.client });
+                    }}
+                    className="sa-btn"
+                  >
+                    INSPECT →
+                  </button>
                 </div>
               ))
             )}
@@ -601,8 +742,8 @@ export default function SuperAdminPortal() {
             <div className="sa-grid-3">
               {clients.map((c: any) => (
                 <button
-                  key={c.owner_id}
-                  onClick={() => openClientDetail(c.owner_id)}
+                  key={c.profile_id || c.email}
+                  onClick={() => openClientDetail(c)}
                   className="sa-card"
                   style={{
                     margin: 0,
@@ -634,14 +775,14 @@ export default function SuperAdminPortal() {
               </thead>
               <tbody>
                 {clients.map((c: any) => (
-                  <tr key={c.owner_id}>
+                  <tr key={c.profile_id || c.email}>
                     <td><strong className="sa-blue">{c.full_name}</strong><div className="sa-sub">{c.email}</div></td>
                     <td className="sa-num">{fmtInr(c.corpus)}</td>
                     <td className="sa-num">{fmtInr(c.invested)}</td>
                     <td className={`sa-num ${c.pnl_pct >= 0 ? "sa-pos" : "sa-neg"}`}><strong>{c.pnl_pct >= 0 ? "+" : ""}{c.pnl_pct}%</strong></td>
                     <td>{c.risk_appetite}</td>
                     <td>{c.kyc_status}</td>
-                    <td><button onClick={() => openClientDetail(c.owner_id)} className="sa-btn sa-btn-accent">EDIT / VIEW</button></td>
+                    <td><button onClick={() => openClientDetail(c)} className="sa-btn sa-btn-accent">EDIT / VIEW</button></td>
                   </tr>
                 ))}
               </tbody>
@@ -650,9 +791,18 @@ export default function SuperAdminPortal() {
 
           {clientDetail && (
             <div className="sa-card" style={{ borderColor: "var(--accent)" }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
-                <div className="sa-brand" style={{ fontSize: 14 }}>INTERNAL PARAMETERS — {clientDetail.profile?.full_name || selectedOwnerId}</div>
-                <button onClick={saveClientMeta} disabled={savingMeta} className="sa-btn sa-btn-accent">{savingMeta ? "SAVING..." : "SAVE PARAMETERS"}</button>
+              <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 12 }}>
+                <div className="sa-brand" style={{ fontSize: 14 }}>
+                  INTERNAL PARAMETERS — {selectedClient?.full_name || selectedClient?.email || clientDetail.profile?.full_name || selectedOwnerId}
+                </div>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  <button onClick={generateClientStatementPdf} className="sa-btn sa-btn-blue">
+                    📄 STATEMENT PDF
+                  </button>
+                  <button onClick={saveClientMeta} disabled={savingMeta} className="sa-btn sa-btn-accent">
+                    {savingMeta ? "SAVING..." : "SAVE PARAMETERS"}
+                  </button>
+                </div>
               </div>
               <div className="sa-grid-4">
                 <label><div className="sa-label">Mgmt Fee (% p.a.)</div><input type="number" step="0.1" className="sa-input" value={metaForm.management_fee_pct ?? 2} onChange={(e) => setMetaForm({ ...metaForm, management_fee_pct: e.target.value })} /></label>
@@ -665,12 +815,55 @@ export default function SuperAdminPortal() {
                 <label style={{ display: "flex", alignItems: "center", gap: 8, paddingTop: 16 }}><input type="checkbox" checked={Boolean(metaForm.trading_frozen)} onChange={(e) => setMetaForm({ ...metaForm, trading_frozen: e.target.checked })} /><span className="sa-neg" style={{ fontSize: 11, fontWeight: 700 }}>FREEZE TRADING</span></label>
               </div>
               <label style={{ display: "block", marginTop: 12 }}><div className="sa-label">RM Internal Notes (Hidden from Client)</div><textarea rows={2} className="sa-input" value={metaForm.rm_internal_notes ?? ""} onChange={(e) => setMetaForm({ ...metaForm, rm_internal_notes: e.target.value })} /></label>
+
+              {/* Allocated Stocks & Live P&L Table */}
+              <div style={{ marginTop: 18, borderTop: "1px solid var(--border)", paddingTop: 14 }}>
+                <div className="sa-label" style={{ marginBottom: 8 }}>
+                  Allocated Stocks &amp; Live P&amp;L — {selectedClient?.full_name || selectedClient?.email} ({selectedHoldings.length} Holdings)
+                </div>
+                {selectedHoldings.length === 0 ? (
+                  <div className="sa-sub">इस आईडी में कोई ओपन स्टॉक नहीं मिला (Verify owner_id matches pms_positions in Supabase).</div>
+                ) : (
+                  <table className="sa-table">
+                    <thead>
+                      <tr>
+                        <th>Symbol</th>
+                        <th className="sa-num">Qty</th>
+                        <th className="sa-num">Avg Buy</th>
+                        <th className="sa-num">CMP</th>
+                        <th className="sa-num">Invested</th>
+                        <th className="sa-num">Current</th>
+                        <th className="sa-num">P&amp;L (₹ / %)</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {selectedHoldings.map((h: any) => {
+                        const pnlVal = Number(h.pnl || 0);
+                        const pnlPct = Number(h.pnl_pct || 0);
+                        return (
+                          <tr key={h.id || h.symbol}>
+                            <td><strong className="sa-blue">{h.symbol}</strong></td>
+                            <td className="sa-num">{h.quantity}</td>
+                            <td className="sa-num">₹{Number(h.avg_buy_price || 0).toFixed(2)}</td>
+                            <td className="sa-num">₹{Number(h.cmp || h.avg_buy_price || 0).toFixed(2)}</td>
+                            <td className="sa-num">{fmtInr(h.invested_value)}</td>
+                            <td className="sa-num">{fmtInr(h.current_value)}</td>
+                            <td className={`sa-num ${pnlVal >= 0 ? "sa-pos" : "sa-neg"}`}>
+                              <strong>{pnlVal >= 0 ? "+" : ""}{fmtInr(pnlVal)} ({pnlPct >= 0 ? "+" : ""}{pnlPct.toFixed(2)}%)</strong>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                )}
+              </div>
             </div>
           )}
         </div>
       )}
 
-      {/* [S3] RESEARCH DESK (Add + Remove + Nifty 50 / Sensex Benchmark Test) */}
+      {/* [S3] RESEARCH DESK */}
       {tab === "RESEARCH" && (
         <div>
           <form onSubmit={saveModelTarget} className="sa-card">
@@ -690,7 +883,6 @@ export default function SuperAdminPortal() {
             <button type="submit" className="sa-btn sa-btn-accent">SAVE TO MODEL PORTFOLIO</button>
           </form>
 
-          {/* Benchmark Test Panel inside Research Desk */}
           <div className="sa-card" style={{ borderColor: "var(--blue)" }}>
             <div className="sa-label" style={{ marginBottom: 8 }}>Benchmark Comparison Test (Nifty 50 &amp; Sensex — 1W to 3Y)</div>
             <div style={{ display: "flex", gap: 8, marginBottom: 12, flexWrap: "wrap" }}>
@@ -947,7 +1139,7 @@ export default function SuperAdminPortal() {
               <thead><tr><th>Client</th><th>Status</th><th>Bound Devices</th><th>Controls</th></tr></thead>
               <tbody>
                 {clients.map((c: any) => (
-                  <tr key={c.owner_id}>
+                  <tr key={c.profile_id || c.email}>
                     <td><strong>{c.full_name}</strong><div className="sa-sub">{c.email}</div></td>
                     <td><strong className={c.is_active ? "sa-pos" : "sa-neg"}>{c.is_active ? "ACTIVE" : "SUSPENDED"}</strong></td>
                     <td>{c.trusted_devices_count} device(s)</td>
