@@ -43,6 +43,17 @@ export default function SuperAdminPortal() {
     setTimeout(() => setToast(""), 3500);
   };
 
+  const getToken = () =>
+    typeof window !== "undefined" ? sessionStorage.getItem("CHA_SUPER_ADMIN_TOKEN") || "" : "";
+
+  const authHeaders = (extra: Record<string, string> = {}) => {
+    const t = getToken();
+    return {
+      ...extra,
+      ...(t ? { Authorization: `Bearer ${t}` } : {}),
+    };
+  };
+
   const fmtInr = (v: number) =>
     `₹${Number(v || 0).toLocaleString("en-IN", { maximumFractionDigits: 0 })}`;
 
@@ -50,11 +61,14 @@ export default function SuperAdminPortal() {
     setLoading(true);
     try {
       const res = await fetch(`${ENGINE_URL}/super-admin/api/overview`, {
+        headers: authHeaders(),
         credentials: "include",
       });
       if (res.status === 401) {
+        if (typeof window !== "undefined") sessionStorage.removeItem("CHA_SUPER_ADMIN_TOKEN");
         setAuthed(false);
         setChecking(false);
+        setLoading(false);
         return;
       }
       if (res.ok) {
@@ -70,6 +84,7 @@ export default function SuperAdminPortal() {
   const fetchModelTargets = useCallback(async () => {
     try {
       const res = await fetch(`${ENGINE_URL}/super-admin/api/model-portfolio`, {
+        headers: authHeaders(),
         credentials: "include",
       });
       if (res.ok) {
@@ -82,6 +97,7 @@ export default function SuperAdminPortal() {
   const fetchAuditLogs = useCallback(async () => {
     try {
       const res = await fetch(`${ENGINE_URL}/super-admin/api/audit-logs?limit=60`, {
+        headers: authHeaders(),
         credentials: "include",
       });
       if (res.ok) {
@@ -111,14 +127,17 @@ export default function SuperAdminPortal() {
         credentials: "include",
         body: JSON.stringify({ code: totpCode.trim() }),
       });
+      const d = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const d = await res.json().catch(() => ({}));
         setAuthError(d.detail || "Invalid 6-digit TOTP code.");
         return;
       }
+      if (d.token && typeof window !== "undefined") {
+        sessionStorage.setItem("CHA_SUPER_ADMIN_TOKEN", d.token);
+      }
       setAuthed(true);
       setTotpCode("");
-      fetchOverview();
+      await fetchOverview();
     } catch {
       setAuthError("Unable to reach Render backend.");
     }
@@ -129,6 +148,7 @@ export default function SuperAdminPortal() {
     setTab("CLIENTS");
     try {
       const res = await fetch(`${ENGINE_URL}/super-admin/api/client/${ownerId}`, {
+        headers: authHeaders(),
         credentials: "include",
       });
       if (res.ok) {
@@ -147,7 +167,7 @@ export default function SuperAdminPortal() {
         `${ENGINE_URL}/super-admin/api/client/${selectedOwnerId}/metadata`,
         {
           method: "PUT",
-          headers: { "Content-Type": "application/json" },
+          headers: authHeaders({ "Content-Type": "application/json" }),
           credentials: "include",
           body: JSON.stringify(metaForm),
         }
@@ -168,7 +188,7 @@ export default function SuperAdminPortal() {
     if (!newTarget.symbol.trim()) return;
     const res = await fetch(`${ENGINE_URL}/super-admin/api/model-portfolio`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: authHeaders({ "Content-Type": "application/json" }),
       credentials: "include",
       body: JSON.stringify({
         ...newTarget,
@@ -199,7 +219,7 @@ export default function SuperAdminPortal() {
       `${ENGINE_URL}/super-admin/api/client/${profileId}/suspend`,
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: authHeaders({ "Content-Type": "application/json" }),
         credentials: "include",
         body: JSON.stringify({ is_active: nextActive }),
       }
@@ -213,7 +233,7 @@ export default function SuperAdminPortal() {
   const unbindDevices = async (profileId: string) => {
     const res = await fetch(
       `${ENGINE_URL}/super-admin/api/client/${profileId}/unbind-devices`,
-      { method: "POST", credentials: "include" }
+      { method: "POST", headers: authHeaders(), credentials: "include" }
     );
     if (res.ok) {
       showToast("All trusted devices unbound (force logout).");
@@ -221,32 +241,56 @@ export default function SuperAdminPortal() {
     }
   };
 
+  const styles = `
+    .sa-root { min-height: 100vh; background: #05080f; color: #e2e8f0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; padding: 18px 22px; box-sizing: border-box; }
+    .sa-center { min-height: 100vh; background: #05080f; color: #e2e8f0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; display: flex; align-items: center; justify-content: center; padding: 16px; }
+    .sa-auth-box { width: 100%; max-width: 360px; background: #0b1120; border: 1px solid #1e293b; border-radius: 12px; padding: 26px; box-shadow: 0 18px 45px rgba(0,0,0,0.6); }
+    .sa-brand { color: #10b981; font-weight: 800; font-size: 16px; letter-spacing: 0.08em; }
+    .sa-sub { color: #94a3b8; font-size: 11px; margin-top: 4px; }
+    .sa-input { width: 100%; box-sizing: border-box; background: #05080f; border: 1px solid #334155; color: #f8fafc; border-radius: 6px; padding: 9px 10px; font-family: inherit; font-size: 12px; }
+    .sa-otp { font-size: 24px; letter-spacing: 0.45em; text-align: center; color: #10b981; padding: 12px; margin: 16px 0; }
+    .sa-btn { background: #1e293b; color: #e2e8f0; border: 1px solid #334155; border-radius: 6px; padding: 7px 12px; font-family: inherit; font-size: 11px; font-weight: 700; cursor: pointer; text-decoration: none; display: inline-block; }
+    .sa-btn-green { background: #10b981; color: #05080f; border-color: #10b981; font-weight: 800; }
+    .sa-btn-red { background: #450a0a; color: #fca5a5; border-color: #991b1b; }
+    .sa-header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; border-bottom: 1px solid #1e293b; padding-bottom: 14px; margin-bottom: 16px; }
+    .sa-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 18px; }
+    .sa-grid-5 { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin-bottom: 16px; }
+    .sa-grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; }
+    .sa-grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
+    .sa-card { background: #0b1120; border: 1px solid #1e293b; border-radius: 8px; padding: 14px; margin-bottom: 14px; overflow-x: auto; }
+    .sa-label { font-size: 10px; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.05em; }
+    .sa-val { font-size: 18px; font-weight: 800; margin-top: 5px; }
+    .sa-pos { color: #34d399; }
+    .sa-neg { color: #f87171; }
+    .sa-blue { color: #38bdf8; }
+    .sa-amber { color: #fbbf24; }
+    .sa-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    .sa-table th { text-align: left; padding: 9px 10px; background: #0f172a; color: #94a3b8; font-size: 10px; text-transform: uppercase; border-bottom: 1px solid #1e293b; }
+    .sa-table td { padding: 9px 10px; border-bottom: 1px solid #1e293b; }
+    .sa-num { text-align: right !important; }
+    .sa-toast { position: fixed; top: 16px; right: 16px; background: #10b981; color: #05080f; font-weight: 800; font-size: 12px; padding: 10px 14px; border-radius: 8px; z-index: 999; }
+    .sa-err { background: #450a0a; border: 1px solid #991b1b; color: #fca5a5; padding: 8px 10px; border-radius: 6px; font-size: 11px; margin-top: 10px; }
+    .sa-breach { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; background: #2a0a0a; border: 1px solid #7f1d1d; padding: 9px 12px; border-radius: 6px; font-size: 12px; margin-bottom: 8px; }
+    .sa-heat { text-align: left; background: #0b1120; border: 1px solid #1e293b; border-radius: 8px; padding: 12px; cursor: pointer; color: #e2e8f0; font-family: inherit; }
+  `;
+
   if (checking) {
     return (
-      <div className="min-h-screen bg-[#05080f] text-slate-300 font-mono flex items-center justify-center">
-        Verifying Super Admin 2FA session...
+      <div className="sa-center">
+        <style>{styles}</style>
+        <div>Verifying Super Admin 2FA session...</div>
       </div>
     );
   }
 
   if (!authed) {
     return (
-      <div className="min-h-screen bg-[#05080f] text-slate-100 font-mono flex items-center justify-center p-4">
-        <form
-          onSubmit={handleTotpSubmit}
-          className="w-full max-w-sm bg-[#0b1120] border border-slate-800 rounded-xl p-6 shadow-2xl"
-        >
-          <div className="text-emerald-400 font-bold tracking-widest text-sm">
-            CHA-AI SUPER ADMIN
-          </div>
-          <div className="text-slate-400 text-xs mt-1 mb-5">
-            RESEARCH DESK // AUTHY &amp; GOOGLE AUTHENTICATOR 2FA
-          </div>
-          {authError && (
-            <div className="text-red-400 text-xs mb-3 bg-red-950/40 border border-red-900 rounded p-2">
-              {authError}
-            </div>
-          )}
+      <div className="sa-center">
+        <style>{styles}</style>
+        <form onSubmit={handleTotpSubmit} className="sa-auth-box">
+          <div className="sa-brand">CHA-AI SUPER ADMIN</div>
+          <div className="sa-sub">RESEARCH DESK // AUTHY &amp; GOOGLE AUTHENTICATOR 2FA</div>
+          {authError && <div className="sa-err">{authError}</div>}
           <input
             type="text"
             inputMode="numeric"
@@ -255,12 +299,9 @@ export default function SuperAdminPortal() {
             onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, ""))}
             placeholder="000000"
             required
-            className="w-full bg-[#05080f] border border-slate-700 rounded-lg py-3 px-4 text-center text-2xl tracking-[0.5em] text-emerald-400 mb-4 focus:outline-none focus:border-emerald-500"
+            className="sa-input sa-otp"
           />
-          <button
-            type="submit"
-            className="w-full bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold py-2.5 rounded-lg tracking-wider text-sm"
-          >
+          <button type="submit" className="sa-btn sa-btn-green" style={{ width: "100%", padding: "11px" }}>
             UNLOCK RESEARCH DESK
           </button>
         </form>
@@ -274,41 +315,22 @@ export default function SuperAdminPortal() {
   const apiTelemetry = overview?.api_telemetry || {};
 
   return (
-    <div className="min-h-screen bg-[#05080f] text-slate-100 font-mono p-4 md:p-6">
-      {toast && (
-        <div className="fixed top-4 right-4 z-50 bg-emerald-600 text-slate-950 font-bold text-xs px-4 py-2 rounded-lg shadow-lg">
-          {toast}
-        </div>
-      )}
+    <div className="sa-root">
+      <style>{styles}</style>
+      {toast && <div className="sa-toast">{toast}</div>}
 
-      {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-4 mb-5">
+      <div className="sa-header">
         <div>
-          <div className="text-emerald-400 font-extrabold text-lg tracking-wider">
-            CHA-AI SUPER ADMIN // RESEARCH DESK
-          </div>
-          <div className="text-slate-400 text-xs">
-            Institutional Multi-Client Command, Risk Governance &amp; Model Portfolio
-          </div>
+          <div className="sa-brand" style={{ fontSize: "19px" }}>CHA-AI SUPER ADMIN // RESEARCH DESK</div>
+          <div className="sa-sub">Institutional Multi-Client Command, Risk Governance &amp; Model Portfolio</div>
         </div>
-        <div className="flex gap-2">
-          <button
-            onClick={fetchOverview}
-            className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 rounded text-xs font-bold"
-          >
-            {loading ? "SYNCING..." : "↻ REFRESH"}
-          </button>
-          <a
-            href="/"
-            className="px-3 py-1.5 bg-sky-900/60 hover:bg-sky-800 border border-sky-700 rounded text-xs font-bold"
-          >
-            ← TERMINAL
-          </a>
+        <div style={{ display: "flex", gap: "8px" }}>
+          <button onClick={fetchOverview} className="sa-btn">{loading ? "SYNCING..." : "↻ REFRESH"}</button>
+          <a href="/" className="sa-btn" style={{ borderColor: "#0369a1", color: "#38bdf8" }}>← TERMINAL</a>
         </div>
       </div>
 
-      {/* Navigation Tabs */}
-      <div className="flex flex-wrap gap-2 mb-6">
+      <div className="sa-tabs">
         {(
           [
             ["COMMAND", "[S1] COMMAND"],
@@ -318,103 +340,73 @@ export default function SuperAdminPortal() {
             ["SYSTEM", "[S5] ACCESS & SYSTEM"],
           ] as [AdminTab, string][]
         ).map(([id, label]) => (
-          <button
-            key={id}
-            onClick={() => setTab(id)}
-            className={`px-3.5 py-2 rounded-lg text-xs font-bold border transition ${
-              tab === id
-                ? "bg-emerald-500 text-slate-950 border-emerald-400"
-                : "bg-[#0b1120] text-slate-300 border-slate-800 hover:border-slate-600"
-            }`}
-          >
+          <button key={id} onClick={() => setTab(id)} className={`sa-btn ${tab === id ? "sa-btn-green" : ""}`}>
             {label}
           </button>
         ))}
       </div>
 
-      {/* S1: COMMAND */}
       {tab === "COMMAND" && (
-        <div className="space-y-5">
-          <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
-            <div className="bg-[#0b1120] border border-slate-800 rounded-lg p-3.5">
-              <div className="text-[10px] text-slate-400">TOTAL PLATFORM AUM</div>
-              <div className="text-lg font-extrabold text-sky-400 mt-1">{fmtInr(agg.total_aum)}</div>
+        <div>
+          <div className="sa-grid-5">
+            <div className="sa-card">
+              <div className="sa-label">Total Platform AUM</div>
+              <div className="sa-val sa-blue">{fmtInr(agg.total_aum)}</div>
             </div>
-            <div className="bg-[#0b1120] border border-slate-800 rounded-lg p-3.5">
-              <div className="text-[10px] text-slate-400">DEPLOYED CAPITAL</div>
-              <div className="text-lg font-extrabold text-slate-100 mt-1">{fmtInr(agg.total_invested)}</div>
+            <div className="sa-card">
+              <div className="sa-label">Deployed Capital</div>
+              <div className="sa-val">{fmtInr(agg.total_invested)}</div>
             </div>
-            <div className="bg-[#0b1120] border border-slate-800 rounded-lg p-3.5">
-              <div className="text-[10px] text-slate-400">UNINVESTED CASH</div>
-              <div className="text-lg font-extrabold text-amber-400 mt-1">{fmtInr(agg.total_cash)}</div>
+            <div className="sa-card">
+              <div className="sa-label">Uninvested Cash</div>
+              <div className="sa-val sa-amber">{fmtInr(agg.total_cash)}</div>
             </div>
-            <div className="bg-[#0b1120] border border-slate-800 rounded-lg p-3.5">
-              <div className="text-[10px] text-slate-400">OPEN PLATFORM P&amp;L</div>
-              <div className={`text-lg font-extrabold mt-1 ${(agg.total_open_pnl || 0) >= 0 ? "text-emerald-400" : "text-red-400"}`}>
+            <div className="sa-card">
+              <div className="sa-label">Open Platform P&amp;L</div>
+              <div className={`sa-val ${(agg.total_open_pnl || 0) >= 0 ? "sa-pos" : "sa-neg"}`}>
                 {(agg.total_open_pnl || 0) >= 0 ? "+" : ""}{fmtInr(agg.total_open_pnl)}
               </div>
             </div>
-            <div className="bg-[#0b1120] border border-slate-800 rounded-lg p-3.5">
-              <div className="text-[10px] text-slate-400">RULE BREACHES</div>
-              <div className={`text-lg font-extrabold mt-1 ${(agg.breach_count || 0) > 0 ? "text-red-400" : "text-emerald-400"}`}>
+            <div className="sa-card">
+              <div className="sa-label">Rule Breaches</div>
+              <div className={`sa-val ${(agg.breach_count || 0) > 0 ? "sa-neg" : "sa-pos"}`}>
                 {agg.breach_count || 0} ALERTS
               </div>
             </div>
           </div>
 
-          <div className="bg-[#0b1120] border border-slate-800 rounded-lg p-4">
-            <div className="text-xs font-bold text-slate-300 mb-3">LIVE RULE-BREACH &amp; RISK QUEUE</div>
+          <div className="sa-card">
+            <div className="sa-label" style={{ marginBottom: "10px", fontWeight: 700 }}>Live Rule-Breach &amp; Risk Queue</div>
             {breaches.length === 0 ? (
-              <div className="text-xs text-emerald-400">All client portfolios within risk &amp; weight limits.</div>
+              <div className="sa-pos" style={{ fontSize: "12px" }}>All client portfolios within risk &amp; weight limits.</div>
             ) : (
-              <div className="space-y-2">
-                {breaches.map((b: any, i: number) => (
-                  <div
-                    key={i}
-                    className="flex flex-wrap items-center justify-between gap-2 bg-red-950/30 border border-red-900/60 rounded p-2.5 text-xs"
-                  >
-                    <div>
-                      <span className="font-bold text-red-400">{b.client}</span> — {b.detail}
-                    </div>
-                    <button
-                      onClick={() => openClientDetail(b.owner_id)}
-                      className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 rounded text-[11px] font-bold"
-                    >
-                      INSPECT →
-                    </button>
-                  </div>
-                ))}
-              </div>
+              breaches.map((b: any, i: number) => (
+                <div key={i} className="sa-breach">
+                  <div><strong className="sa-neg">{b.client}</strong> — {b.detail}</div>
+                  <button onClick={() => openClientDetail(b.owner_id)} className="sa-btn">INSPECT →</button>
+                </div>
+              ))
             )}
           </div>
 
-          <div className="bg-[#0b1120] border border-slate-800 rounded-lg p-4">
-            <div className="text-xs font-bold text-slate-300 mb-3">CLIENT HEALTH HEATMAP ({clients.length})</div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+          <div className="sa-card">
+            <div className="sa-label" style={{ marginBottom: "10px", fontWeight: 700 }}>Client Health Heatmap ({clients.length})</div>
+            <div className="sa-grid-3">
               {clients.map((c: any) => (
                 <button
                   key={c.owner_id}
                   onClick={() => openClientDetail(c.owner_id)}
-                  className={`text-left p-3 rounded-lg border transition ${
-                    c.health === "RED"
-                      ? "bg-red-950/20 border-red-800/70 hover:border-red-500"
-                      : c.health === "YELLOW"
-                      ? "bg-amber-950/20 border-amber-800/70 hover:border-amber-500"
-                      : "bg-emerald-950/20 border-emerald-800/70 hover:border-emerald-500"
-                  }`}
+                  className="sa-heat"
+                  style={{
+                    borderColor: c.health === "RED" ? "#991b1b" : c.health === "YELLOW" ? "#92400e" : "#065f46",
+                  }}
                 >
-                  <div className="flex justify-between items-center text-xs font-bold">
+                  <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 700, fontSize: "12px" }}>
                     <span>{c.full_name}</span>
-                    <span className={c.pnl_pct >= 0 ? "text-emerald-400" : "text-red-400"}>
-                      {c.pnl_pct >= 0 ? "+" : ""}{c.pnl_pct}%
-                    </span>
+                    <span className={c.pnl_pct >= 0 ? "sa-pos" : "sa-neg"}>{c.pnl_pct >= 0 ? "+" : ""}{c.pnl_pct}%</span>
                   </div>
-                  <div className="text-[11px] text-slate-400 mt-1">
-                    AUM: {fmtInr(c.corpus)} | Dep: {fmtInr(c.invested)}
-                  </div>
-                  <div className="text-[10px] text-slate-500 mt-1">
-                    KYC: {c.kyc_status} • Breaches: {c.breaches.length}
-                  </div>
+                  <div className="sa-sub">AUM: {fmtInr(c.corpus)} | Dep: {fmtInr(c.invested)}</div>
+                  <div className="sa-sub" style={{ fontSize: "10px" }}>KYC: {c.kyc_status} • Breaches: {c.breaches.length}</div>
                 </button>
               ))}
             </div>
@@ -422,44 +414,31 @@ export default function SuperAdminPortal() {
         </div>
       )}
 
-      {/* S2: CLIENTS */}
       {tab === "CLIENTS" && (
-        <div className="space-y-5">
-          <div className="bg-[#0b1120] border border-slate-800 rounded-lg overflow-x-auto">
-            <table className="w-full text-xs text-left">
-              <thead className="bg-slate-900 text-slate-400 uppercase text-[10px]">
+        <div>
+          <div className="sa-card">
+            <table className="sa-table">
+              <thead>
                 <tr>
-                  <th className="p-3">Client</th>
-                  <th className="p-3 text-right">Corpus</th>
-                  <th className="p-3 text-right">Deployed</th>
-                  <th className="p-3 text-right">P&amp;L %</th>
-                  <th className="p-3">Risk</th>
-                  <th className="p-3">KYC</th>
-                  <th className="p-3">Action</th>
+                  <th>Client</th>
+                  <th className="sa-num">Corpus</th>
+                  <th className="sa-num">Deployed</th>
+                  <th className="sa-num">P&amp;L %</th>
+                  <th>Risk</th>
+                  <th>KYC</th>
+                  <th>Action</th>
                 </tr>
               </thead>
               <tbody>
                 {clients.map((c: any) => (
-                  <tr key={c.owner_id} className="border-t border-slate-800 hover:bg-slate-900/50">
-                    <td className="p-3">
-                      <div className="font-bold text-sky-400">{c.full_name}</div>
-                      <div className="text-[10px] text-slate-400">{c.email}</div>
-                    </td>
-                    <td className="p-3 text-right">{fmtInr(c.corpus)}</td>
-                    <td className="p-3 text-right">{fmtInr(c.invested)}</td>
-                    <td className={`p-3 text-right font-bold ${c.pnl_pct >= 0 ? "text-emerald-400" : "text-red-400"}`}>
-                      {c.pnl_pct >= 0 ? "+" : ""}{c.pnl_pct}%
-                    </td>
-                    <td className="p-3">{c.risk_appetite}</td>
-                    <td className="p-3">{c.kyc_status}</td>
-                    <td className="p-3">
-                      <button
-                        onClick={() => openClientDetail(c.owner_id)}
-                        className="px-2.5 py-1 bg-emerald-600/20 text-emerald-400 border border-emerald-700 rounded text-[11px] font-bold"
-                      >
-                        EDIT / VIEW
-                      </button>
-                    </td>
+                  <tr key={c.owner_id}>
+                    <td><strong className="sa-blue">{c.full_name}</strong><div className="sa-sub">{c.email}</div></td>
+                    <td className="sa-num">{fmtInr(c.corpus)}</td>
+                    <td className="sa-num">{fmtInr(c.invested)}</td>
+                    <td className={`sa-num ${c.pnl_pct >= 0 ? "sa-pos" : "sa-neg"}`}><strong>{c.pnl_pct >= 0 ? "+" : ""}{c.pnl_pct}%</strong></td>
+                    <td>{c.risk_appetite}</td>
+                    <td>{c.kyc_status}</td>
+                    <td><button onClick={() => openClientDetail(c.owner_id)} className="sa-btn sa-btn-green">EDIT / VIEW</button></td>
                   </tr>
                 ))}
               </tbody>
@@ -467,162 +446,58 @@ export default function SuperAdminPortal() {
           </div>
 
           {clientDetail && (
-            <div className="bg-[#0b1120] border border-emerald-800/70 rounded-lg p-4 space-y-4">
-              <div className="flex justify-between items-center border-b border-slate-800 pb-2">
-                <div className="font-bold text-emerald-400 text-sm">
-                  INTERNAL EDITABLE PARAMETERS — {clientDetail.profile?.full_name || selectedOwnerId}
-                </div>
-                <button
-                  onClick={saveClientMeta}
-                  disabled={savingMeta}
-                  className="px-4 py-1.5 bg-emerald-500 text-slate-950 font-extrabold rounded text-xs"
-                >
-                  {savingMeta ? "SAVING..." : "SAVE PARAMETERS"}
-                </button>
+            <div className="sa-card" style={{ borderColor: "#065f46" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px" }}>
+                <div className="sa-brand" style={{ fontSize: "13px" }}>INTERNAL EDITABLE PARAMETERS — {clientDetail.profile?.full_name || selectedOwnerId}</div>
+                <button onClick={saveClientMeta} disabled={savingMeta} className="sa-btn sa-btn-green">{savingMeta ? "SAVING..." : "SAVE PARAMETERS"}</button>
               </div>
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
-                <label className="space-y-1">
-                  <span className="text-slate-400 text-[10px]">Mgmt Fee (% p.a.)</span>
-                  <input
-                    type="number"
-                    step="0.1"
-                    value={metaForm.management_fee_pct ?? 2}
-                    onChange={(e) => setMetaForm({ ...metaForm, management_fee_pct: e.target.value })}
-                    className="w-full bg-[#05080f] border border-slate-700 rounded p-2"
-                  />
-                </label>
-                <label className="space-y-1">
-                  <span className="text-slate-400 text-[10px]">Perf Fee (%)</span>
-                  <input
-                    type="number"
-                    step="0.5"
-                    value={metaForm.performance_fee_pct ?? 0}
-                    onChange={(e) => setMetaForm({ ...metaForm, performance_fee_pct: e.target.value })}
-                    className="w-full bg-[#05080f] border border-slate-700 rounded p-2"
-                  />
-                </label>
-                <label className="space-y-1">
-                  <span className="text-slate-400 text-[10px]">Max Sector Wt (%)</span>
-                  <input
-                    type="number"
-                    value={metaForm.max_sector_weight_pct ?? 25}
-                    onChange={(e) => setMetaForm({ ...metaForm, max_sector_weight_pct: e.target.value })}
-                    className="w-full bg-[#05080f] border border-slate-700 rounded p-2"
-                  />
-                </label>
-                <label className="space-y-1">
-                  <span className="text-slate-400 text-[10px]">KYC Status</span>
-                  <select
-                    value={metaForm.kyc_status ?? "PENDING"}
-                    onChange={(e) => setMetaForm({ ...metaForm, kyc_status: e.target.value })}
-                    className="w-full bg-[#05080f] border border-slate-700 rounded p-2"
-                  >
-                    <option value="PENDING">PENDING</option>
-                    <option value="VERIFIED">VERIFIED</option>
-                    <option value="REJECTED">REJECTED</option>
-                  </select>
-                </label>
-                <label className="space-y-1">
-                  <span className="text-slate-400 text-[10px]">Risk Appetite</span>
-                  <select
-                    value={metaForm.risk_appetite ?? "MODERATE"}
-                    onChange={(e) => setMetaForm({ ...metaForm, risk_appetite: e.target.value })}
-                    className="w-full bg-[#05080f] border border-slate-700 rounded p-2"
-                  >
-                    <option value="CONSERVATIVE">CONSERVATIVE</option>
-                    <option value="MODERATE">MODERATE</option>
-                    <option value="AGGRESSIVE">AGGRESSIVE</option>
-                  </select>
-                </label>
-                <label className="space-y-1">
-                  <span className="text-slate-400 text-[10px]">Carried STCL (₹)</span>
-                  <input
-                    type="number"
-                    value={metaForm.carried_forward_stcl ?? 0}
-                    onChange={(e) => setMetaForm({ ...metaForm, carried_forward_stcl: e.target.value })}
-                    className="w-full bg-[#05080f] border border-slate-700 rounded p-2"
-                  />
-                </label>
-                <label className="space-y-1">
-                  <span className="text-slate-400 text-[10px]">Carried LTCL (₹)</span>
-                  <input
-                    type="number"
-                    value={metaForm.carried_forward_ltcl ?? 0}
-                    onChange={(e) => setMetaForm({ ...metaForm, carried_forward_ltcl: e.target.value })}
-                    className="w-full bg-[#05080f] border border-slate-700 rounded p-2"
-                  />
-                </label>
-                <label className="flex items-center gap-2 pt-5">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(metaForm.trading_frozen)}
-                    onChange={(e) => setMetaForm({ ...metaForm, trading_frozen: e.target.checked })}
-                  />
-                  <span className="text-red-400 font-bold text-[11px]">FREEZE TRADING</span>
-                </label>
+              <div className="sa-grid-4">
+                <label><div className="sa-label">Mgmt Fee (% p.a.)</div><input type="number" step="0.1" className="sa-input" value={metaForm.management_fee_pct ?? 2} onChange={(e) => setMetaForm({ ...metaForm, management_fee_pct: e.target.value })} /></label>
+                <label><div className="sa-label">Perf Fee (%)</div><input type="number" step="0.5" className="sa-input" value={metaForm.performance_fee_pct ?? 0} onChange={(e) => setMetaForm({ ...metaForm, performance_fee_pct: e.target.value })} /></label>
+                <label><div className="sa-label">Max Sector Wt (%)</div><input type="number" className="sa-input" value={metaForm.max_sector_weight_pct ?? 25} onChange={(e) => setMetaForm({ ...metaForm, max_sector_weight_pct: e.target.value })} /></label>
+                <label><div className="sa-label">KYC Status</div><select className="sa-input" value={metaForm.kyc_status ?? "PENDING"} onChange={(e) => setMetaForm({ ...metaForm, kyc_status: e.target.value })}><option value="PENDING">PENDING</option><option value="VERIFIED">VERIFIED</option><option value="REJECTED">REJECTED</option></select></label>
+                <label><div className="sa-label">Risk Appetite</div><select className="sa-input" value={metaForm.risk_appetite ?? "MODERATE"} onChange={(e) => setMetaForm({ ...metaForm, risk_appetite: e.target.value })}><option value="CONSERVATIVE">CONSERVATIVE</option><option value="MODERATE">MODERATE</option><option value="AGGRESSIVE">AGGRESSIVE</option></select></label>
+                <label><div className="sa-label">Carried STCL (₹)</div><input type="number" className="sa-input" value={metaForm.carried_forward_stcl ?? 0} onChange={(e) => setMetaForm({ ...metaForm, carried_forward_stcl: e.target.value })} /></label>
+                <label><div className="sa-label">Carried LTCL (₹)</div><input type="number" className="sa-input" value={metaForm.carried_forward_ltcl ?? 0} onChange={(e) => setMetaForm({ ...metaForm, carried_forward_ltcl: e.target.value })} /></label>
+                <label style={{ display: "flex", alignItems: "center", gap: "8px", paddingTop: "16px" }}><input type="checkbox" checked={Boolean(metaForm.trading_frozen)} onChange={(e) => setMetaForm({ ...metaForm, trading_frozen: e.target.checked })} /><span className="sa-neg" style={{ fontSize: "11px", fontWeight: 700 }}>FREEZE TRADING</span></label>
               </div>
-              <label className="block space-y-1 text-xs">
-                <span className="text-slate-400 text-[10px]">RM Internal Notes (Hidden from Client)</span>
-                <textarea
-                  rows={2}
-                  value={metaForm.rm_internal_notes ?? ""}
-                  onChange={(e) => setMetaForm({ ...metaForm, rm_internal_notes: e.target.value })}
-                  className="w-full bg-[#05080f] border border-slate-700 rounded p-2"
-                />
-              </label>
+              <label style={{ display: "block", marginTop: "12px" }}><div className="sa-label">RM Internal Notes (Hidden from Client)</div><textarea rows={2} className="sa-input" value={metaForm.rm_internal_notes ?? ""} onChange={(e) => setMetaForm({ ...metaForm, rm_internal_notes: e.target.value })} /></label>
             </div>
           )}
         </div>
       )}
 
-      {/* S3: RESEARCH DESK */}
       {tab === "RESEARCH" && (
-        <div className="space-y-5">
-          <form onSubmit={saveModelTarget} className="bg-[#0b1120] border border-slate-800 rounded-lg p-4 space-y-3">
-            <div className="text-xs font-bold text-emerald-400">ADD / UPDATE MODEL PORTFOLIO &amp; COVERAGE</div>
-            <div className="grid grid-cols-2 md:grid-cols-6 gap-2.5 text-xs">
-              <input placeholder="SYMBOL (e.g. CDSL)" value={newTarget.symbol} onChange={(e) => setNewTarget({ ...newTarget, symbol: e.target.value })} className="bg-[#05080f] border border-slate-700 rounded p-2" required />
-              <input placeholder="Sector" value={newTarget.sector} onChange={(e) => setNewTarget({ ...newTarget, sector: e.target.value })} className="bg-[#05080f] border border-slate-700 rounded p-2" />
-              <input type="number" placeholder="Target Wt %" value={newTarget.target_weight_pct} onChange={(e) => setNewTarget({ ...newTarget, target_weight_pct: e.target.value })} className="bg-[#05080f] border border-slate-700 rounded p-2" />
-              <select value={newTarget.rating} onChange={(e) => setNewTarget({ ...newTarget, rating: e.target.value })} className="bg-[#05080f] border border-slate-700 rounded p-2">
-                <option value="STRONG_BUY">STRONG_BUY</option>
-                <option value="BUY">BUY</option>
-                <option value="HOLD">HOLD</option>
-                <option value="EXIT">EXIT</option>
-              </select>
-              <input type="number" placeholder="SL ₹" value={newTarget.hard_stop_loss} onChange={(e) => setNewTarget({ ...newTarget, hard_stop_loss: e.target.value })} className="bg-[#05080f] border border-slate-700 rounded p-2" />
-              <input type="number" placeholder="1Y Target ₹" value={newTarget.target_1y} onChange={(e) => setNewTarget({ ...newTarget, target_1y: e.target.value })} className="bg-[#05080f] border border-slate-700 rounded p-2" />
+        <div>
+          <form onSubmit={saveModelTarget} className="sa-card">
+            <div className="sa-brand" style={{ fontSize: "12px", marginBottom: "10px" }}>ADD / UPDATE MODEL PORTFOLIO &amp; COVERAGE</div>
+            <div className="sa-grid-4" style={{ marginBottom: "10px" }}>
+              <input className="sa-input" placeholder="SYMBOL (e.g. CDSL)" value={newTarget.symbol} onChange={(e) => setNewTarget({ ...newTarget, symbol: e.target.value })} required />
+              <input className="sa-input" placeholder="Sector" value={newTarget.sector} onChange={(e) => setNewTarget({ ...newTarget, sector: e.target.value })} />
+              <input className="sa-input" type="number" placeholder="Target Wt %" value={newTarget.target_weight_pct} onChange={(e) => setNewTarget({ ...newTarget, target_weight_pct: e.target.value })} />
+              <select className="sa-input" value={newTarget.rating} onChange={(e) => setNewTarget({ ...newTarget, rating: e.target.value })}><option value="STRONG_BUY">STRONG_BUY</option><option value="BUY">BUY</option><option value="HOLD">HOLD</option><option value="EXIT">EXIT</option></select>
+              <input className="sa-input" type="number" placeholder="SL ₹" value={newTarget.hard_stop_loss} onChange={(e) => setNewTarget({ ...newTarget, hard_stop_loss: e.target.value })} />
+              <input className="sa-input" type="number" placeholder="1Y Target ₹" value={newTarget.target_1y} onChange={(e) => setNewTarget({ ...newTarget, target_1y: e.target.value })} />
             </div>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
-              <input placeholder="Client-facing thesis..." value={newTarget.client_thesis} onChange={(e) => setNewTarget({ ...newTarget, client_thesis: e.target.value })} className="bg-[#05080f] border border-slate-700 rounded p-2" />
-              <input placeholder="Internal desk notes (hidden)..." value={newTarget.internal_notes} onChange={(e) => setNewTarget({ ...newTarget, internal_notes: e.target.value })} className="bg-[#05080f] border border-slate-700 rounded p-2" />
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px", marginBottom: "10px" }}>
+              <input className="sa-input" placeholder="Client-facing thesis..." value={newTarget.client_thesis} onChange={(e) => setNewTarget({ ...newTarget, client_thesis: e.target.value })} />
+              <input className="sa-input" placeholder="Internal desk notes (hidden)..." value={newTarget.internal_notes} onChange={(e) => setNewTarget({ ...newTarget, internal_notes: e.target.value })} />
             </div>
-            <button type="submit" className="px-4 py-1.5 bg-emerald-500 text-slate-950 font-extrabold rounded text-xs">
-              SAVE TARGET
-            </button>
+            <button type="submit" className="sa-btn sa-btn-green">SAVE TARGET</button>
           </form>
 
-          <div className="bg-[#0b1120] border border-slate-800 rounded-lg overflow-x-auto">
-            <table className="w-full text-xs text-left">
-              <thead className="bg-slate-900 text-slate-400 uppercase text-[10px]">
-                <tr>
-                  <th className="p-3">Symbol</th>
-                  <th className="p-3">Sector</th>
-                  <th className="p-3">Rating</th>
-                  <th className="p-3 text-right">Target Wt %</th>
-                  <th className="p-3 text-right">SL</th>
-                  <th className="p-3 text-right">1Y Target</th>
-                </tr>
-              </thead>
+          <div className="sa-card">
+            <table className="sa-table">
+              <thead><tr><th>Symbol</th><th>Sector</th><th>Rating</th><th className="sa-num">Target Wt %</th><th className="sa-num">SL</th><th className="sa-num">1Y Target</th></tr></thead>
               <tbody>
                 {modelTargets.map((m: any) => (
-                  <tr key={m.symbol} className="border-t border-slate-800">
-                    <td className="p-3 font-bold text-sky-400">{m.symbol}</td>
-                    <td className="p-3">{m.sector}</td>
-                    <td className="p-3 font-bold text-emerald-400">{m.rating}</td>
-                    <td className="p-3 text-right">{m.target_weight_pct}%</td>
-                    <td className="p-3 text-right">₹{m.hard_stop_loss}</td>
-                    <td className="p-3 text-right">₹{m.target_1y}</td>
+                  <tr key={m.symbol}>
+                    <td><strong className="sa-blue">{m.symbol}</strong></td>
+                    <td>{m.sector}</td>
+                    <td className="sa-pos"><strong>{m.rating}</strong></td>
+                    <td className="sa-num">{m.target_weight_pct}%</td>
+                    <td className="sa-num">₹{m.hard_stop_loss}</td>
+                    <td className="sa-num">₹{m.target_1y}</td>
                   </tr>
                 ))}
               </tbody>
@@ -631,26 +506,18 @@ export default function SuperAdminPortal() {
         </div>
       )}
 
-      {/* S4: COMPLIANCE & TAX */}
       {tab === "COMPLIANCE" && (
-        <div className="bg-[#0b1120] border border-slate-800 rounded-lg p-4 overflow-x-auto">
-          <div className="text-xs font-bold text-slate-300 mb-3">PLATFORM AUDIT TRAIL ({auditLogs.length})</div>
-          <table className="w-full text-xs text-left">
-            <thead className="bg-slate-900 text-slate-400 uppercase text-[10px]">
-              <tr>
-                <th className="p-2.5">Timestamp</th>
-                <th className="p-2.5">Actor</th>
-                <th className="p-2.5">Action</th>
-                <th className="p-2.5">Details</th>
-              </tr>
-            </thead>
+        <div className="sa-card">
+          <div className="sa-label" style={{ marginBottom: "10px", fontWeight: 700 }}>Platform Audit Trail ({auditLogs.length})</div>
+          <table className="sa-table">
+            <thead><tr><th>Timestamp</th><th>Actor</th><th>Action</th><th>Details</th></tr></thead>
             <tbody>
               {auditLogs.map((l: any) => (
-                <tr key={l.id} className="border-t border-slate-800">
-                  <td className="p-2.5 text-slate-400">{String(l.created_at || "").slice(0, 19).replace("T", " ")}</td>
-                  <td className="p-2.5 font-bold">{l.actor_email}</td>
-                  <td className="p-2.5 text-amber-400">{l.action_type}</td>
-                  <td className="p-2.5 text-slate-300">{l.details}</td>
+                <tr key={l.id}>
+                  <td className="sa-sub">{String(l.created_at || "").slice(0, 19).replace("T", " ")}</td>
+                  <td><strong>{l.actor_email}</strong></td>
+                  <td className="sa-amber">{l.action_type}</td>
+                  <td>{l.details}</td>
                 </tr>
               ))}
             </tbody>
@@ -658,64 +525,27 @@ export default function SuperAdminPortal() {
         </div>
       )}
 
-      {/* S5: ACCESS & SYSTEM */}
       {tab === "SYSTEM" && (
-        <div className="space-y-5">
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-            <div className="bg-[#0b1120] border border-slate-800 rounded-lg p-3.5">
-              <div className="text-[10px] text-slate-400">GEMINI / STAGE-1 CALLS</div>
-              <div className="text-lg font-extrabold text-emerald-400 mt-1">{apiTelemetry.gemini_calls || 0}</div>
-            </div>
-            <div className="bg-[#0b1120] border border-slate-800 rounded-lg p-3.5">
-              <div className="text-[10px] text-slate-400">GROK / STAGE-2 CALLS</div>
-              <div className="text-lg font-extrabold text-sky-400 mt-1">{apiTelemetry.grok_calls || 0}</div>
-            </div>
-            <div className="bg-[#0b1120] border border-slate-800 rounded-lg p-3.5">
-              <div className="text-[10px] text-slate-400">FCM PUSHES SENT</div>
-              <div className="text-lg font-extrabold text-amber-400 mt-1">{apiTelemetry.fcm_pushes || 0}</div>
-            </div>
-            <div className="bg-[#0b1120] border border-slate-800 rounded-lg p-3.5">
-              <div className="text-[10px] text-slate-400">LAST SCAN</div>
-              <div className="text-xs font-bold text-slate-200 mt-2">{apiTelemetry.last_scan_at || "N/A"}</div>
-            </div>
+        <div>
+          <div className="sa-grid-4" style={{ marginBottom: "14px" }}>
+            <div className="sa-card"><div className="sa-label">Gemini / Stage-1 Calls</div><div className="sa-val sa-pos">{apiTelemetry.gemini_calls || 0}</div></div>
+            <div className="sa-card"><div className="sa-label">Grok / Stage-2 Calls</div><div className="sa-val sa-blue">{apiTelemetry.grok_calls || 0}</div></div>
+            <div className="sa-card"><div className="sa-label">FCM Pushes Sent</div><div className="sa-val sa-amber">{apiTelemetry.fcm_pushes || 0}</div></div>
+            <div className="sa-card"><div className="sa-label">Last Scan</div><div style={{ fontSize: "12px", fontWeight: 700, marginTop: "8px" }}>{apiTelemetry.last_scan_at || "N/A"}</div></div>
           </div>
 
-          <div className="bg-[#0b1120] border border-slate-800 rounded-lg overflow-x-auto">
-            <table className="w-full text-xs text-left">
-              <thead className="bg-slate-900 text-slate-400 uppercase text-[10px]">
-                <tr>
-                  <th className="p-3">Client</th>
-                  <th className="p-3">Status</th>
-                  <th className="p-3">Bound Devices</th>
-                  <th className="p-3">Controls</th>
-                </tr>
-              </thead>
+          <div className="sa-card">
+            <table className="sa-table">
+              <thead><tr><th>Client</th><th>Status</th><th>Bound Devices</th><th>Controls</th></tr></thead>
               <tbody>
                 {clients.map((c: any) => (
-                  <tr key={c.owner_id} className="border-t border-slate-800">
-                    <td className="p-3">
-                      <div className="font-bold">{c.full_name}</div>
-                      <div className="text-[10px] text-slate-400">{c.email}</div>
-                    </td>
-                    <td className="p-3">
-                      <span className={c.is_active ? "text-emerald-400 font-bold" : "text-red-400 font-bold"}>
-                        {c.is_active ? "ACTIVE" : "SUSPENDED"}
-                      </span>
-                    </td>
-                    <td className="p-3">{c.trusted_devices_count} device(s)</td>
-                    <td className="p-3 flex gap-2">
-                      <button
-                        onClick={() => toggleClientActive(c.profile_id, !c.is_active)}
-                        className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 rounded text-[11px] font-bold"
-                      >
-                        {c.is_active ? "SUSPEND" : "ACTIVATE"}
-                      </button>
-                      <button
-                        onClick={() => unbindDevices(c.profile_id)}
-                        className="px-2.5 py-1 bg-red-950/60 hover:bg-red-900 border border-red-800 rounded text-[11px] font-bold text-red-300"
-                      >
-                        UNBIND DEVICES
-                      </button>
+                  <tr key={c.owner_id}>
+                    <td><strong>{c.full_name}</strong><div className="sa-sub">{c.email}</div></td>
+                    <td><strong className={c.is_active ? "sa-pos" : "sa-neg"}>{c.is_active ? "ACTIVE" : "SUSPENDED"}</strong></td>
+                    <td>{c.trusted_devices_count} device(s)</td>
+                    <td style={{ display: "flex", gap: "8px" }}>
+                      <button onClick={() => toggleClientActive(c.profile_id, !c.is_active)} className="sa-btn">{c.is_active ? "SUSPEND" : "ACTIVATE"}</button>
+                      <button onClick={() => unbindDevices(c.profile_id)} className="sa-btn sa-btn-red">UNBIND DEVICES</button>
                     </td>
                   </tr>
                 ))}
