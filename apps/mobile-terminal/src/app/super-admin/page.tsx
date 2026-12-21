@@ -14,6 +14,7 @@ export default function SuperAdminPortal() {
   const [authError, setAuthError] = useState("");
 
   const [tab, setTab] = useState<AdminTab>("COMMAND");
+  const [embeddedDeskTab, setEmbeddedDeskTab] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
   const [overview, setOverview] = useState<any>(null);
@@ -145,6 +146,7 @@ export default function SuperAdminPortal() {
 
   const openClientDetail = async (ownerId: string) => {
     setSelectedOwnerId(ownerId);
+    setEmbeddedDeskTab(null);
     setTab("CLIENTS");
     try {
       const res = await fetch(`${ENGINE_URL}/super-admin/api/client/${ownerId}`, {
@@ -339,7 +341,8 @@ export default function SuperAdminPortal() {
             ⚡ MY PERSONAL TERMINAL →
           </a>
         </div>
-       </div>
+      </div>
+
       <div className="sa-tabs">
         {(
           [
@@ -350,13 +353,20 @@ export default function SuperAdminPortal() {
             ["SYSTEM", "[S5] ACCESS & SYSTEM"],
           ] as [AdminTab, string][]
         ).map(([id, label]) => (
-          <button key={id} onClick={() => setTab(id)} className={`sa-btn ${tab === id ? "sa-btn-green" : ""}`}>
+          <button
+            key={id}
+            onClick={() => {
+              setEmbeddedDeskTab(null);
+              setTab(id);
+            }}
+            className={`sa-btn ${!embeddedDeskTab && tab === id ? "sa-btn-green" : ""}`}
+          >
             {label}
           </button>
         ))}
       </div>
 
-      {/* Trimmed Terminal Tabs for Super Admin (No PMS / No Benchmark) */}
+      {/* Inline Embedded Desk Tabs (No PMS / No Benchmark) */}
       <div className="sa-tabs" style={{ marginTop: "-10px", paddingBottom: "10px", borderBottom: "1px solid #1e293b" }}>
         <span className="sa-label" style={{ alignSelf: "center", marginRight: "6px" }}>DESK TABS:</span>
         {[
@@ -369,24 +379,48 @@ export default function SuperAdminPortal() {
           ["F8", "[F8] INSTITUTIONAL"],
           ["F9", "[F9] RESEARCH"],
         ].map(([code, label]) => (
-          <a
+          <button
             key={code}
-            href={`/?tab=${code}&sa_bypass=1`}
             onClick={() => {
               if (typeof window !== "undefined") {
                 const t = getToken();
                 if (t) localStorage.setItem("CHA_SA_PERSONAL_BYPASS", t);
               }
+              setEmbeddedDeskTab(code);
             }}
-            className="sa-btn"
-            style={{ fontSize: "10px", padding: "5px 9px", borderColor: "#0369a1", color: "#38bdf8" }}
+            className={`sa-btn ${embeddedDeskTab === code ? "sa-btn-green" : ""}`}
+            style={{
+              fontSize: "10px",
+              padding: "5px 9px",
+              borderColor: embeddedDeskTab === code ? "#10b981" : "#0369a1",
+              color: embeddedDeskTab === code ? "#05080f" : "#38bdf8",
+            }}
           >
             {label}
-          </a>
+          </button>
         ))}
       </div>
 
-      {tab === "COMMAND" && (
+      {embeddedDeskTab && (
+        <div className="sa-card" style={{ padding: 0, overflow: "hidden", borderColor: "#0369a1" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "8px 12px", background: "#0f172a", borderBottom: "1px solid #1e293b" }}>
+            <span className="sa-blue" style={{ fontSize: "11px", fontWeight: 700 }}>
+              LIVE EMBEDDED VIEW // [{embeddedDeskTab}]
+            </span>
+            <button onClick={() => setEmbeddedDeskTab(null)} className="sa-btn" style={{ padding: "4px 8px", fontSize: "10px" }}>
+              ✕ CLOSE VIEW
+            </button>
+          </div>
+          <iframe
+            key={embeddedDeskTab}
+            src={`/?tab=${embeddedDeskTab}&sa_bypass=1&embed=1`}
+            style={{ width: "100%", height: "80vh", border: "none", background: "#05080f" }}
+            title={`Desk Tab ${embeddedDeskTab}`}
+          />
+        </div>
+      )}
+
+      {!embeddedDeskTab && tab === "COMMAND" && (
         <div>
           <div className="sa-grid-5">
             <div className="sa-card">
@@ -454,7 +488,7 @@ export default function SuperAdminPortal() {
         </div>
       )}
 
-      {tab === "CLIENTS" && (
+      {!embeddedDeskTab && tab === "CLIENTS" && (
         <div>
           <div className="sa-card">
             <table className="sa-table">
@@ -507,7 +541,7 @@ export default function SuperAdminPortal() {
         </div>
       )}
 
-      {tab === "RESEARCH" && (
+      {!embeddedDeskTab && tab === "RESEARCH" && (
         <div>
           <form onSubmit={saveModelTarget} className="sa-card">
             <div className="sa-brand" style={{ fontSize: "12px", marginBottom: "10px" }}>ADD / UPDATE MODEL PORTFOLIO &amp; COVERAGE</div>
@@ -546,7 +580,7 @@ export default function SuperAdminPortal() {
         </div>
       )}
 
-      {tab === "COMPLIANCE" && (
+      {!embeddedDeskTab && tab === "COMPLIANCE" && (
         <div className="sa-card">
           <div className="sa-label" style={{ marginBottom: "10px", fontWeight: 700 }}>Platform Audit Trail ({auditLogs.length})</div>
           <table className="sa-table">
@@ -565,7 +599,7 @@ export default function SuperAdminPortal() {
         </div>
       )}
 
-      {tab === "SYSTEM" && (
+      {!embeddedDeskTab && tab === "SYSTEM" && (
         <div>
           <div className="sa-grid-4" style={{ marginBottom: "14px" }}>
             <div className="sa-card"><div className="sa-label">Gemini / Stage-1 Calls</div><div className="sa-val sa-pos">{apiTelemetry.gemini_calls || 0}</div></div>
