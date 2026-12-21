@@ -5,7 +5,17 @@ import React, { useState, useEffect, useCallback } from "react";
 const ENGINE_URL =
   process.env.NEXT_PUBLIC_QUANT_ENGINE_URL || "https://cha-ai-technologies.onrender.com";
 
-type AdminTab = "COMMAND" | "CLIENTS" | "RESEARCH" | "COMPLIANCE" | "SYSTEM";
+type AdminTab =
+  | "COMMAND"
+  | "CLIENTS"
+  | "RESEARCH"
+  | "SCREENER"
+  | "WATCHLIST"
+  | "NEWS"
+  | "ALERTS"
+  | "INSTITUTIONAL"
+  | "COMPLIANCE"
+  | "SYSTEM";
 
 export default function SuperAdminPortal() {
   const [authed, setAuthed] = useState(false);
@@ -13,10 +23,11 @@ export default function SuperAdminPortal() {
   const [totpCode, setTotpCode] = useState("");
   const [authError, setAuthError] = useState("");
 
+  const [theme, setTheme] = useState<"dark" | "light">("dark");
   const [tab, setTab] = useState<AdminTab>("COMMAND");
-  const [embeddedDeskTab, setEmbeddedDeskTab] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
+  // S1-S5 States
   const [overview, setOverview] = useState<any>(null);
   const [selectedOwnerId, setSelectedOwnerId] = useState<string>("");
   const [clientDetail, setClientDetail] = useState<any>(null);
@@ -36,12 +47,38 @@ export default function SuperAdminPortal() {
     internal_notes: "",
   });
 
+  // Benchmark Test inside Research Desk
+  const [benchSymbol, setBenchSymbol] = useState("");
+  const [benchResult, setBenchResult] = useState<any>(null);
+  const [benchLoading, setBenchLoading] = useState(false);
+
+  // Native F1, F5, F6, F7, F8 States
+  const [screenerData, setScreenerData] = useState<any[]>([]);
+  const [watchlist, setWatchlist] = useState<string[]>([]);
+  const [newWatchSym, setNewWatchSym] = useState("");
+  const [newsItems, setNewsItems] = useState<any[]>([]);
+  const [alerts, setAlerts] = useState<any[]>([]);
+  const [instData, setInstData] = useState<any>(null);
+
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
   const [toast, setToast] = useState("");
 
   const showToast = (msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast(""), 3500);
+    setTimeout(() => setToast(""), 3200);
+  };
+
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      const saved = localStorage.getItem("CHA_SA_THEME");
+      if (saved === "light" || saved === "dark") setTheme(saved);
+    }
+  }, []);
+
+  const toggleTheme = () => {
+    const next = theme === "dark" ? "light" : "dark";
+    setTheme(next);
+    if (typeof window !== "undefined") localStorage.setItem("CHA_SA_THEME", next);
   };
 
   const getToken = () =>
@@ -108,6 +145,75 @@ export default function SuperAdminPortal() {
     } catch {}
   }, []);
 
+  const fetchScreener = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await fetch(`${ENGINE_URL}/screen/master`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      if (res.ok) {
+        const d = await res.json();
+        setScreenerData(d.context_passed || d.passed || d.universe_scanned || []);
+      }
+    } catch {}
+    setLoading(false);
+  }, []);
+
+  const fetchWatchlist = useCallback(async () => {
+    try {
+      const res = await fetch(`${ENGINE_URL}/watchlist`);
+      if (res.ok) {
+        const d = await res.json();
+        setWatchlist(Array.isArray(d.symbols) ? d.symbols : []);
+      }
+    } catch {}
+  }, []);
+
+  const saveWatchlist = async (next: string[]) => {
+    setWatchlist(next);
+    await fetch(`${ENGINE_URL}/watchlist`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ symbols: next }),
+    });
+    showToast("Watchlist updated.");
+  };
+
+  const fetchNews = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await fetch(`${ENGINE_URL}/news/auto-pulse`);
+      if (res.ok) {
+        const d = await res.json();
+        setNewsItems(d.raw_headlines || d.stage1_candidates || []);
+      }
+    } catch {}
+    setLoading(false);
+  }, []);
+
+  const fetchAlerts = useCallback(async () => {
+    try {
+      const res = await fetch(`${ENGINE_URL}/alerts`);
+      if (res.ok) {
+        const d = await res.json();
+        setAlerts(d.alerts || []);
+      }
+    } catch {}
+  }, []);
+
+  const fetchInstitutional = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await fetch(`${ENGINE_URL}/institutional/overview`);
+      if (res.ok) {
+        setInstData(await res.json());
+      }
+    } catch {}
+    setLoading(false);
+  }, []);
+
   useEffect(() => {
     fetchOverview();
   }, [fetchOverview]);
@@ -116,7 +222,25 @@ export default function SuperAdminPortal() {
     if (!authed) return;
     if (tab === "RESEARCH") fetchModelTargets();
     if (tab === "COMPLIANCE") fetchAuditLogs();
-  }, [authed, tab, fetchModelTargets, fetchAuditLogs]);
+    if (tab === "SCREENER" && screenerData.length === 0) fetchScreener();
+    if (tab === "WATCHLIST") fetchWatchlist();
+    if (tab === "NEWS" && newsItems.length === 0) fetchNews();
+    if (tab === "ALERTS") fetchAlerts();
+    if (tab === "INSTITUTIONAL" && !instData) fetchInstitutional();
+  }, [
+    authed,
+    tab,
+    fetchModelTargets,
+    fetchAuditLogs,
+    fetchScreener,
+    fetchWatchlist,
+    fetchNews,
+    fetchAlerts,
+    fetchInstitutional,
+    screenerData.length,
+    newsItems.length,
+    instData,
+  ]);
 
   const handleTotpSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -146,7 +270,6 @@ export default function SuperAdminPortal() {
 
   const openClientDetail = async (ownerId: string) => {
     setSelectedOwnerId(ownerId);
-    setEmbeddedDeskTab(null);
     setTab("CLIENTS");
     try {
       const res = await fetch(`${ENGINE_URL}/super-admin/api/client/${ownerId}`, {
@@ -216,6 +339,51 @@ export default function SuperAdminPortal() {
     }
   };
 
+  const removeModelTarget = async (symbol: string) => {
+    const res = await fetch(`${ENGINE_URL}/super-admin/api/model-portfolio/${symbol}`, {
+      method: "DELETE",
+      headers: authHeaders(),
+      credentials: "include",
+    });
+    if (res.ok) {
+      showToast(`Removed ${symbol} from Model Portfolio.`);
+      setModelTargets((prev) => prev.filter((x) => x.symbol !== symbol));
+    } else {
+      showToast(`Failed to remove ${symbol}.`);
+    }
+  };
+
+  const runBenchmarkTest = async (symToTest: string) => {
+    const clean = symToTest.replace(".NS", "").trim().toUpperCase();
+    if (!clean) return;
+    setBenchSymbol(clean);
+    setBenchLoading(true);
+    try {
+      const res = await fetch(`${ENGINE_URL}/portfolio/relative-performance`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ symbols: [clean] }),
+      });
+      if (res.ok) {
+        const d = await res.json();
+        setBenchResult(d);
+      } else {
+        showToast("Benchmark test failed.");
+      }
+    } catch {
+      showToast("Error reaching benchmark API.");
+    }
+    setBenchLoading(false);
+  };
+
+  const dismissAlert = async (id: string) => {
+    const res = await fetch(`${ENGINE_URL}/alerts/${id}`, { method: "DELETE" });
+    if (res.ok) {
+      setAlerts((prev) => prev.filter((a) => a.id !== id));
+      showToast("Alert dismissed.");
+    }
+  };
+
   const toggleClientActive = async (profileId: string, nextActive: boolean) => {
     const res = await fetch(
       `${ENGINE_URL}/super-admin/api/client/${profileId}/suspend`,
@@ -243,37 +411,58 @@ export default function SuperAdminPortal() {
     }
   };
 
+  const isDark = theme === "dark";
   const styles = `
-    .sa-root { min-height: 100vh; background: #05080f; color: #e2e8f0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; padding: 18px 22px; box-sizing: border-box; }
-    .sa-center { min-height: 100vh; background: #05080f; color: #e2e8f0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; display: flex; align-items: center; justify-content: center; padding: 16px; }
-    .sa-auth-box { width: 100%; max-width: 360px; background: #0b1120; border: 1px solid #1e293b; border-radius: 12px; padding: 26px; box-shadow: 0 18px 45px rgba(0,0,0,0.6); }
-    .sa-brand { color: #10b981; font-weight: 800; font-size: 16px; letter-spacing: 0.08em; }
-    .sa-sub { color: #94a3b8; font-size: 11px; margin-top: 4px; }
-    .sa-input { width: 100%; box-sizing: border-box; background: #05080f; border: 1px solid #334155; color: #f8fafc; border-radius: 6px; padding: 9px 10px; font-family: inherit; font-size: 12px; }
-    .sa-otp { font-size: 24px; letter-spacing: 0.45em; text-align: center; color: #10b981; padding: 12px; margin: 16px 0; }
-    .sa-btn { background: #1e293b; color: #e2e8f0; border: 1px solid #334155; border-radius: 6px; padding: 7px 12px; font-family: inherit; font-size: 11px; font-weight: 700; cursor: pointer; text-decoration: none; display: inline-block; }
-    .sa-btn-green { background: #10b981; color: #05080f; border-color: #10b981; font-weight: 800; }
-    .sa-btn-red { background: #450a0a; color: #fca5a5; border-color: #991b1b; }
-    .sa-header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; border-bottom: 1px solid #1e293b; padding-bottom: 14px; margin-bottom: 16px; }
-    .sa-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 18px; }
-    .sa-grid-5 { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin-bottom: 16px; }
-    .sa-grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; }
+    .sa-root {
+      --bg: ${isDark ? "#060b14" : "#f1f5f9"};
+      --card: ${isDark ? "#0d1526" : "#ffffff"};
+      --card-alt: ${isDark ? "#111c33" : "#f8fafc"};
+      --border: ${isDark ? "#1e293b" : "#cbd5e1"};
+      --text: ${isDark ? "#e2e8f0" : "#0f172a"};
+      --muted: ${isDark ? "#94a3b8" : "#475569"};
+      --accent: ${isDark ? "#10b981" : "#059669"};
+      --accent-text: ${isDark ? "#05080f" : "#ffffff"};
+      --blue: ${isDark ? "#38bdf8" : "#0284c7"};
+      --pos: ${isDark ? "#34d399" : "#059669"};
+      --neg: ${isDark ? "#f87171" : "#dc2626"};
+      --amber: ${isDark ? "#fbbf24" : "#d97706"};
+      min-height: 100vh;
+      background: var(--bg);
+      color: var(--text);
+      font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+      padding: 20px 24px;
+      box-sizing: border-box;
+      transition: background 0.2s, color 0.2s;
+    }
+    .sa-center { min-height: 100vh; background: ${isDark ? "#060b14" : "#f1f5f9"}; color: ${isDark ? "#e2e8f0" : "#0f172a"}; display: flex; align-items: center; justify-content: center; padding: 16px; font-family: ui-sans-serif, system-ui, sans-serif; }
+    .sa-auth-box { width: 100%; max-width: 360px; background: ${isDark ? "#0d1526" : "#ffffff"}; border: 1px solid ${isDark ? "#1e293b" : "#cbd5e1"}; border-radius: 14px; padding: 28px; box-shadow: 0 20px 50px rgba(0,0,0,0.25); }
+    .sa-brand { color: var(--accent); font-weight: 800; font-size: 17px; letter-spacing: 0.04em; }
+    .sa-sub { color: var(--muted); font-size: 12px; margin-top: 3px; }
+    .sa-input { width: 100%; box-sizing: border-box; background: var(--bg); border: 1px solid var(--border); color: var(--text); border-radius: 8px; padding: 9px 11px; font-size: 12px; }
+    .sa-otp { font-size: 24px; letter-spacing: 0.45em; text-align: center; color: ${isDark ? "#10b981" : "#059669"}; padding: 12px; margin: 16px 0; font-family: ui-monospace, monospace; }
+    .sa-btn { background: var(--card-alt); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 7px 12px; font-size: 11px; font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; }
+    .sa-btn-accent { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+    .sa-btn-red { background: ${isDark ? "#450a0a" : "#fee2e2"}; color: var(--neg); border-color: ${isDark ? "#991b1b" : "#fca5a5"}; }
+    .sa-header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; border-bottom: 1px solid var(--border); padding-bottom: 14px; margin-bottom: 16px; }
+    .sa-tabs { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 18px; }
+    .sa-grid-5 { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 12px; margin-bottom: 16px; }
     .sa-grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
-    .sa-card { background: #0b1120; border: 1px solid #1e293b; border-radius: 8px; padding: 14px; margin-bottom: 14px; overflow-x: auto; }
-    .sa-label { font-size: 10px; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.05em; }
-    .sa-val { font-size: 18px; font-weight: 800; margin-top: 5px; }
-    .sa-pos { color: #34d399; }
-    .sa-neg { color: #f87171; }
-    .sa-blue { color: #38bdf8; }
-    .sa-amber { color: #fbbf24; }
+    .sa-grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 10px; }
+    .sa-card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 15px; margin-bottom: 14px; overflow-x: auto; }
+    .sa-label { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; font-weight: 700; }
+    .sa-val { font-size: 20px; font-weight: 800; margin-top: 5px; }
+    .sa-pos { color: var(--pos); }
+    .sa-neg { color: var(--neg); }
+    .sa-blue { color: var(--blue); }
+    .sa-amber { color: var(--amber); }
     .sa-table { width: 100%; border-collapse: collapse; font-size: 12px; }
-    .sa-table th { text-align: left; padding: 9px 10px; background: #0f172a; color: #94a3b8; font-size: 10px; text-transform: uppercase; border-bottom: 1px solid #1e293b; }
-    .sa-table td { padding: 9px 10px; border-bottom: 1px solid #1e293b; }
+    .sa-table th { text-align: left; padding: 9px 10px; background: var(--card-alt); color: var(--muted); font-size: 10px; text-transform: uppercase; border-bottom: 1px solid var(--border); }
+    .sa-table td { padding: 9px 10px; border-bottom: 1px solid var(--border); }
     .sa-num { text-align: right !important; }
-    .sa-toast { position: fixed; top: 16px; right: 16px; background: #10b981; color: #05080f; font-weight: 800; font-size: 12px; padding: 10px 14px; border-radius: 8px; z-index: 999; }
+    .sa-toast { position: fixed; top: 16px; right: 16px; background: var(--accent); color: var(--accent-text); font-weight: 800; font-size: 12px; padding: 10px 14px; border-radius: 8px; z-index: 999; box-shadow: 0 8px 24px rgba(0,0,0,0.2); }
     .sa-err { background: #450a0a; border: 1px solid #991b1b; color: #fca5a5; padding: 8px 10px; border-radius: 6px; font-size: 11px; margin-top: 10px; }
-    .sa-breach { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; background: #2a0a0a; border: 1px solid #7f1d1d; padding: 9px 12px; border-radius: 6px; font-size: 12px; margin-bottom: 8px; }
-    .sa-heat { text-align: left; background: #0b1120; border: 1px solid #1e293b; border-radius: 8px; padding: 12px; cursor: pointer; color: #e2e8f0; font-family: inherit; }
+    .sa-breach { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; background: ${isDark ? "#2a0a0a" : "#fef2f2"}; border: 1px solid ${isDark ? "#7f1d1d" : "#fecaca"}; padding: 9px 12px; border-radius: 8px; font-size: 12px; margin-bottom: 8px; }
+    .sa-chip { display: inline-flex; align-items: center; gap: 6px; background: var(--card-alt); border: 1px solid var(--border); border-radius: 20px; padding: 6px 12px; font-size: 12px; font-weight: 700; }
   `;
 
   if (checking) {
@@ -290,8 +479,8 @@ export default function SuperAdminPortal() {
       <div className="sa-center">
         <style>{styles}</style>
         <form onSubmit={handleTotpSubmit} className="sa-auth-box">
-          <div className="sa-brand">CHA-AI SUPER ADMIN</div>
-          <div className="sa-sub">RESEARCH DESK // AUTHY &amp; GOOGLE AUTHENTICATOR 2FA</div>
+          <div style={{ fontWeight: 800, fontSize: 16, color: "#10b981" }}>CHA-AI SUPER ADMIN</div>
+          <div style={{ fontSize: 11, color: "#94a3b8", marginTop: 4 }}>INSTITUTIONAL DESK // 2FA GATE</div>
           {authError && <div className="sa-err">{authError}</div>}
           <input
             type="text"
@@ -303,8 +492,8 @@ export default function SuperAdminPortal() {
             required
             className="sa-input sa-otp"
           />
-          <button type="submit" className="sa-btn sa-btn-green" style={{ width: "100%", padding: "11px" }}>
-            UNLOCK RESEARCH DESK
+          <button type="submit" className="sa-btn sa-btn-accent" style={{ width: "100%", justifyContent: "center", padding: "11px" }}>
+            UNLOCK SUPER ADMIN
           </button>
         </form>
       </div>
@@ -315,6 +504,7 @@ export default function SuperAdminPortal() {
   const clients = overview?.clients || [];
   const breaches = overview?.breach_queue || [];
   const apiTelemetry = overview?.api_telemetry || {};
+  const periods = ["1W", "1M", "3M", "6M", "1Y", "3Y"];
 
   return (
     <div className="sa-root">
@@ -323,104 +513,47 @@ export default function SuperAdminPortal() {
 
       <div className="sa-header">
         <div>
-          <div className="sa-brand" style={{ fontSize: "19px" }}>CHA-AI SUPER ADMIN // RESEARCH DESK</div>
-          <div className="sa-sub">Institutional Multi-Client Command, Risk Governance &amp; Model Portfolio</div>
+          <div className="sa-brand">CHA-AI SUPER ADMIN // INSTITUTIONAL COMMAND</div>
+          <div className="sa-sub">Native Multi-Client Governance, Research Desk, Screener &amp; Alerts</div>
         </div>
         <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-          <button onClick={fetchOverview} className="sa-btn">{loading ? "SYNCING..." : "↻ REFRESH"}</button>
-          <a
-            href="/?tab=F1&sa_bypass=1"
-            onClick={() => {
-              if (typeof window !== "undefined") {
-                const t = getToken();
-                if (t) localStorage.setItem("CHA_SA_PERSONAL_BYPASS", t);
-              }
-            }}
-            className="sa-btn sa-btn-green"
-          >
-            ⚡ MY PERSONAL TERMINAL →
-          </a>
+          <button onClick={toggleTheme} className="sa-btn">
+            {isDark ? "☀ LIGHT MODE" : "🌙 DARK MODE"}
+          </button>
+          <button onClick={fetchOverview} className="sa-btn">
+            {loading ? "SYNCING..." : "↻ REFRESH"}
+          </button>
         </div>
       </div>
 
+      {/* Native Unified Tab Bar (No Iframe, No PMS, No Standalone Benchmark) */}
       <div className="sa-tabs">
         {(
           [
-            ["COMMAND", "[S1] COMMAND"],
-            ["CLIENTS", "[S2] CLIENTS"],
-            ["RESEARCH", "[S3] RESEARCH DESK"],
-            ["COMPLIANCE", "[S4] COMPLIANCE & TAX"],
-            ["SYSTEM", "[S5] ACCESS & SYSTEM"],
+            ["COMMAND", "COMMAND"],
+            ["CLIENTS", "CLIENTS"],
+            ["RESEARCH", "RESEARCH DESK"],
+            ["SCREENER", "SCREENER"],
+            ["WATCHLIST", "WATCHLIST"],
+            ["NEWS", "NEWS"],
+            ["ALERTS", `ALERTS (${alerts.length})`],
+            ["INSTITUTIONAL", "INSTITUTIONAL"],
+            ["COMPLIANCE", "COMPLIANCE"],
+            ["SYSTEM", "SYSTEM"],
           ] as [AdminTab, string][]
         ).map(([id, label]) => (
           <button
             key={id}
-            onClick={() => {
-              setEmbeddedDeskTab(null);
-              setTab(id);
-            }}
-            className={`sa-btn ${!embeddedDeskTab && tab === id ? "sa-btn-green" : ""}`}
+            onClick={() => setTab(id)}
+            className={`sa-btn ${tab === id ? "sa-btn-accent" : ""}`}
           >
             {label}
           </button>
         ))}
       </div>
 
-      {/* Inline Embedded Desk Tabs (No PMS / No Benchmark) */}
-      <div className="sa-tabs" style={{ marginTop: "-10px", paddingBottom: "10px", borderBottom: "1px solid #1e293b" }}>
-        <span className="sa-label" style={{ alignSelf: "center", marginRight: "6px" }}>DESK TABS:</span>
-        {[
-          ["F1", "[F1] SCREENER"],
-          ["F3", "[F3] AUDIT"],
-          ["F4", "[F4] VAULT"],
-          ["F5", "[F5] WATCHLIST"],
-          ["F6", "[F6] NEWS"],
-          ["F7", "[F7] ALERTS"],
-          ["F8", "[F8] INSTITUTIONAL"],
-          ["F9", "[F9] RESEARCH"],
-        ].map(([code, label]) => (
-          <button
-            key={code}
-            onClick={() => {
-              if (typeof window !== "undefined") {
-                const t = getToken();
-                if (t) localStorage.setItem("CHA_SA_PERSONAL_BYPASS", t);
-              }
-              setEmbeddedDeskTab(code);
-            }}
-            className={`sa-btn ${embeddedDeskTab === code ? "sa-btn-green" : ""}`}
-            style={{
-              fontSize: "10px",
-              padding: "5px 9px",
-              borderColor: embeddedDeskTab === code ? "#10b981" : "#0369a1",
-              color: embeddedDeskTab === code ? "#05080f" : "#38bdf8",
-            }}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
-
-      {embeddedDeskTab && (
-        <div className="sa-card" style={{ padding: 0, overflow: "hidden", borderColor: "#0369a1" }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "8px 12px", background: "#0f172a", borderBottom: "1px solid #1e293b" }}>
-            <span className="sa-blue" style={{ fontSize: "11px", fontWeight: 700 }}>
-              LIVE EMBEDDED VIEW // [{embeddedDeskTab}]
-            </span>
-            <button onClick={() => setEmbeddedDeskTab(null)} className="sa-btn" style={{ padding: "4px 8px", fontSize: "10px" }}>
-              ✕ CLOSE VIEW
-            </button>
-          </div>
-          <iframe
-            key={embeddedDeskTab}
-            src={`/?tab=${embeddedDeskTab}&sa_bypass=1&embed=1`}
-            style={{ width: "100%", height: "80vh", border: "none", background: "#05080f" }}
-            title={`Desk Tab ${embeddedDeskTab}`}
-          />
-        </div>
-      )}
-
-      {!embeddedDeskTab && tab === "COMMAND" && (
+      {/* [S1] COMMAND */}
+      {tab === "COMMAND" && (
         <div>
           <div className="sa-grid-5">
             <div className="sa-card">
@@ -450,9 +583,9 @@ export default function SuperAdminPortal() {
           </div>
 
           <div className="sa-card">
-            <div className="sa-label" style={{ marginBottom: "10px", fontWeight: 700 }}>Live Rule-Breach &amp; Risk Queue</div>
+            <div className="sa-label" style={{ marginBottom: 10 }}>Live Rule-Breach &amp; Risk Queue</div>
             {breaches.length === 0 ? (
-              <div className="sa-pos" style={{ fontSize: "12px" }}>All client portfolios within risk &amp; weight limits.</div>
+              <div className="sa-pos" style={{ fontSize: 12 }}>All client portfolios within risk &amp; weight limits.</div>
             ) : (
               breaches.map((b: any, i: number) => (
                 <div key={i} className="sa-breach">
@@ -464,23 +597,26 @@ export default function SuperAdminPortal() {
           </div>
 
           <div className="sa-card">
-            <div className="sa-label" style={{ marginBottom: "10px", fontWeight: 700 }}>Client Health Heatmap ({clients.length})</div>
+            <div className="sa-label" style={{ marginBottom: 10 }}>Client Health Heatmap ({clients.length})</div>
             <div className="sa-grid-3">
               {clients.map((c: any) => (
                 <button
                   key={c.owner_id}
                   onClick={() => openClientDetail(c.owner_id)}
-                  className="sa-heat"
+                  className="sa-card"
                   style={{
-                    borderColor: c.health === "RED" ? "#991b1b" : c.health === "YELLOW" ? "#92400e" : "#065f46",
+                    margin: 0,
+                    textAlign: "left",
+                    cursor: "pointer",
+                    borderColor: c.health === "RED" ? "#dc2626" : c.health === "YELLOW" ? "#d97706" : "#059669",
                   }}
                 >
-                  <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 700, fontSize: "12px" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 700, fontSize: 13 }}>
                     <span>{c.full_name}</span>
                     <span className={c.pnl_pct >= 0 ? "sa-pos" : "sa-neg"}>{c.pnl_pct >= 0 ? "+" : ""}{c.pnl_pct}%</span>
                   </div>
                   <div className="sa-sub">AUM: {fmtInr(c.corpus)} | Dep: {fmtInr(c.invested)}</div>
-                  <div className="sa-sub" style={{ fontSize: "10px" }}>KYC: {c.kyc_status} • Breaches: {c.breaches.length}</div>
+                  <div className="sa-sub" style={{ fontSize: 11 }}>KYC: {c.kyc_status} • Breaches: {c.breaches.length}</div>
                 </button>
               ))}
             </div>
@@ -488,20 +624,13 @@ export default function SuperAdminPortal() {
         </div>
       )}
 
-      {!embeddedDeskTab && tab === "CLIENTS" && (
+      {/* [S2] CLIENTS */}
+      {tab === "CLIENTS" && (
         <div>
           <div className="sa-card">
             <table className="sa-table">
               <thead>
-                <tr>
-                  <th>Client</th>
-                  <th className="sa-num">Corpus</th>
-                  <th className="sa-num">Deployed</th>
-                  <th className="sa-num">P&amp;L %</th>
-                  <th>Risk</th>
-                  <th>KYC</th>
-                  <th>Action</th>
-                </tr>
+                <tr><th>Client</th><th className="sa-num">Corpus</th><th className="sa-num">Deployed</th><th className="sa-num">P&amp;L %</th><th>Risk</th><th>KYC</th><th>Action</th></tr>
               </thead>
               <tbody>
                 {clients.map((c: any) => (
@@ -512,7 +641,7 @@ export default function SuperAdminPortal() {
                     <td className={`sa-num ${c.pnl_pct >= 0 ? "sa-pos" : "sa-neg"}`}><strong>{c.pnl_pct >= 0 ? "+" : ""}{c.pnl_pct}%</strong></td>
                     <td>{c.risk_appetite}</td>
                     <td>{c.kyc_status}</td>
-                    <td><button onClick={() => openClientDetail(c.owner_id)} className="sa-btn sa-btn-green">EDIT / VIEW</button></td>
+                    <td><button onClick={() => openClientDetail(c.owner_id)} className="sa-btn sa-btn-accent">EDIT / VIEW</button></td>
                   </tr>
                 ))}
               </tbody>
@@ -520,10 +649,10 @@ export default function SuperAdminPortal() {
           </div>
 
           {clientDetail && (
-            <div className="sa-card" style={{ borderColor: "#065f46" }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px" }}>
-                <div className="sa-brand" style={{ fontSize: "13px" }}>INTERNAL EDITABLE PARAMETERS — {clientDetail.profile?.full_name || selectedOwnerId}</div>
-                <button onClick={saveClientMeta} disabled={savingMeta} className="sa-btn sa-btn-green">{savingMeta ? "SAVING..." : "SAVE PARAMETERS"}</button>
+            <div className="sa-card" style={{ borderColor: "var(--accent)" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+                <div className="sa-brand" style={{ fontSize: 14 }}>INTERNAL PARAMETERS — {clientDetail.profile?.full_name || selectedOwnerId}</div>
+                <button onClick={saveClientMeta} disabled={savingMeta} className="sa-btn sa-btn-accent">{savingMeta ? "SAVING..." : "SAVE PARAMETERS"}</button>
               </div>
               <div className="sa-grid-4">
                 <label><div className="sa-label">Mgmt Fee (% p.a.)</div><input type="number" step="0.1" className="sa-input" value={metaForm.management_fee_pct ?? 2} onChange={(e) => setMetaForm({ ...metaForm, management_fee_pct: e.target.value })} /></label>
@@ -533,19 +662,20 @@ export default function SuperAdminPortal() {
                 <label><div className="sa-label">Risk Appetite</div><select className="sa-input" value={metaForm.risk_appetite ?? "MODERATE"} onChange={(e) => setMetaForm({ ...metaForm, risk_appetite: e.target.value })}><option value="CONSERVATIVE">CONSERVATIVE</option><option value="MODERATE">MODERATE</option><option value="AGGRESSIVE">AGGRESSIVE</option></select></label>
                 <label><div className="sa-label">Carried STCL (₹)</div><input type="number" className="sa-input" value={metaForm.carried_forward_stcl ?? 0} onChange={(e) => setMetaForm({ ...metaForm, carried_forward_stcl: e.target.value })} /></label>
                 <label><div className="sa-label">Carried LTCL (₹)</div><input type="number" className="sa-input" value={metaForm.carried_forward_ltcl ?? 0} onChange={(e) => setMetaForm({ ...metaForm, carried_forward_ltcl: e.target.value })} /></label>
-                <label style={{ display: "flex", alignItems: "center", gap: "8px", paddingTop: "16px" }}><input type="checkbox" checked={Boolean(metaForm.trading_frozen)} onChange={(e) => setMetaForm({ ...metaForm, trading_frozen: e.target.checked })} /><span className="sa-neg" style={{ fontSize: "11px", fontWeight: 700 }}>FREEZE TRADING</span></label>
+                <label style={{ display: "flex", alignItems: "center", gap: 8, paddingTop: 16 }}><input type="checkbox" checked={Boolean(metaForm.trading_frozen)} onChange={(e) => setMetaForm({ ...metaForm, trading_frozen: e.target.checked })} /><span className="sa-neg" style={{ fontSize: 11, fontWeight: 700 }}>FREEZE TRADING</span></label>
               </div>
-              <label style={{ display: "block", marginTop: "12px" }}><div className="sa-label">RM Internal Notes (Hidden from Client)</div><textarea rows={2} className="sa-input" value={metaForm.rm_internal_notes ?? ""} onChange={(e) => setMetaForm({ ...metaForm, rm_internal_notes: e.target.value })} /></label>
+              <label style={{ display: "block", marginTop: 12 }}><div className="sa-label">RM Internal Notes (Hidden from Client)</div><textarea rows={2} className="sa-input" value={metaForm.rm_internal_notes ?? ""} onChange={(e) => setMetaForm({ ...metaForm, rm_internal_notes: e.target.value })} /></label>
             </div>
           )}
         </div>
       )}
 
-      {!embeddedDeskTab && tab === "RESEARCH" && (
+      {/* [S3] RESEARCH DESK (Add + Remove + Nifty 50 / Sensex Benchmark Test) */}
+      {tab === "RESEARCH" && (
         <div>
           <form onSubmit={saveModelTarget} className="sa-card">
-            <div className="sa-brand" style={{ fontSize: "12px", marginBottom: "10px" }}>ADD / UPDATE MODEL PORTFOLIO &amp; COVERAGE</div>
-            <div className="sa-grid-4" style={{ marginBottom: "10px" }}>
+            <div className="sa-label" style={{ marginBottom: 10 }}>Add / Update Model Portfolio Stock</div>
+            <div className="sa-grid-4" style={{ marginBottom: 10 }}>
               <input className="sa-input" placeholder="SYMBOL (e.g. CDSL)" value={newTarget.symbol} onChange={(e) => setNewTarget({ ...newTarget, symbol: e.target.value })} required />
               <input className="sa-input" placeholder="Sector" value={newTarget.sector} onChange={(e) => setNewTarget({ ...newTarget, sector: e.target.value })} />
               <input className="sa-input" type="number" placeholder="Target Wt %" value={newTarget.target_weight_pct} onChange={(e) => setNewTarget({ ...newTarget, target_weight_pct: e.target.value })} />
@@ -553,16 +683,75 @@ export default function SuperAdminPortal() {
               <input className="sa-input" type="number" placeholder="SL ₹" value={newTarget.hard_stop_loss} onChange={(e) => setNewTarget({ ...newTarget, hard_stop_loss: e.target.value })} />
               <input className="sa-input" type="number" placeholder="1Y Target ₹" value={newTarget.target_1y} onChange={(e) => setNewTarget({ ...newTarget, target_1y: e.target.value })} />
             </div>
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px", marginBottom: "10px" }}>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 10 }}>
               <input className="sa-input" placeholder="Client-facing thesis..." value={newTarget.client_thesis} onChange={(e) => setNewTarget({ ...newTarget, client_thesis: e.target.value })} />
               <input className="sa-input" placeholder="Internal desk notes (hidden)..." value={newTarget.internal_notes} onChange={(e) => setNewTarget({ ...newTarget, internal_notes: e.target.value })} />
             </div>
-            <button type="submit" className="sa-btn sa-btn-green">SAVE TARGET</button>
+            <button type="submit" className="sa-btn sa-btn-accent">SAVE TO MODEL PORTFOLIO</button>
           </form>
 
+          {/* Benchmark Test Panel inside Research Desk */}
+          <div className="sa-card" style={{ borderColor: "var(--blue)" }}>
+            <div className="sa-label" style={{ marginBottom: 8 }}>Benchmark Comparison Test (Nifty 50 &amp; Sensex — 1W to 3Y)</div>
+            <div style={{ display: "flex", gap: 8, marginBottom: 12, flexWrap: "wrap" }}>
+              <input
+                className="sa-input"
+                style={{ maxWidth: 240 }}
+                placeholder="Enter NSE Symbol (e.g. KEI, CDSL)"
+                value={benchSymbol}
+                onChange={(e) => setBenchSymbol(e.target.value.toUpperCase())}
+              />
+              <button onClick={() => runBenchmarkTest(benchSymbol)} className="sa-btn sa-btn-accent">
+                {benchLoading ? "TESTING..." : "TEST vs NIFTY 50 & SENSEX"}
+              </button>
+            </div>
+
+            {benchResult && (
+              <table className="sa-table">
+                <thead>
+                  <tr>
+                    <th>Asset</th>
+                    {periods.map((p) => <th key={p} className="sa-num">{p}</th>)}
+                  </tr>
+                </thead>
+                <tbody>
+                  {(benchResult.stocks || []).map((st: any) => (
+                    <tr key={st.symbol}>
+                      <td><strong className="sa-blue">{st.symbol}</strong></td>
+                      {periods.map((p) => {
+                        const v = st.returns?.[p];
+                        return (
+                          <td key={p} className={`sa-num ${v >= 0 ? "sa-pos" : "sa-neg"}`}>
+                            <strong>{v == null ? "—" : `${v >= 0 ? "+" : ""}${v}%`}</strong>
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                  {["NIFTY_50", "SENSEX"].map((idx) => (
+                    <tr key={idx}>
+                      <td><strong>{idx.replace("_", " ")}</strong></td>
+                      {periods.map((p) => {
+                        const v = benchResult.benchmarks?.[idx]?.[p];
+                        return (
+                          <td key={p} className={`sa-num ${v >= 0 ? "sa-pos" : "sa-neg"}`}>
+                            {v == null ? "—" : `${v >= 0 ? "+" : ""}${v}%`}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+
           <div className="sa-card">
+            <div className="sa-label" style={{ marginBottom: 8 }}>Model Portfolio Targets ({modelTargets.length})</div>
             <table className="sa-table">
-              <thead><tr><th>Symbol</th><th>Sector</th><th>Rating</th><th className="sa-num">Target Wt %</th><th className="sa-num">SL</th><th className="sa-num">1Y Target</th></tr></thead>
+              <thead>
+                <tr><th>Symbol</th><th>Sector</th><th>Rating</th><th className="sa-num">Target Wt %</th><th className="sa-num">SL</th><th className="sa-num">1Y Target</th><th>Actions</th></tr>
+              </thead>
               <tbody>
                 {modelTargets.map((m: any) => (
                   <tr key={m.symbol}>
@@ -572,6 +761,10 @@ export default function SuperAdminPortal() {
                     <td className="sa-num">{m.target_weight_pct}%</td>
                     <td className="sa-num">₹{m.hard_stop_loss}</td>
                     <td className="sa-num">₹{m.target_1y}</td>
+                    <td style={{ display: "flex", gap: 6 }}>
+                      <button onClick={() => runBenchmarkTest(m.symbol)} className="sa-btn">TEST</button>
+                      <button onClick={() => removeModelTarget(m.symbol)} className="sa-btn sa-btn-red">REMOVE</button>
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -580,9 +773,149 @@ export default function SuperAdminPortal() {
         </div>
       )}
 
-      {!embeddedDeskTab && tab === "COMPLIANCE" && (
+      {/* NATIVE SCREENER */}
+      {tab === "SCREENER" && (
         <div className="sa-card">
-          <div className="sa-label" style={{ marginBottom: "10px", fontWeight: 700 }}>Platform Audit Trail ({auditLogs.length})</div>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+            <div className="sa-label">Forensic &amp; Context-Aware Screener ({screenerData.length} Stocks)</div>
+            <button onClick={fetchScreener} className="sa-btn sa-btn-accent">{loading ? "SCANNING..." : "↻ RUN SCAN"}</button>
+          </div>
+          <table className="sa-table">
+            <thead>
+              <tr><th>Symbol</th><th className="sa-num">CMP</th><th className="sa-num">MCap (Cr)</th><th className="sa-num">ROCE %</th><th className="sa-num">P/E</th><th className="sa-num">PEG</th><th className="sa-num">Score</th></tr>
+            </thead>
+            <tbody>
+              {screenerData.map((r: any) => (
+                <tr key={r.symbol}>
+                  <td><strong className="sa-blue">{r.symbol}</strong></td>
+                  <td className="sa-num">₹{r.current_price}</td>
+                  <td className="sa-num">{Math.round(r.market_cap_cr || 0)}</td>
+                  <td className="sa-num">{r.roce}%</td>
+                  <td className="sa-num">{r.pe}</td>
+                  <td className="sa-num">{r.peg}</td>
+                  <td className="sa-num sa-pos"><strong>{r.score ?? r.context_audit?.score ?? "—"}</strong></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* NATIVE WATCHLIST */}
+      {tab === "WATCHLIST" && (
+        <div className="sa-card">
+          <div className="sa-label" style={{ marginBottom: 10 }}>Shared Research Watchlist ({watchlist.length})</div>
+          <div style={{ display: "flex", gap: 8, marginBottom: 14 }}>
+            <input className="sa-input" style={{ maxWidth: 220 }} placeholder="Add Symbol (e.g. KEI)" value={newWatchSym} onChange={(e) => setNewWatchSym(e.target.value.toUpperCase())} />
+            <button
+              onClick={() => {
+                const s = newWatchSym.trim().toUpperCase();
+                if (s && !watchlist.includes(s)) saveWatchlist([...watchlist, s]);
+                setNewWatchSym("");
+              }}
+              className="sa-btn sa-btn-accent"
+            >
+              + ADD
+            </button>
+          </div>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+            {watchlist.map((sym) => (
+              <span key={sym} className="sa-chip">
+                {sym}
+                <button
+                  onClick={() => saveWatchlist(watchlist.filter((x) => x !== sym))}
+                  style={{ background: "none", border: "none", color: "var(--neg)", cursor: "pointer", fontWeight: 800 }}
+                >
+                  ✕
+                </button>
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* NATIVE NEWS */}
+      {tab === "NEWS" && (
+        <div className="sa-card">
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+            <div className="sa-label">Live Auto-Pulse Market Headlines ({newsItems.length})</div>
+            <button onClick={fetchNews} className="sa-btn">{loading ? "LOADING..." : "↻ REFRESH"}</button>
+          </div>
+          {newsItems.map((n: any, idx: number) => (
+            <div key={idx} style={{ padding: "10px 0", borderBottom: "1px solid var(--border)" }}>
+              <div style={{ fontWeight: 700, fontSize: 13 }}>{n.title || n.headline || n.symbol}</div>
+              <div className="sa-sub">{n.source || "NEWS"} {n.summary ? `— ${String(n.summary).slice(0, 180)}` : ""}</div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* NATIVE ALERTS */}
+      {tab === "ALERTS" && (
+        <div className="sa-card">
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+            <div className="sa-label">CIO Approved Alerts ({alerts.length})</div>
+            <button onClick={fetchAlerts} className="sa-btn">↻ REFRESH</button>
+          </div>
+          {alerts.length === 0 ? (
+            <div className="sa-sub">No active CIO alerts right now.</div>
+          ) : (
+            alerts.map((a: any) => (
+              <div key={a.id} style={{ padding: "12px", border: "1px solid var(--border)", borderRadius: 8, marginBottom: 10, background: "var(--card-alt)" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                  <strong className="sa-blue">{a.symbol} — {a.verdict}</strong>
+                  <button onClick={() => dismissAlert(a.id)} className="sa-btn sa-btn-red">DISMISS</button>
+                </div>
+                <div className="sa-sub" style={{ marginTop: 4 }}>CMP: ₹{a.cmp} | Buy: {a.buy_zone} | SL: {a.hard_stop_loss} | Target: {a.target_1y}</div>
+                <div style={{ fontSize: 12, marginTop: 6 }}>{a.catalyst_thesis}</div>
+              </div>
+            ))
+          )}
+        </div>
+      )}
+
+      {/* NATIVE INSTITUTIONAL */}
+      {tab === "INSTITUTIONAL" && (
+        <div>
+          <div className="sa-grid-3" style={{ marginBottom: 14 }}>
+            <div className="sa-card">
+              <div className="sa-label">India VIX</div>
+              <div className="sa-val sa-amber">{instData?.india_vix?.value ?? "—"} ({instData?.india_vix?.regime ?? "NORMAL"})</div>
+            </div>
+            <div className="sa-card">
+              <div className="sa-label">FII Net Cash</div>
+              <div className={`sa-val ${(instData?.fii_dii?.fii_net_cr || 0) >= 0 ? "sa-pos" : "sa-neg"}`}>₹{instData?.fii_dii?.fii_net_cr ?? 0} Cr</div>
+            </div>
+            <div className="sa-card">
+              <div className="sa-label">DII Net Cash</div>
+              <div className={`sa-val ${(instData?.fii_dii?.dii_net_cr || 0) >= 0 ? "sa-pos" : "sa-neg"}`}>₹{instData?.fii_dii?.dii_net_cr ?? 0} Cr</div>
+            </div>
+          </div>
+          <div className="sa-card">
+            <div className="sa-label" style={{ marginBottom: 8 }}>Sector Rotation Matrix</div>
+            <table className="sa-table">
+              <thead>
+                <tr><th>Sector</th><th className="sa-num">1D</th><th className="sa-num">1W</th><th className="sa-num">1M</th><th className="sa-num">3M</th><th className="sa-num">1Y</th></tr>
+              </thead>
+              <tbody>
+                {(instData?.sector_matrix || []).map((s: any) => (
+                  <tr key={s.sector}>
+                    <td><strong>{s.sector}</strong></td>
+                    {["1D", "1W", "1M", "3M", "1Y"].map((k) => (
+                      <td key={k} className={`sa-num ${(s[k] || 0) >= 0 ? "sa-pos" : "sa-neg"}`}>{s[k]}%</td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* [S4] COMPLIANCE */}
+      {tab === "COMPLIANCE" && (
+        <div className="sa-card">
+          <div className="sa-label" style={{ marginBottom: 10 }}>Platform Audit Trail ({auditLogs.length})</div>
           <table className="sa-table">
             <thead><tr><th>Timestamp</th><th>Actor</th><th>Action</th><th>Details</th></tr></thead>
             <tbody>
@@ -599,13 +932,14 @@ export default function SuperAdminPortal() {
         </div>
       )}
 
-      {!embeddedDeskTab && tab === "SYSTEM" && (
+      {/* [S5] SYSTEM */}
+      {tab === "SYSTEM" && (
         <div>
-          <div className="sa-grid-4" style={{ marginBottom: "14px" }}>
+          <div className="sa-grid-4" style={{ marginBottom: 14 }}>
             <div className="sa-card"><div className="sa-label">Gemini / Stage-1 Calls</div><div className="sa-val sa-pos">{apiTelemetry.gemini_calls || 0}</div></div>
             <div className="sa-card"><div className="sa-label">Grok / Stage-2 Calls</div><div className="sa-val sa-blue">{apiTelemetry.grok_calls || 0}</div></div>
             <div className="sa-card"><div className="sa-label">FCM Pushes Sent</div><div className="sa-val sa-amber">{apiTelemetry.fcm_pushes || 0}</div></div>
-            <div className="sa-card"><div className="sa-label">Last Scan</div><div style={{ fontSize: "12px", fontWeight: 700, marginTop: "8px" }}>{apiTelemetry.last_scan_at || "N/A"}</div></div>
+            <div className="sa-card"><div className="sa-label">Last Scan</div><div style={{ fontSize: 12, fontWeight: 700, marginTop: 8 }}>{apiTelemetry.last_scan_at || "N/A"}</div></div>
           </div>
 
           <div className="sa-card">
@@ -617,7 +951,7 @@ export default function SuperAdminPortal() {
                     <td><strong>{c.full_name}</strong><div className="sa-sub">{c.email}</div></td>
                     <td><strong className={c.is_active ? "sa-pos" : "sa-neg"}>{c.is_active ? "ACTIVE" : "SUSPENDED"}</strong></td>
                     <td>{c.trusted_devices_count} device(s)</td>
-                    <td style={{ display: "flex", gap: "8px" }}>
+                    <td style={{ display: "flex", gap: 8 }}>
                       <button onClick={() => toggleClientActive(c.profile_id, !c.is_active)} className="sa-btn">{c.is_active ? "SUSPEND" : "ACTIVATE"}</button>
                       <button onClick={() => unbindDevices(c.profile_id)} className="sa-btn sa-btn-red">UNBIND DEVICES</button>
                     </td>
