@@ -91,6 +91,7 @@ async def super_admin_verify_totp(payload: dict = Body(...)):
         return resp
     raise HTTPException(status_code=401, detail="Invalid or expired 6-digit Authenticator code.")
 
+
 @router.get("/overview")
 async def super_admin_overview(request: Request):
     _require_super_admin(request)
@@ -224,20 +225,32 @@ async def super_admin_overview(request: Request):
 
 
 @router.get("/client/{owner_id}")
-async def super_admin_client_detail(owner_id: str, request: Request):
+async def super_admin_client_detail(owner_id: str, request: Request, profile_id: Optional[str] = None):
     _require_super_admin(request)
     sb = _deps["sb_request"]
     summary = await _deps["get_pms_summary"](owner_id=owner_id)
     meta_rows = await sb("GET", "client_internal_metadata", params={"select": "*", "owner_id": f"eq.{owner_id}"}) or []
-    prof_rows = await sb(
-        "GET",
-        "profiles",
-        params={"select": "id,email,full_name,role,is_active,trusted_devices,last_login_at", "owner_id": f"eq.{owner_id}"},
-    ) or []
+
+    prof_rows = []
+    if profile_id:
+        prof_rows = await sb(
+            "GET",
+            "profiles",
+            params={"select": "id,email,full_name,role,is_active,trusted_devices,last_login_at,owner_id", "id": f"eq.{profile_id}"},
+        ) or []
+    if not prof_rows:
+        prof_rows = await sb(
+            "GET",
+            "profiles",
+            params={"select": "id,email,full_name,role,is_active,trusted_devices,last_login_at,owner_id", "owner_id": f"eq.{owner_id}"},
+        ) or []
+
+    holdings = summary.get("holdings") or summary.get("positions") or []
     return {
         "profile": prof_rows[0] if prof_rows else {},
         "internal_metadata": meta_rows[0] if meta_rows else {},
         "portfolio": summary,
+        "holdings": holdings,
     }
 
 
@@ -351,7 +364,6 @@ async def super_admin_unbind_devices(profile_id: str, request: Request):
     )
     await _log_audit("super-admin", "DEVICE_UNBIND", profile_id, "Unbound all trusted devices (force logout)")
     return {"ok": True, "profile_id": profile_id}
-
 
 
 @router.delete("/model-portfolio/{symbol}")
