@@ -1393,6 +1393,12 @@ async def run_auto_news_pulse(request: Request, force: bool = False):
                 last_dt = datetime.fromisoformat(last_str.replace("Z", "+00:00"))
                 elapsed = (now_utc - last_dt).total_seconds()
                 if elapsed < SYNC_TTL_SECONDS:
+                    if request.query_params.get("cron") == "1" or request.headers.get("User-Agent", "").lower().startswith("cron-job"):
+                        return {
+                            "status": "ok",
+                            "source": "SYNCED_CACHE",
+                            "next_scan_in_seconds": int(SYNC_TTL_SECONDS - elapsed),
+                        }
                     cached_payload = cached_rows[0]["payload"]
                     cached_payload["sync_meta"] = {
                         "source": "SYNCED_CACHE",
@@ -1794,6 +1800,13 @@ async def run_auto_news_pulse(request: Request, force: bool = False):
             pass
 
         result["market_wide_3tier_audit"] = market_wide_audit_log
+        if request.query_params.get("cron") == "1" or request.headers.get("User-Agent", "").lower().startswith("cron-job"):
+            return {
+                "status": "ok",
+                "approved_count": len(approved),
+                "new_alerts": len(newly_inserted_msgs),
+                "timestamp": now_utc.isoformat(),
+            }
         return result
     except Exception as e:
         return {
@@ -2450,8 +2463,12 @@ async def run_cron_scan(authorization: Optional[str] = Header(None)):
     if not cron_secret or authorization != f"Bearer {cron_secret}":
         raise HTTPException(status_code=401, detail="Invalid or missing CRON_SECRET")
     inserted = await aggregate_and_store(settings.OWNER_UUID, NSE_UNIVERSE[:8])
-    return {"status": "ok", "news_inserted": inserted, "timestamp": datetime.now(timezone.utc).isoformat()}
-
+    count = len(inserted) if isinstance(inserted, (list, tuple, set, dict)) else inserted
+    return {
+        "status": "ok",
+        "news_inserted": count,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
 
 
 
