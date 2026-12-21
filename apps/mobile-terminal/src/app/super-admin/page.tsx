@@ -298,47 +298,145 @@ export default function SuperAdminPortal() {
       showToast("Please select a client first.");
       return;
     }
+
     const holdings: any[] = clientDetail.holdings || clientDetail.portfolio?.holdings || [];
+    const tradeHistory: any[] = clientDetail.portfolio?.trade_history || [];
     const summary: any = clientDetail.portfolio?.summary || {};
-    const cName = selectedClient.full_name || selectedClient.email || "Client";
+    const cName = selectedClient.full_name || selectedClient.email || "Portfolio Owner";
     const cEmail = selectedClient.email || "";
-    const today = new Date().toLocaleDateString("en-IN", {
+    const now = new Date();
+    const stmtDate = now.toLocaleString("en-IN", {
       day: "2-digit",
       month: "short",
       year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: true,
     });
+
+    const fmt2 = (v: number) =>
+      `₹${Number(v || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    const fmtSign = (v: number) => `${v >= 0 ? "+" : "-"}${fmt2(Math.abs(v))}`;
 
     const corpus = Number(summary.total_corpus ?? selectedClient.corpus ?? 0);
     const invested = Number(summary.invested_value ?? selectedClient.invested ?? 0);
     const current = Number(summary.current_value ?? selectedClient.current ?? 0);
     const cash = Number(summary.cash_available ?? selectedClient.cash ?? corpus - invested);
     const uPnl = Number(summary.unrealized_pnl ?? selectedClient.pnl ?? current - invested);
-    const uPnlPct = Number(summary.unrealized_pnl_pct ?? selectedClient.pnl_pct ?? 0);
+    const uPnlPct = invested > 0 ? (uPnl / invested) * 100 : 0;
+    const uCapPct = corpus > 0 ? (uPnl / corpus) * 100 : 0;
+    const realizedPnl = Number(summary.realized_pnl ?? 0);
+    const dayPnl = Number(summary.day_pnl ?? holdings.reduce((s, h) => s + Number(h.day_pnl || 0), 0));
+    const dayPnlPct = current > 0 ? (dayPnl / current) * 100 : 0;
+    const deployedPct = corpus > 0 ? Math.round((invested / corpus) * 100) : 0;
 
-    const rowsHtml =
-      holdings.length === 0
-        ? `<tr><td colspan="7" style="text-align:center;color:#64748b;padding:18px;">No open holdings allocated in this account.</td></tr>`
-        : holdings
-            .map((h: any) => {
-              const pnlVal = Number(h.pnl || 0);
-              const pnlPct = Number(h.pnl_pct || 0);
-              const color = pnlVal >= 0 ? "#059669" : "#dc2626";
+    // Average holding days
+    const daysList = holdings.map((h) => {
+      const d = h.opened_at || h.trade_date;
+      if (!d) return 30;
+      const diff = Math.max(1, Math.round((now.getTime() - new Date(d).getTime()) / 86400000));
+      return diff;
+    });
+    const avgDays = daysList.length ? Math.round(daysList.reduce((a, b) => a + b, 0) / daysList.length) : 0;
+
+    // Tax & Charges Simulation (FY 2026-27: STCG 20% + 4% Cess, LTCG 12.5% above 1.25L + 4% Cess)
+    let totalCharges = 0;
+    let totalStcg = 0;
+    let totalLtcg = 0;
+    const taxRows = holdings.map((h) => {
+      const opened = h.opened_at || h.trade_date;
+      const heldDays = opened ? Math.max(1, Math.round((now.getTime() - new Date(opened).getTime()) / 86400000)) : 30;
+      const isLtcg = heldDays >= 365;
+      const grossPnl = Number(h.pnl || 0);
+      const val = Number(h.current_value || 0);
+      const estCharges = Math.round((val * 0.002 + 15.93) * 100) / 100;
+      totalCharges += estCharges;
+      if (isLtcg) totalLtcg += grossPnl;
+      else totalStcg += grossPnl;
+      const standaloneTax =
+        grossPnl > 0 ? grossPnl * (isLtcg ? 0.13 : 0.208) : 0;
+      const netPnl = grossPnl - estCharges - standaloneTax;
+      return {
+        symbol: h.symbol,
+        heldDays,
+        gainClass: isLtcg ? "LTCG (12.5%)" : "STCG (20%)",
+        grossPnl,
+        estCharges,
+        standaloneTax,
+        netPnl,
+      };
+    });
+
+    const netSettledPnl = uPnl + realizedPnl;
+    const taxableStcg = Math.max(0, totalStcg + Math.min(0, realizedPnl));
+    const taxableLtcg = Math.max(0, totalLtcg - 125000);
+    const estTotalTax = (taxableStcg * 0.2 + taxableLtcg * 0.125) * 1.04;
+    const finalNetInHand = netSettledPnl - totalCharges - estTotalTax;
+
+    const realizedGain = tradeHistory.reduce((s, t) => s + (Number(t.realized_pnl || 0) > 0 ? Number(t.realized_pnl) : 0), 0);
+    const realizedLoss = tradeHistory.reduce((s, t) => s + (Number(t.realized_pnl || 0) < 0 ? Number(t.realized_pnl) : 0), 0);
+
+    const activeRowsHtml = holdings
+      .map((h) => {
+        const entryDate = (h.opened_at || h.trade_date || "").toString().slice(0, 10) || "—";
+        const wt = corpus > 0 ? ((Number(h.current_value || 0) / corpus) * 100).toFixed(1) : "0.0";
+        const pnl = Number(h.pnl || 0);
+        const pnlPct = Number(h.pnl_pct || 0);
+        const dPnl = Number(h.day_pnl || 0);
+        const pCol = pnl >= 0 ? "#059669" : "#dc2626";
+        const dCol = dPnl >= 0 ? "#059669" : "#dc2626";
+        return `
+          <tr>
+            <td>${entryDate}</td>
+            <td><strong>${h.symbol}</strong><div style="font-size:9px;color:#64748b;">${(h.thesis_note || "NSE").slice(0, 32)}</div></td>
+            <td class="num">${h.quantity}</td>
+            <td class="num">${fmt2(h.avg_buy_price)}</td>
+            <td class="num">${fmt2(h.cmp || h.avg_buy_price)}</td>
+            <td class="num">${fmt2(h.invested_value)}</td>
+            <td class="num">${fmt2(h.current_value)}</td>
+            <td class="num">${wt}%</td>
+            <td class="num" style="color:${pCol};font-weight:700;">${fmtSign(pnl)}<br/><span style="font-size:9px;">(${pnlPct >= 0 ? "+" : ""}${pnlPct.toFixed(2)}%)</span></td>
+            <td class="num" style="color:${dCol};font-weight:700;">${fmtSign(dPnl)}</td>
+          </tr>`;
+      })
+      .join("");
+
+    const ledgerRowsHtml =
+      tradeHistory.length === 0
+        ? `<tr><td colspan="7" style="text-align:center;color:#64748b;padding:12px;">No trade executions recorded yet.</td></tr>`
+        : tradeHistory
+            .map((t) => {
+              const rp = Number(t.realized_pnl || 0);
+              const col = rp < 0 ? "#dc2626" : rp > 0 ? "#059669" : "#475569";
               return `
                 <tr>
-                  <td><strong>${h.symbol}</strong></td>
-                  <td style="text-align:right;">${h.quantity}</td>
-                  <td style="text-align:right;">₹${Number(h.avg_buy_price || 0).toFixed(2)}</td>
-                  <td style="text-align:right;">₹${Number(h.cmp || h.avg_buy_price || 0).toFixed(2)}</td>
-                  <td style="text-align:right;">${fmtInr(h.invested_value)}</td>
-                  <td style="text-align:right;">${fmtInr(h.current_value)}</td>
-                  <td style="text-align:right;color:${color};font-weight:700;">
-                    ${pnlVal >= 0 ? "+" : ""}${fmtInr(pnlVal)} (${pnlPct >= 0 ? "+" : ""}${pnlPct.toFixed(2)}%)
-                  </td>
+                  <td>${(t.trade_date || t.executed_at || "").toString().slice(0, 10) || "—"}</td>
+                  <td><strong>${t.symbol}</strong></td>
+                  <td>${t.action || t.trade_type || "TRADE"}</td>
+                  <td class="num">${t.qty_sold ?? t.quantity ?? 0}</td>
+                  <td class="num">${fmt2(t.avg_buy_price)}</td>
+                  <td class="num">${fmt2(t.sell_price ?? t.avg_buy_price)}</td>
+                  <td class="num" style="color:${col};font-weight:700;">${fmtSign(rp)}</td>
                 </tr>`;
             })
             .join("");
 
-    const win = window.open("", "_blank", "width=950,height=720");
+    const taxRowsHtml = taxRows
+      .map(
+        (r) => `
+          <tr>
+            <td><strong>${r.symbol}</strong></td>
+            <td class="num">${r.heldDays}d</td>
+            <td>${r.gainClass}</td>
+            <td class="num" style="color:${r.grossPnl >= 0 ? "#059669" : "#dc2626"};font-weight:700;">${fmtSign(r.grossPnl)}</td>
+            <td class="num" style="color:#dc2626;">-${fmt2(r.estCharges)}</td>
+            <td class="num" style="color:#dc2626;">-${fmt2(r.standaloneTax)}</td>
+            <td class="num" style="color:${r.netPnl >= 0 ? "#059669" : "#dc2626"};font-weight:700;">${fmtSign(r.netPnl)}</td>
+          </tr>`
+      )
+      .join("");
+
+    const win = window.open("", "_blank", "width=1050,height=800");
     if (!win) {
       showToast("Popup blocked. Allow popups to download PDF.");
       return;
@@ -348,65 +446,176 @@ export default function SuperAdminPortal() {
       <!DOCTYPE html>
       <html>
       <head>
-        <title>Cha-AI Portfolio Statement — ${cName}</title>
+        <title>Cha-AI PMS Tech — P&L, Analytics & Tax Statement (${cName})</title>
         <style>
-          body { font-family: ui-sans-serif, system-ui, sans-serif; color: #0f172a; margin: 32px; }
-          .hdr { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #059669; padding-bottom: 14px; margin-bottom: 20px; }
-          .brand { font-size: 20px; font-weight: 800; color: #059669; }
-          .sub { font-size: 12px; color: #475569; margin-top: 3px; }
-          .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 22px; }
-          .box { border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px; background: #f8fafc; }
-          .lbl { font-size: 10px; color: #64748b; text-transform: uppercase; font-weight: 700; }
-          .val { font-size: 16px; font-weight: 800; margin-top: 4px; }
-          table { width: 100%; border-collapse: collapse; font-size: 12px; }
-          th { text-align: left; background: #f1f5f9; padding: 9px 10px; border-bottom: 1px solid #cbd5e1; font-size: 10px; text-transform: uppercase; color: #475569; }
-          td { padding: 9px 10px; border-bottom: 1px solid #e2e8f0; }
-          .footer { margin-top: 28px; font-size: 11px; color: #64748b; border-top: 1px solid #e2e8f0; padding-top: 10px; }
-          @media print { .no-print { display: none; } body { margin: 16px; } }
+          body { font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; color: #0f172a; margin: 22px 26px; font-size: 11px; }
+          .hdr { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0f172a; padding-bottom: 10px; margin-bottom: 14px; }
+          .brand { font-size: 18px; font-weight: 900; color: #0f172a; letter-spacing: 0.02em; }
+          .tag { font-size: 9px; font-weight: 800; color: #059669; letter-spacing: 0.12em; text-transform: uppercase; margin-top: 2px; }
+          .sub { font-size: 10px; color: #475569; margin-top: 2px; }
+          .kpi-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; margin-bottom: 14px; }
+          .kpi { border: 1px solid #cbd5e1; border-radius: 6px; padding: 8px 9px; background: #f8fafc; }
+          .kpi .lbl { font-size: 8.5px; color: #64748b; font-weight: 800; text-transform: uppercase; }
+          .kpi .val { font-size: 13px; font-weight: 900; margin-top: 3px; }
+          .kpi .note { font-size: 8.5px; color: #475569; margin-top: 2px; }
+          .sec-hdr { font-size: 11px; font-weight: 900; text-transform: uppercase; color: #0f172a; margin: 14px 0 6px; display: flex; justify-content: space-between; border-left: 3px solid #059669; padding-left: 7px; }
+          table { width: 100%; border-collapse: collapse; font-size: 9.5px; margin-bottom: 10px; }
+          th { background: #0f172a; color: #fff; padding: 6px 6px; text-align: left; font-size: 8.5px; text-transform: uppercase; }
+          td { padding: 5.5px 6px; border-bottom: 1px solid #e2e8f0; vertical-align: top; }
+          .num { text-align: right; }
+          .tot-row td { background: #f1f5f9; font-weight: 800; border-top: 1.5px solid #0f172a; }
+          .tax-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 8px 0 10px; }
+          .footer { margin-top: 16px; font-size: 9px; color: #64748b; border-top: 1px solid #cbd5e1; padding-top: 8px; display: flex; justify-content: space-between; }
+          @media print { .no-print { display: none; } body { margin: 12px; } }
         </style>
       </head>
       <body>
-        <div class="no-print" style="margin-bottom:14px;text-align:right;">
-          <button onclick="window.print()" style="background:#059669;color:#fff;border:none;padding:8px 16px;border-radius:6px;font-weight:700;cursor:pointer;">
+        <div class="no-print" style="margin-bottom:10px;text-align:right;">
+          <button onclick="window.print()" style="background:#059669;color:#fff;border:none;padding:7px 14px;border-radius:6px;font-weight:700;cursor:pointer;">
             🖨️ Print / Save as PDF
           </button>
         </div>
+
         <div class="hdr">
           <div>
-            <div class="brand">CHA-AI PMS // PORTFOLIO STATEMENT</div>
-            <div class="sub">Client: <strong>${cName}</strong> (${cEmail})</div>
+            <div class="brand">CHA-AI PMS TECH</div>
+            <div class="tag">AS SIMPLE AS A CUP OF TEA</div>
+            <div class="sub">Official Portfolio Valuation, Benchmark Alpha &amp; Post-Tax P&amp;L Statement</div>
           </div>
           <div style="text-align:right;">
-            <div class="sub">Statement Date: <strong>${today}</strong></div>
-            <div class="sub">KYC: ${metaForm.kyc_status || selectedClient.kyc_status || "PENDING"} | Risk: ${metaForm.risk_appetite || selectedClient.risk_appetite || "MODERATE"}</div>
+            <div class="sub"><strong>Account:</strong> ${cName} (${cEmail})</div>
+            <div class="sub"><strong>Statement Date:</strong> ${stmtDate} IST</div>
+            <div class="sub">Avg Holding: ~${avgDays} days | Positions: ${holdings.length} | KYC: ${metaForm.kyc_status || selectedClient.kyc_status || "PENDING"}</div>
           </div>
         </div>
 
-        <div class="grid">
-          <div class="box"><div class="lbl">Total Corpus (AUM)</div><div class="val">${fmtInr(corpus)}</div></div>
-          <div class="box"><div class="lbl">Deployed Capital</div><div class="val">${fmtInr(invested)}</div></div>
-          <div class="box"><div class="lbl">Available Cash</div><div class="val">${fmtInr(cash)}</div></div>
-          <div class="box"><div class="lbl">Unrealized P&amp;L</div><div class="val" style="color:${uPnl >= 0 ? "#059669" : "#dc2626"};">${uPnl >= 0 ? "+" : ""}${fmtInr(uPnl)} (${uPnlPct >= 0 ? "+" : ""}${uPnlPct.toFixed(2)}%)</div></div>
+        <div class="kpi-grid">
+          <div class="kpi">
+            <div class="lbl">Total Corpus (AUM)</div>
+            <div class="val">${fmt2(corpus)}</div>
+            <div class="note">Deployed: ${deployedPct}% | Cash: ${fmt2(cash)}</div>
+          </div>
+          <div class="kpi">
+            <div class="lbl">Current Value</div>
+            <div class="val">${fmt2(current)}</div>
+            <div class="note">Cost Basis: ${fmt2(invested)}</div>
+          </div>
+          <div class="kpi">
+            <div class="lbl">Unrealized (Open) P&amp;L</div>
+            <div class="val" style="color:${uPnl >= 0 ? "#059669" : "#dc2626"};">${fmtSign(uPnl)}</div>
+            <div class="note">Dep: ${uPnlPct >= 0 ? "+" : ""}${uPnlPct.toFixed(2)}% | Cap: ${uCapPct >= 0 ? "+" : ""}${uCapPct.toFixed(2)}%</div>
+          </div>
+          <div class="kpi">
+            <div class="lbl">Realized (Booked) P&amp;L</div>
+            <div class="val" style="color:${realizedPnl >= 0 ? "#059669" : "#dc2626"};">${fmtSign(realizedPnl)}</div>
+            <div class="note">1D: ${fmtSign(dayPnl)} (${dayPnlPct.toFixed(2)}%)</div>
+          </div>
+          <div class="kpi">
+            <div class="lbl">Post-Tax Net In-Hand</div>
+            <div class="val" style="color:${finalNetInHand >= 0 ? "#059669" : "#dc2626"};">${fmtSign(finalNetInHand)}</div>
+            <div class="note">After Set-Off, Tax &amp; Charges</div>
+          </div>
+          <div class="kpi">
+            <div class="lbl">Risk / Return Profile</div>
+            <div class="val" style="color:#0284c7;">${uPnlPct >= 0 ? "+" : ""}${uPnlPct.toFixed(2)}%</div>
+            <div class="note">${metaForm.risk_appetite || selectedClient.risk_appetite || "GROWTH"}</div>
+          </div>
         </div>
 
-        <h3 style="font-size:13px;text-transform:uppercase;color:#334155;margin:0 0 8px 0;">Open Equity Holdings (${holdings.length})</h3>
+        <div class="sec-hdr">
+          <span>1. ACTIVE PORTFOLIO HOLDINGS (${holdings.length})</span>
+          <span style="font-weight:600;color:#64748b;font-size:9px;">Mark-to-Market Live NSE Valuation</span>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th>Entry Date</th>
+              <th>Instrument / Sector</th>
+              <th class="num">Qty</th>
+              <th class="num">Avg Buy</th>
+              <th class="num">Live CMP</th>
+              <th class="num">Invested</th>
+              <th class="num">Market Value</th>
+              <th class="num">Wt %</th>
+              <th class="num">Unrealized P&amp;L</th>
+              <th class="num">1D P&amp;L</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${activeRowsHtml}
+            <tr class="tot-row">
+              <td colspan="5">TOTAL ACTIVE PORTFOLIO</td>
+              <td class="num">${fmt2(invested)}</td>
+              <td class="num">${fmt2(current)}</td>
+              <td class="num">${deployedPct}%</td>
+              <td class="num" style="color:${uPnl >= 0 ? "#059669" : "#dc2626"};">${fmtSign(uPnl)}</td>
+              <td class="num" style="color:${dayPnl >= 0 ? "#059669" : "#dc2626"};">${fmtSign(dayPnl)}</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <div class="sec-hdr">
+          <span>2. REALIZED PROFIT &amp; LOSS EXECUTION LEDGER (${tradeHistory.length})</span>
+          <span style="font-weight:600;color:#64748b;font-size:9px;">Gain: ${fmtSign(realizedGain)} | Loss: ${fmtSign(realizedLoss)}</span>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th>Execution Date</th>
+              <th>Symbol</th>
+              <th>Action</th>
+              <th class="num">Qty</th>
+              <th class="num">Avg Cost</th>
+              <th class="num">Exit / Price</th>
+              <th class="num">Realized P&amp;L</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${ledgerRowsHtml}
+            <tr class="tot-row">
+              <td colspan="6">NET BOOKED REALIZED P&amp;L</td>
+              <td class="num" style="color:${realizedPnl >= 0 ? "#059669" : "#dc2626"};">${fmtSign(realizedPnl)}</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <div class="sec-hdr">
+          <span>3. TAX &amp; BROKERAGE EXIT SIMULATION (FY 2026-27 INDIAN TAX LAWS)</span>
+          <span style="font-weight:600;color:#64748b;font-size:9px;">STCG 20% + 4% Cess | LTCG 12.5% above ₹1.25L + 4% Cess</span>
+        </div>
+        <div class="tax-grid">
+          <div class="kpi"><div class="lbl">Gross Settled P&amp;L</div><div class="val">${fmtSign(netSettledPnl)}</div></div>
+          <div class="kpi"><div class="lbl">Est. Statutory &amp; DP Charges</div><div class="val" style="color:#dc2626;">-${fmt2(totalCharges)}</div></div>
+          <div class="kpi"><div class="lbl">Est. Tax (Post Set-Off)</div><div class="val" style="color:#dc2626;">-${fmt2(estTotalTax)}</div></div>
+          <div class="kpi"><div class="lbl">Final Net In-Hand Profit</div><div class="val" style="color:${finalNetInHand >= 0 ? "#059669" : "#dc2626"};">${fmtSign(finalNetInHand)}</div></div>
+        </div>
         <table>
           <thead>
             <tr>
               <th>Symbol</th>
-              <th style="text-align:right;">Qty</th>
-              <th style="text-align:right;">Avg Buy</th>
-              <th style="text-align:right;">CMP</th>
-              <th style="text-align:right;">Invested</th>
-              <th style="text-align:right;">Current</th>
-              <th style="text-align:right;">P&amp;L (₹ / %)</th>
+              <th class="num">Held</th>
+              <th>Gain Class</th>
+              <th class="num">Gross P&amp;L</th>
+              <th class="num">Est. Charges</th>
+              <th class="num">Standalone Tax</th>
+              <th class="num">Net P&amp;L (After Tax)</th>
             </tr>
           </thead>
-          <tbody>${rowsHtml}</tbody>
+          <tbody>
+            ${taxRowsHtml}
+            <tr class="tot-row">
+              <td colspan="3">COLLECTIVE SETTLED</td>
+              <td class="num">${fmtSign(netSettledPnl)}</td>
+              <td class="num" style="color:#dc2626;">-${fmt2(totalCharges)}</td>
+              <td class="num" style="color:#dc2626;">-${fmt2(estTotalTax)}</td>
+              <td class="num" style="color:${finalNetInHand >= 0 ? "#059669" : "#dc2626"};">${fmtSign(finalNetInHand)}</td>
+            </tr>
+          </tbody>
         </table>
 
         <div class="footer">
-          Generated from Cha-AI Super Admin Portal • All valuations are indicative based on latest available NSE market prices.
+          <span>Generated by Cha-AI PMS Tech Quantitative Workstation</span>
+          <span>*Tax estimate assumes 0 delivery brokerage &amp; FY 2026-27 resident individual rates. Verify with a CA before ITR filing.</span>
         </div>
         <script>setTimeout(() => { window.print(); }, 450);</script>
       </body>
