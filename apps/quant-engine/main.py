@@ -3259,4 +3259,14 @@ async def resolve_rule_proposal(proposal_id: str, req: RuleProposalActionRequest
     )
 
     return {"status": "APPROVED_AND_APPLIED", "proposal_id": proposal_id}
+from super_admin import router as super_admin_router, init_super_admin_deps
 
+init_super_admin_deps(
+    sb_request_fn=_sb_request,
+    is_admin_auth_fn=_is_admin_authenticated,
+    make_session_token_fn=_make_session_token,
+    get_pms_summary_fn=get_pms_summary,
+    totp_secret=ADMIN_TOTP_SECRET,
+    api_burn_stats=API_BURN_STATS,
+)
+app.include_router(super_admin_router)
