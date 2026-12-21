@@ -30,11 +30,18 @@ def init_super_admin_deps(
 
 
 def _require_super_admin(request: Request):
-    if not _deps["is_admin_authenticated"](request):
-        raise HTTPException(
-            status_code=401,
-            detail="2FA Session Expired. Please verify TOTP first.",
-        )
+    # Accept either cookie (same-site) OR Authorization Bearer token (cross-site Pages/APK)
+    auth_header = request.headers.get("Authorization", "")
+    if auth_header.startswith("Bearer "):
+        token = auth_header.replace("Bearer ", "").strip()
+        if token == _deps["make_session_token"]():
+            return
+    if _deps["is_admin_authenticated"](request):
+        return
+    raise HTTPException(
+        status_code=401,
+        detail="2FA Session Expired. Please verify TOTP first.",
+    )
 
 
 async def _log_audit(
@@ -66,23 +73,23 @@ async def super_admin_verify_totp(payload: dict = Body(...)):
     code = str(payload.get("code") or "").strip()
     totp = pyotp.TOTP(_deps["totp_secret"])
     if code and totp.verify(code, valid_window=2):
+        token = _deps["make_session_token"]()
         resp = HTMLResponse(
-            content=json.dumps({"authenticated": True, "role": "SUPER_ADMIN"}),
+            content=json.dumps({"authenticated": True, "role": "SUPER_ADMIN", "token": token}),
             media_type="application/json",
             status_code=200,
         )
         resp.set_cookie(
             key="cha_admin_session",
-            value=_deps["make_session_token"](),
+            value=token,
             httponly=True,
             secure=True,
-            samesite="lax",
+            samesite="none",
             max_age=43200,
         )
         await _log_audit("super-admin", "LOGIN", "", "Super Admin 2FA TOTP Login Verified")
         return resp
     raise HTTPException(status_code=401, detail="Invalid or expired 6-digit Authenticator code.")
-
 
 @router.get("/overview")
 async def super_admin_overview(request: Request):
