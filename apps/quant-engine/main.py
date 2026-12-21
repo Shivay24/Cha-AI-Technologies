@@ -47,8 +47,13 @@ app = FastAPI(title="Cha-AI PMS Tech Engine", version="3.1.0")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=False,
+    allow_origins=[
+        "https://cha-ai-technologies.pages.dev",
+        "http://localhost:3000",
+        "https://localhost",
+        "capacitor://localhost",
+    ],
+    allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
