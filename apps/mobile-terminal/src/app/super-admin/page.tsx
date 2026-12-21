@@ -339,7 +339,7 @@ export default function SuperAdminPortal() {
             ⚡ MY PERSONAL TERMINAL →
           </a>
         </div>
-
+       </div>
       <div className="sa-tabs">
         {(
           [
