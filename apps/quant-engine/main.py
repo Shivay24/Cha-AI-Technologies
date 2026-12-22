@@ -3434,3 +3434,7 @@ async def generate_alert_ai_summary(symbol: str, payload: dict = Body(default={}
         "articles_used": len(articles),
     }
 app.include_router(super_admin_router)
+from smart_money import router as smart_money_router, init_smart_money_deps
+
+init_smart_money_deps(sb_request_fn=_sb_request)
+app.include_router(smart_money_router)
