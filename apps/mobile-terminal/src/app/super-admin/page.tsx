@@ -12,6 +12,7 @@ type AdminTab =
   | "SEARCH"
   | "RESEARCH"
   | "SCREENER"
+  | "SMART_MONEY"
   | "WATCHLIST"
   | "NEWS"
   | "ALERTS"
@@ -27,13 +28,20 @@ export default function SuperAdminPortal() {
   const [editSl, setEditSl] = useState("");
   const [editTgt, setEditTgt] = useState("");
 
-  // Alerts Modal State (AI Summary & Full News)
+  // Alerts Modal State (AI Summary, Full News & Check MF)
   const [alertModal, setAlertModal] = useState<{
-    type: "SUMMARY" | "NEWS";
+    type: "SUMMARY" | "NEWS" | "MF_CHECK";
     symbol: string;
     loading: boolean;
     data: any;
   } | null>(null);
+
+  // Smart Money (MF Overlap + Volatility) States
+  const [smOverlap, setSmOverlap] = useState<any[]>([]);
+  const [smCategory, setSmCategory] = useState("ALL");
+  const [smStyle, setSmStyle] = useState("ALL");
+  const [smWithVol, setSmWithVol] = useState(true);
+  const [smLoading, setSmLoading] = useState(false);
 
   const [authed, setAuthed] = useState(false);
   const [checking, setChecking] = useState(true);
@@ -219,6 +227,47 @@ export default function SuperAdminPortal() {
     setLoading(false);
   }, []);
 
+  const fetchSmartMoneyOverlap = useCallback(
+    async (cat = smCategory, sty = smStyle, vol = smWithVol) => {
+      setSmLoading(true);
+      try {
+        const qs = new URLSearchParams({
+          category: cat,
+          style: sty,
+          with_volatility: vol ? "true" : "false",
+        });
+        const res = await fetch(`${ENGINE_URL}/smart-money/overlap?${qs.toString()}`);
+        if (res.ok) {
+          const d = await res.json();
+          setSmOverlap(d.overlap || []);
+        } else {
+          showToast("Smart Money API error.");
+        }
+      } catch {
+        showToast("Unable to reach Smart Money endpoint.");
+      }
+      setSmLoading(false);
+    },
+    [smCategory, smStyle, smWithVol]
+  );
+
+  const seedDefaultFunds = async () => {
+    try {
+      const res = await fetch(`${ENGINE_URL}/smart-money/funds/seed-defaults`, {
+        method: "POST",
+      });
+      if (res.ok) {
+        const d = await res.json();
+        showToast(`Seeded ${d.seeded_count || 15} default MF funds.`);
+        fetchSmartMoneyOverlap();
+      } else {
+        showToast("Failed to seed default funds.");
+      }
+    } catch {
+      showToast("Error seeding funds.");
+    }
+  };
+
   const fetchWatchlist = useCallback(async () => {
     try {
       const res = await fetch(`${ENGINE_URL}/watchlist`);
@@ -281,6 +330,7 @@ export default function SuperAdminPortal() {
     if (tab === "RESEARCH") fetchModelTargets();
     if (tab === "COMPLIANCE") fetchAuditLogs();
     if (tab === "SCREENER" && screenerData.length === 0) fetchScreener();
+    if (tab === "SMART_MONEY" && smOverlap.length === 0) fetchSmartMoneyOverlap();
     if (tab === "WATCHLIST") fetchWatchlist();
     if (tab === "NEWS" && newsItems.length === 0) fetchNews();
     if (tab === "ALERTS") fetchAlerts();
@@ -291,11 +341,13 @@ export default function SuperAdminPortal() {
     fetchModelTargets,
     fetchAuditLogs,
     fetchScreener,
+    fetchSmartMoneyOverlap,
     fetchWatchlist,
     fetchNews,
     fetchAlerts,
     fetchInstitutional,
     screenerData.length,
+    smOverlap.length,
     newsItems.length,
     instData,
   ]);
@@ -413,7 +465,7 @@ export default function SuperAdminPortal() {
     }
   };
 
-  // --- Alert AI Summary & Full News Handlers ---
+  // --- Alert AI Summary, Full News & Check MF Handlers ---
   const openAlertSummary = async (alert: any) => {
     setAlertModal({ type: "SUMMARY", symbol: alert.symbol, loading: true, data: null });
     try {
@@ -452,6 +504,22 @@ export default function SuperAdminPortal() {
       });
     } catch {
       setAlertModal({ type: "NEWS", symbol, loading: false, data: [] });
+    }
+  };
+
+  const openAlertMfCheck = async (symbol: string) => {
+    setAlertModal({ type: "MF_CHECK", symbol, loading: true, data: null });
+    try {
+      const res = await fetch(`${ENGINE_URL}/smart-money/check/${symbol}`);
+      const data = await res.json();
+      setAlertModal({
+        type: "MF_CHECK",
+        symbol,
+        loading: false,
+        data,
+      });
+    } catch {
+      setAlertModal({ type: "MF_CHECK", symbol, loading: false, data: { fund_count: 0, funds: [] } });
     }
   };
 
@@ -732,6 +800,13 @@ export default function SuperAdminPortal() {
   const periods = ["1W", "1M", "3M", "6M", "1Y", "3Y"];
   const selectedHoldings = clientDetail?.holdings || clientDetail?.portfolio?.holdings || [];
 
+  const volTagColor = (tag?: string) => {
+    if (tag === "CALM_COMPOUNDER") return "sa-pos";
+    if (tag === "MODERATE_SWING") return "sa-amber";
+    if (tag === "HIGH_BETA_WILD") return "sa-neg";
+    return "sa-sub";
+  };
+
   return (
     <div className="sa-root">
       <style>{styles}</style>
@@ -753,7 +828,7 @@ export default function SuperAdminPortal() {
           />
           <div>
             <div className="sa-brand">CHA-AI SUPER ADMIN // INSTITUTIONAL COMMAND</div>
-            <div className="sa-sub">Native Multi-Client Governance, Research Desk, Screener &amp; Alerts</div>
+            <div className="sa-sub">Native Multi-Client Governance, Research Desk, Screener, Smart Money &amp; Alerts</div>
           </div>
         </a>
         <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
@@ -775,6 +850,7 @@ export default function SuperAdminPortal() {
             ["SEARCH", "SEARCH"],
             ["RESEARCH", "RESEARCH DESK"],
             ["SCREENER", "SCREENER"],
+            ["SMART_MONEY", "SMART MONEY"],
             ["WATCHLIST", "WATCHLIST"],
             ["NEWS", "NEWS"],
             ["ALERTS", `ALERTS (${alerts.length})`],
@@ -1302,6 +1378,142 @@ export default function SuperAdminPortal() {
         </div>
       )}
 
+      {/* SMART MONEY OVERLAP & VOLATILITY TAB */}
+      {tab === "SMART_MONEY" && (
+        <div>
+          <div className="sa-card">
+            <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
+              <div>
+                <div className="sa-label">Mutual Fund / Smart Money Overlap &amp; Volatility Desk</div>
+                <div className="sa-sub">Tri-Style Confluence (Growth / Momentum / Value) + 14D ATR &amp; Drawdown</div>
+              </div>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                <select
+                  className="sa-input"
+                  style={{ width: 130 }}
+                  value={smCategory}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setSmCategory(v);
+                    fetchSmartMoneyOverlap(v, smStyle, smWithVol);
+                  }}
+                >
+                  <option value="ALL">All Caps</option>
+                  <option value="MIDCAP">Mid Cap</option>
+                  <option value="SMALLCAP">Small Cap</option>
+                  <option value="SIF">SIF</option>
+                </select>
+                <select
+                  className="sa-input"
+                  style={{ width: 130 }}
+                  value={smStyle}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setSmStyle(v);
+                    fetchSmartMoneyOverlap(smCategory, v, smWithVol);
+                  }}
+                >
+                  <option value="ALL">All Styles</option>
+                  <option value="GROWTH">Growth</option>
+                  <option value="MOMENTUM">Momentum</option>
+                  <option value="VALUE">Value</option>
+                </select>
+                <label style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 11, fontWeight: 700 }}>
+                  <input
+                    type="checkbox"
+                    checked={smWithVol}
+                    onChange={(e) => {
+                      const v = e.target.checked;
+                      setSmWithVol(v);
+                      fetchSmartMoneyOverlap(smCategory, smStyle, v);
+                    }}
+                  />
+                  Volatility
+                </label>
+                <button onClick={seedDefaultFunds} className="sa-btn sa-btn-blue">
+                  Seed 15 Funds
+                </button>
+                <button onClick={() => fetchSmartMoneyOverlap()} className="sa-btn sa-btn-accent">
+                  {smLoading ? "LOADING..." : "↻ REFRESH"}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="sa-card">
+            {smOverlap.length === 0 ? (
+              <div className="sa-sub" style={{ padding: "12px 0" }}>
+                No MF holdings uploaded yet. Click <strong>Seed 15 Funds</strong> to register the default Mid-Cap &amp; Small-Cap funds, then POST holdings to <code>/smart-money/holdings/upsert</code>.
+              </div>
+            ) : (
+              <table className="sa-table">
+                <thead>
+                  <tr>
+                    <th>Symbol</th>
+                    <th className="sa-num">Funds</th>
+                    <th className="sa-num">G / M / V</th>
+                    <th className="sa-num">Avg Wt %</th>
+                    <th>Conviction</th>
+                    <th className="sa-num">ATR % (14D)</th>
+                    <th className="sa-num">Ann Vol / DD</th>
+                    <th>Vol Tag</th>
+                    <th>Check</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {smOverlap.map((row: any) => {
+                    const v = row.volatility || {};
+                    return (
+                      <tr key={row.symbol}>
+                        <td><strong className="sa-blue">{row.symbol}</strong></td>
+                        <td className="sa-num"><strong>{row.fund_count}</strong></td>
+                        <td className="sa-num">
+                          <span className="sa-pos">{row.growth_count}</span> /{" "}
+                          <span className="sa-blue">{row.momentum_count}</span> /{" "}
+                          <span className="sa-amber">{row.value_count}</span>
+                        </td>
+                        <td className="sa-num">{row.avg_weight_pct}%</td>
+                        <td>
+                          <span
+                            className={
+                              row.conviction_badge === "TRI_STYLE_HIGH_CONVICTION"
+                                ? "sa-pos"
+                                : row.conviction_badge === "CROWDED_TRADE"
+                                ? "sa-neg"
+                                : "sa-amber"
+                            }
+                            style={{ fontWeight: 700, fontSize: 11 }}
+                          >
+                            {row.conviction_badge}
+                          </span>
+                        </td>
+                        <td className="sa-num">{v.atr_pct_14d != null ? `${v.atr_pct_14d}%` : "—"}</td>
+                        <td className="sa-num">
+                          {v.annual_vol_pct != null ? `${v.annual_vol_pct}%` : "—"} /{" "}
+                          {v.max_drawdown_1y_pct != null ? `${v.max_drawdown_1y_pct}%` : "—"}
+                        </td>
+                        <td className={volTagColor(v.vol_tag)} style={{ fontWeight: 700, fontSize: 11 }}>
+                          {v.vol_tag || "—"}
+                        </td>
+                        <td>
+                          <button
+                            onClick={() => openAlertMfCheck(row.symbol)}
+                            className="sa-btn"
+                            style={{ padding: "4px 8px", fontSize: 10 }}
+                          >
+                            Details
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* NATIVE WATCHLIST */}
       {tab === "WATCHLIST" && (
         <div className="sa-card">
@@ -1351,7 +1563,7 @@ export default function SuperAdminPortal() {
         </div>
       )}
 
-      {/* NATIVE ALERTS (with AI Summary & Full News buttons) */}
+      {/* NATIVE ALERTS (with AI Summary, Full News & Check MF buttons) */}
       {tab === "ALERTS" && (
         <div className="sa-card">
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
@@ -1368,6 +1580,9 @@ export default function SuperAdminPortal() {
                   <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                     <button onClick={() => openAlertSummary(a)} className="sa-btn sa-btn-accent" style={{ padding: "4px 9px", fontSize: 10 }}>
                       AI Summary
+                    </button>
+                    <button onClick={() => openAlertMfCheck(a.symbol)} className="sa-btn sa-btn-amber" style={{ padding: "4px 9px", fontSize: 10 }}>
+                      Check MF
                     </button>
                     <button onClick={() => openAlertFullNews(a.symbol)} className="sa-btn sa-btn-blue" style={{ padding: "4px 9px", fontSize: 10 }}>
                       Full News
@@ -1540,20 +1755,25 @@ export default function SuperAdminPortal() {
         </div>
       )}
 
-      {/* MODAL 2: Alert AI Summary & Full News */}
+      {/* MODAL 2: Alert AI Summary, Full News & Check MF */}
       {alertModal && (
         <div className="sa-modal-backdrop" onClick={() => setAlertModal(null)}>
-          <div className="sa-modal" style={{ maxWidth: 560 }} onClick={(e) => e.stopPropagation()}>
+          <div className="sa-modal" style={{ maxWidth: 580 }} onClick={(e) => e.stopPropagation()}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", borderBottom: "1px solid var(--border)", paddingBottom: 10, marginBottom: 12 }}>
               <strong style={{ fontSize: 15 }}>
-                {alertModal.symbol} — {alertModal.type === "SUMMARY" ? "AI Research Summary" : "Full News Feed"}
+                {alertModal.symbol} —{" "}
+                {alertModal.type === "SUMMARY"
+                  ? "AI Research Summary"
+                  : alertModal.type === "MF_CHECK"
+                  ? "Smart Money MF Overlap & Volatility"
+                  : "Full News Feed"}
               </strong>
               <button onClick={() => setAlertModal(null)} className="sa-btn" style={{ padding: "3px 8px" }}>✕</button>
             </div>
 
             {alertModal.loading ? (
               <div className="sa-sub" style={{ textAlign: "center", padding: "24px 0" }}>
-                Checking news impact...
+                {alertModal.type === "MF_CHECK" ? "Checking tracked Mid-Cap / Small-Cap funds & volatility..." : "Checking news impact..."}
               </div>
             ) : alertModal.type === "SUMMARY" ? (
               <div style={{ fontSize: 12.5, lineHeight: 1.55, display: "flex", flexDirection: "column", gap: 12 }}>
@@ -1618,6 +1838,76 @@ export default function SuperAdminPortal() {
                   <div style={{ padding: 9, borderRadius: 6, background: "var(--bg)", borderLeft: "3px solid var(--blue)", fontSize: 11.5, color: "var(--muted)", fontStyle: "italic" }}>
                     “{alertModal.data.source_snippet}”
                   </div>
+                )}
+              </div>
+            ) : alertModal.type === "MF_CHECK" ? (
+              <div style={{ display: "flex", flexDirection: "column", gap: 12, fontSize: 12.5 }}>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 8 }}>
+                  <div style={{ background: "var(--card-alt)", border: "1px solid var(--border)", borderRadius: 8, padding: 10 }}>
+                    <div className="sa-label">Tracked Funds</div>
+                    <div className="sa-val" style={{ fontSize: 18 }}>{alertModal.data?.fund_count ?? 0}</div>
+                  </div>
+                  <div style={{ background: "var(--card-alt)", border: "1px solid var(--border)", borderRadius: 8, padding: 10 }}>
+                    <div className="sa-label">Growth</div>
+                    <div className="sa-val sa-pos" style={{ fontSize: 18 }}>{alertModal.data?.growth_count ?? 0}</div>
+                  </div>
+                  <div style={{ background: "var(--card-alt)", border: "1px solid var(--border)", borderRadius: 8, padding: 10 }}>
+                    <div className="sa-label">Momentum</div>
+                    <div className="sa-val sa-blue" style={{ fontSize: 18 }}>{alertModal.data?.momentum_count ?? 0}</div>
+                  </div>
+                  <div style={{ background: "var(--card-alt)", border: "1px solid var(--border)", borderRadius: 8, padding: 10 }}>
+                    <div className="sa-label">Value</div>
+                    <div className="sa-val sa-amber" style={{ fontSize: 18 }}>{alertModal.data?.value_count ?? 0}</div>
+                  </div>
+                </div>
+
+                <div style={{ padding: 10, borderRadius: 8, background: "var(--card-alt)", border: "1px solid var(--border)", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                  <div>
+                    <div className="sa-label">Institutional Conviction</div>
+                    <div style={{ fontWeight: 800, marginTop: 2 }}>{alertModal.data?.conviction_badge || "NOT_IN_TRACKED_FUNDS"}</div>
+                  </div>
+                  <div style={{ textAlign: "right" }}>
+                    <div className="sa-label">Avg Fund Weight</div>
+                    <div style={{ fontWeight: 800, marginTop: 2 }}>{alertModal.data?.avg_weight_pct ?? 0}%</div>
+                  </div>
+                </div>
+
+                <div style={{ padding: 10, borderRadius: 8, background: "var(--card-alt)", border: "1px solid var(--border)" }}>
+                  <div className="sa-label" style={{ marginBottom: 6 }}>Daily Fluctuation &amp; Volatility Profile</div>
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 8, fontSize: 12 }}>
+                    <div><div className="sa-sub">ATR (14D)</div><strong>{alertModal.data?.volatility?.atr_pct_14d != null ? `${alertModal.data.volatility.atr_pct_14d}%` : "—"}</strong></div>
+                    <div><div className="sa-sub">Daily Vol</div><strong>{alertModal.data?.volatility?.daily_vol_pct != null ? `${alertModal.data.volatility.daily_vol_pct}%` : "—"}</strong></div>
+                    <div><div className="sa-sub">Annual Vol</div><strong>{alertModal.data?.volatility?.annual_vol_pct != null ? `${alertModal.data.volatility.annual_vol_pct}%` : "—"}</strong></div>
+                    <div><div className="sa-sub">1Y Max DD</div><strong className="sa-neg">{alertModal.data?.volatility?.max_drawdown_1y_pct != null ? `${alertModal.data.volatility.max_drawdown_1y_pct}%` : "—"}</strong></div>
+                  </div>
+                  <div className={volTagColor(alertModal.data?.volatility?.vol_tag)} style={{ fontWeight: 800, fontSize: 11, marginTop: 6 }}>
+                    TAG: {alertModal.data?.volatility?.vol_tag || "UNAVAILABLE"}
+                  </div>
+                </div>
+
+                {(alertModal.data?.funds || []).length > 0 ? (
+                  <div>
+                    <div className="sa-label" style={{ marginBottom: 6 }}>Funds Holding {alertModal.symbol}</div>
+                    <table className="sa-table">
+                      <thead>
+                        <tr><th>Fund Name</th><th>Style</th><th className="sa-num">Wt %</th><th className="sa-num">MoM Δ</th></tr>
+                      </thead>
+                      <tbody>
+                        {alertModal.data.funds.map((f: any, i: number) => (
+                          <tr key={i}>
+                            <td><strong>{f.fund_name}</strong><div className="sa-sub" style={{ fontSize: 10 }}>{f.category}</div></td>
+                            <td>{f.style}</td>
+                            <td className="sa-num">{f.weight_pct}%</td>
+                            <td className={`sa-num ${(f.month_change_pct || 0) >= 0 ? "sa-pos" : "sa-neg"}`}>
+                              {(f.month_change_pct || 0) >= 0 ? "+" : ""}{f.month_change_pct}%
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <div className="sa-sub">This stock is not present in the currently uploaded Mid-Cap / Small-Cap fund holdings snapshot.</div>
                 )}
               </div>
             ) : (
