@@ -41,6 +41,7 @@ from news_aggregator import aggregate_and_store
 from grok_research_bot import triage_news, deep_forensic_audit, store_dossier
 from auto_news_engine import execute_auto_news_pulse
 from notification_service import send_cha_alert, is_fcm_ready
+from alert_enricher import enrich_alert_context, DEVILS_ADVOCATE_PROMPT_SUFFIX
 settings = get_settings()
 
 app = FastAPI(title="Cha-AI PMS Tech Engine", version="3.1.0")
@@ -1608,7 +1609,6 @@ async def run_auto_news_pulse(request: Request, force: bool = False):
                 )
                 saved_to_alerts = False
                 if not existing:
-                    bullet_thesis = f"• [{time_tag}] {raw_thesis}"
                     stock_info = snap_cache.get(sym) or await _get_live_stock_snapshot(sym)
                     about_short = str((stock_info or {}).get("about") or "").strip()
                     enriched_name = (
@@ -1616,6 +1616,58 @@ async def run_auto_news_pulse(request: Request, force: bool = False):
                         if about_short
                         else str(item.get("company_name", sym))
                     )
+
+                    # MVG, Cap Tier, 3M/6M/1Y Alpha vs Nifty 50 & Sensex, 2Y Crisis Resilience
+                    enrich = await enrich_alert_context(sym, snap=stock_info)
+                    mvg = enrich.get("mvg") or {}
+                    styles = mvg.get("styles") or []
+                    tier = mvg.get("conviction_tier", "SINGLE_1X")
+                    style_tag = "+".join(styles) if styles else "FUNDAMENTAL"
+                    an = enrich.get("alpha_vs_nifty") or {}
+                    asx = enrich.get("alpha_vs_sensex") or {}
+                    crisis = enrich.get("crisis_2y") or {}
+
+                    # Optional Devil's Advocate pre-mortem via existing triage_news
+                    da_note = ""
+                    try:
+                        da_res = await triage_news(
+                            f"Devil's Advocate: {sym}",
+                            f"Stock: {sym}. Thesis: {raw_thesis}\n\n{DEVILS_ADVOCATE_PROMPT_SUFFIX}",
+                        )
+                        if isinstance(da_res, dict):
+                            risks = da_res.get("bear_case_pre_mortem") or []
+                            exec_r = da_res.get("execution_and_approval_risk") or ""
+                            disconf = da_res.get("disconfirming_trigger") or ""
+                            parts = []
+                            if exec_r:
+                                parts.append(f"Risk: {exec_r}")
+                            if risks:
+                                parts.append(f"Bear: {'; '.join(str(x) for x in risks[:2])}")
+                            if disconf:
+                                parts.append(f"Exit Trigger: {disconf}")
+                            da_note = " | ".join(parts)
+                    except Exception:
+                        pass
+
+                    alpha_line = (
+                        f"Alpha vs Nifty 50 — 3M: {an.get('3M')}% | 6M: {an.get('6M')}% | 1Y: {an.get('1Y')}%"
+                        f" • Sensex 1Y: {asx.get('1Y')}%"
+                    )
+                    crisis_line = (
+                        f"2Y Crisis: {crisis.get('resilience', 'UNKNOWN')} "
+                        f"(Max DD {crisis.get('stock_max_dd_pct')}% vs Nifty {crisis.get('nifty_max_dd_pct')}%)"
+                    )
+                    badge = (
+                        f"{enrich.get('cap_tier', 'NSE')} | {style_tag} ({tier}) | "
+                        f"{enrich.get('market_regime', 'NORMAL')}"
+                    )
+                    bullet_thesis = (
+                        f"• [{time_tag}] {raw_thesis}\n"
+                        f"• {alpha_line}\n"
+                        f"• {crisis_line}"
+                        + (f"\n• Devil's Advocate: {da_note}" if da_note else "")
+                    )
+
                     ins_resp = await _sb_request(
                         "POST",
                         "cio_alerts",
@@ -1631,8 +1683,8 @@ async def run_auto_news_pulse(request: Request, force: bool = False):
                             "target_1y": str(item.get("target_1y", "")),
                             "expected_upside_pct": float(item.get("expected_upside_pct") or 32.0),
                             "risk_reward": str(item.get("risk_reward", "1 : 3.0")),
-                            "forensic_badge": str(item.get("forensic_badge", "PASS")),
-                            "catalyst_thesis": bullet_thesis,
+                            "forensic_badge": badge[:140],
+                            "catalyst_thesis": bullet_thesis[:1900],
                             "invalidation_trigger": str(item.get("invalidation_trigger", "200-DMA breakdown")),
                         },
                     )
