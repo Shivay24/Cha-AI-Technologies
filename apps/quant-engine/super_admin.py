@@ -380,3 +380,115 @@ async def delete_model_portfolio_target(symbol: str, request: Request):
     )
     await _log_audit("super-admin", "DELETE_TARGET", clean_sym, f"Removed {clean_sym} from Model Portfolio")
     return {"status": "deleted", "symbol": clean_sym}
+
+@router.get("/search")
+async def super_admin_universal_search(
+    request: Request,
+    q: str = "",
+    symbol: str = "",
+    days: int = 0,
+    date_from: str = "",
+    date_to: str = "",
+    min_deployed_pct: float = 0.0,
+):
+    _require_super_admin(request)
+    sb = _deps["sb_request"]
+
+    profiles = await sb("GET", "profiles", params={"select": "*"}) or []
+    configs = await sb("GET", "pms_capital_config", params={"select": "*"}) or []
+    positions = await sb("GET", "pms_positions", params={"select": "*", "status": "eq.OPEN"}) or []
+    trades = await sb("GET", "pms_trade_history", params={"select": "*", "order": "trade_date.desc", "limit": "1000"}) or []
+    meta_rows = await sb("GET", "client_internal_metadata", params={"select": "*"}) or []
+
+    cfg_map = {str(c.get("owner_id")): c for c in configs}
+    meta_map = {str(m.get("owner_id")): m for m in meta_rows}
+
+    q_clean = q.strip().lower()
+    sym_clean = symbol.replace(".NS", "").strip().upper()
+
+    # Resolve date window
+    cutoff_from = ""
+    cutoff_to = date_to.strip()[:10] if date_to.strip() else ""
+    if days and days > 0:
+        from datetime import timedelta
+        cutoff_from = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%d")
+    elif date_from.strip():
+        cutoff_from = date_from.strip()[:10]
+
+    use_date_filter = bool(cutoff_from or cutoff_to)
+
+    results = []
+    for prof in profiles:
+        oid = str(prof.get("owner_id") or "")
+        cfg = cfg_map.get(oid) or {"total_corpus_inr": 1000000.0}
+        meta = meta_map.get(oid) or {}
+        corpus = float(cfg.get("total_corpus_inr") or 1000000.0)
+
+        c_pos = [p for p in positions if str(p.get("owner_id")) == oid]
+        c_trades = [t for t in trades if str(t.get("owner_id")) == oid]
+
+        invested = sum(int(p.get("quantity") or 0) * float(p.get("avg_buy_price") or 0.0) for p in c_pos)
+        deployed_pct = round((invested / corpus * 100.0), 2) if corpus > 0 else 0.0
+
+        # 1. Text match (name, email, PAN, phone, owner_id)
+        if q_clean:
+            searchable = " ".join([
+                str(prof.get("full_name") or ""),
+                str(prof.get("email") or ""),
+                str(prof.get("pan_number") or prof.get("pan") or ""),
+                str(meta.get("pan_number") or meta.get("pan") or ""),
+                str(prof.get("phone") or ""),
+                oid,
+            ]).lower()
+            if q_clean not in searchable:
+                continue
+
+        # 2. Stock holding filter
+        held_symbols = sorted({str(p.get("symbol") or "").upper() for p in c_pos if p.get("symbol")})
+        if sym_clean and sym_clean not in held_symbols:
+            continue
+
+        # 3. Trade date window filter
+        matched_trades = []
+        if use_date_filter:
+            for t in c_trades:
+                t_dt = str(t.get("trade_date") or t.get("executed_at") or "")[:10]
+                if not t_dt:
+                    continue
+                if cutoff_from and t_dt < cutoff_from:
+                    continue
+                if cutoff_to and t_dt > cutoff_to:
+                    continue
+                if sym_clean and str(t.get("symbol") or "").upper() != sym_clean:
+                    continue
+                matched_trades.append({
+                    "symbol": str(t.get("symbol") or "").upper(),
+                    "action": t.get("action") or t.get("trade_type") or "TRADE",
+                    "qty": t.get("qty_sold") or t.get("quantity") or 0,
+                    "trade_date": t_dt,
+                })
+            if not matched_trades:
+                continue
+
+        # 4. Capital deployed % filter
+        if min_deployed_pct > 0 and deployed_pct < min_deployed_pct:
+            continue
+
+        results.append({
+            "profile_id": prof.get("id"),
+            "owner_id": oid,
+            "full_name": prof.get("full_name") or prof.get("email"),
+            "email": prof.get("email"),
+            "pan_number": prof.get("pan_number") or meta.get("pan_number") or "—",
+            "corpus": round(corpus, 2),
+            "invested": round(invested, 2),
+            "deployed_pct": deployed_pct,
+            "open_positions": len(c_pos),
+            "held_symbols": held_symbols,
+            "matched_trades_count": len(matched_trades),
+            "recent_matched_trades": matched_trades[:5],
+            "kyc_status": meta.get("kyc_status", "PENDING"),
+            "risk_appetite": meta.get("risk_appetite", "MODERATE"),
+        })
+
+    return {"count": len(results), "results": results}
