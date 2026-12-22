@@ -20,6 +20,21 @@ type AdminTab =
   | "SYSTEM";
 
 export default function SuperAdminPortal() {
+  // Share Management Modal State (Trim / Sell / Update)
+  const [editPos, setEditPos] = useState<any | null>(null);
+  const [trimQty, setTrimQty] = useState("");
+  const [trimPrice, setTrimPrice] = useState("");
+  const [editSl, setEditSl] = useState("");
+  const [editTgt, setEditTgt] = useState("");
+
+  // Alerts Modal State (AI Summary & Full News)
+  const [alertModal, setAlertModal] = useState<{
+    type: "SUMMARY" | "NEWS";
+    symbol: string;
+    loading: boolean;
+    data: any;
+  } | null>(null);
+
   const [authed, setAuthed] = useState(false);
   const [checking, setChecking] = useState(true);
   const [totpCode, setTotpCode] = useState("");
@@ -72,37 +87,6 @@ export default function SuperAdminPortal() {
   const [searchMinDeployed, setSearchMinDeployed] = useState("");
   const [searchResults, setSearchResults] = useState<any[]>([]);
   const [searchLoading, setSearchLoading] = useState(false);
-
-  const runUniversalSearch = useCallback(async () => {
-    setSearchLoading(true);
-    try {
-      const qs = new URLSearchParams();
-      if (searchQuery.trim()) qs.set("q", searchQuery.trim());
-      if (searchSymbol.trim()) qs.set("symbol", searchSymbol.trim());
-      if (searchDays > 0) qs.set("days", String(searchDays));
-      if (searchFrom) qs.set("date_from", searchFrom);
-      if (searchTo) qs.set("date_to", searchTo);
-      if (Number(searchMinDeployed) > 0) qs.set("min_deployed_pct", String(Number(searchMinDeployed)));
-
-      const res = await fetch(`${ENGINE_URL}/super-admin/api/search?${qs.toString()}`, {
-        headers: authHeaders(),
-        credentials: "include",
-      });
-      if (res.ok) {
-        const d = await res.json();
-        setSearchResults(d.results || []);
-      }
-    } catch {}
-    setSearchLoading(false);
-  }, [searchQuery, searchSymbol, searchDays, searchFrom, searchTo, searchMinDeployed]);
-
-  useEffect(() => {
-    if (!authed || tab !== "SEARCH") return;
-    const t = setTimeout(() => {
-      runUniversalSearch();
-    }, 250);
-    return () => clearTimeout(t);
-  }, [authed, tab, runUniversalSearch]);
   const [toast, setToast] = useState("");
 
   const showToast = (msg: string) => {
@@ -136,6 +120,38 @@ export default function SuperAdminPortal() {
 
   const fmtInr = (v: number) =>
     `₹${Number(v || 0).toLocaleString("en-IN", { maximumFractionDigits: 0 })}`;
+
+  const runUniversalSearch = useCallback(async () => {
+    setSearchLoading(true);
+    try {
+      const qs = new URLSearchParams();
+      if (searchQuery.trim()) qs.set("q", searchQuery.trim());
+      if (searchSymbol.trim()) qs.set("symbol", searchSymbol.trim());
+      if (searchDays > 0) qs.set("days", String(searchDays));
+      if (searchFrom) qs.set("date_from", searchFrom);
+      if (searchTo) qs.set("date_to", searchTo);
+      if (Number(searchMinDeployed) > 0)
+        qs.set("min_deployed_pct", String(Number(searchMinDeployed)));
+
+      const res = await fetch(`${ENGINE_URL}/super-admin/api/search?${qs.toString()}`, {
+        headers: authHeaders(),
+        credentials: "include",
+      });
+      if (res.ok) {
+        const d = await res.json();
+        setSearchResults(d.results || []);
+      }
+    } catch {}
+    setSearchLoading(false);
+  }, [searchQuery, searchSymbol, searchDays, searchFrom, searchTo, searchMinDeployed]);
+
+  useEffect(() => {
+    if (!authed || tab !== "SEARCH") return;
+    const t = setTimeout(() => {
+      runUniversalSearch();
+    }, 250);
+    return () => clearTimeout(t);
+  }, [authed, tab, runUniversalSearch]);
 
   const fetchOverview = useCallback(async () => {
     setLoading(true);
@@ -334,6 +350,111 @@ export default function SuperAdminPortal() {
     }
   };
 
+  // --- Super Admin Share Management Handlers (Trim / Sell / Update / Full Exit) ---
+  const handlePartialSell = async () => {
+    if (!editPos || !trimQty || !trimPrice) return;
+    try {
+      const res = await fetch(`${ENGINE_URL}/portfolio/partial-sell/${editPos.id}`, {
+        method: "POST",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          sell_qty: Number(trimQty),
+          sell_price: Number(trimPrice),
+          note: "Super Admin Trim/Sell",
+        }),
+      });
+      if (!res.ok) throw new Error(await res.text());
+      showToast(`Sold ${trimQty} shares of ${editPos.symbol}`);
+      setEditPos(null);
+      if (selectedClient) await openClientDetail(selectedClient);
+      fetchOverview();
+    } catch (e: any) {
+      showToast(`Sell Error: ${e.message}`);
+    }
+  };
+
+  const handleUpdateLevels = async () => {
+    if (!editPos) return;
+    try {
+      const res = await fetch(`${ENGINE_URL}/portfolio/update/${editPos.id}`, {
+        method: "PATCH",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          stop_loss: editSl !== "" ? Number(editSl) : undefined,
+          target_price: editTgt !== "" ? Number(editTgt) : undefined,
+        }),
+      });
+      if (!res.ok) throw new Error(await res.text());
+      showToast(`Updated SL/Target for ${editPos.symbol}`);
+      setEditPos(null);
+      if (selectedClient) await openClientDetail(selectedClient);
+    } catch (e: any) {
+      showToast(`Update Error: ${e.message}`);
+    }
+  };
+
+  const handleFullExit = async (pos: any) => {
+    const exitP = prompt(
+      `Exit price for FULL EXIT of ${pos.symbol} (${pos.quantity} qty):`,
+      String(pos.cmp || pos.avg_buy_price)
+    );
+    if (!exitP) return;
+    try {
+      const res = await fetch(
+        `${ENGINE_URL}/portfolio/close/${pos.id}?exit_price=${Number(exitP)}`,
+        { method: "DELETE", headers: authHeaders() }
+      );
+      if (!res.ok) throw new Error(await res.text());
+      showToast(`Exited full position: ${pos.symbol}`);
+      if (selectedClient) await openClientDetail(selectedClient);
+      fetchOverview();
+    } catch (e: any) {
+      showToast(`Exit Error: ${e.message}`);
+    }
+  };
+
+  // --- Alert AI Summary & Full News Handlers ---
+  const openAlertSummary = async (alert: any) => {
+    setAlertModal({ type: "SUMMARY", symbol: alert.symbol, loading: true, data: null });
+    try {
+      const res = await fetch(`${ENGINE_URL}/alerts/${alert.symbol}/ai-summary`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ catalyst_thesis: alert.catalyst_thesis || "" }),
+      });
+      const data = await res.json();
+      setAlertModal({
+        type: "SUMMARY",
+        symbol: alert.symbol,
+        loading: false,
+        data: data.summary,
+      });
+    } catch {
+      setAlertModal({
+        type: "SUMMARY",
+        symbol: alert.symbol,
+        loading: false,
+        data: { overview: "Failed to load AI summary." },
+      });
+    }
+  };
+
+  const openAlertFullNews = async (symbol: string) => {
+    setAlertModal({ type: "NEWS", symbol, loading: true, data: null });
+    try {
+      const res = await fetch(`${ENGINE_URL}/alerts/${symbol}/full-news`);
+      const data = await res.json();
+      setAlertModal({
+        type: "NEWS",
+        symbol,
+        loading: false,
+        data: data.articles || [],
+      });
+    } catch {
+      setAlertModal({ type: "NEWS", symbol, loading: false, data: [] });
+    }
+  };
+
   const generateClientStatementPdf = () => {
     if (!selectedClient || !clientDetail) {
       showToast("Please select a client first.");
@@ -363,6 +484,7 @@ export default function SuperAdminPortal() {
       onPopupBlocked: () => showToast("Popup blocked. Allow popups to download PDF."),
     });
   };
+
   const saveClientMeta = async () => {
     if (!selectedOwnerId) return;
     setSavingMeta(true);
@@ -522,6 +644,7 @@ export default function SuperAdminPortal() {
     .sa-btn { background: var(--card-alt); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 7px 12px; font-size: 11px; font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; }
     .sa-btn-accent { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
     .sa-btn-blue { background: ${isDark ? "#0c4a6e" : "#e0f2fe"}; color: var(--blue); border-color: ${isDark ? "#0284c7" : "#7dd3fc"}; }
+    .sa-btn-amber { background: ${isDark ? "#451a03" : "#fef3c7"}; color: var(--amber); border-color: ${isDark ? "#b45309" : "#fcd34d"}; }
     .sa-btn-red { background: ${isDark ? "#450a0a" : "#fee2e2"}; color: var(--neg); border-color: ${isDark ? "#991b1b" : "#fca5a5"}; }
     .sa-header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; border-bottom: 1px solid var(--border); padding-bottom: 14px; margin-bottom: 16px; }
     .sa-tabs { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 18px; }
@@ -543,6 +666,9 @@ export default function SuperAdminPortal() {
     .sa-err { background: #450a0a; border: 1px solid #991b1b; color: #fca5a5; padding: 8px 10px; border-radius: 6px; font-size: 11px; margin-top: 10px; }
     .sa-breach { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; background: ${isDark ? "#2a0a0a" : "#fef2f2"}; border: 1px solid ${isDark ? "#7f1d1d" : "#fecaca"}; padding: 9px 12px; border-radius: 8px; font-size: 12px; margin-bottom: 8px; }
     .sa-chip { display: inline-flex; align-items: center; gap: 6px; background: var(--card-alt); border: 1px solid var(--border); border-radius: 20px; padding: 6px 12px; font-size: 12px; font-weight: 700; }
+    .sa-modal-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.72); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 1000; }
+    .sa-modal { width: 100%; max-width: 500px; max-height: 82vh; overflow-y: auto; background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 18px; box-shadow: 0 24px 60px rgba(0,0,0,0.45); }
+    .sa-news-item { display: block; padding: 10px; border-radius: 8px; background: var(--card-alt); border: 1px solid var(--border); margin-bottom: 8px; text-decoration: none; color: inherit; }
   `;
 
   if (checking) {
@@ -559,8 +685,23 @@ export default function SuperAdminPortal() {
       <div className="sa-center">
         <style>{styles}</style>
         <form onSubmit={handleTotpSubmit} className="sa-auth-box">
-          <div style={{ fontWeight: 800, fontSize: 16, color: "#10b981" }}>CHA-AI SUPER ADMIN</div>
-          <div style={{ fontSize: 11, color: "#94a3b8", marginTop: 4 }}>INSTITUTIONAL DESK // 2FA GATE</div>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 6 }}>
+            <img
+              src="/icon-512.png"
+              alt="Cha-AI PMS Tech"
+              style={{
+                width: 38,
+                height: 38,
+                borderRadius: 8,
+                objectFit: "cover",
+                border: "1px solid rgba(16,185,129,0.5)",
+              }}
+            />
+            <div>
+              <div style={{ fontWeight: 800, fontSize: 16, color: "#10b981" }}>CHA-AI SUPER ADMIN</div>
+              <div style={{ fontSize: 11, color: "#94a3b8" }}>INSTITUTIONAL DESK // 2FA GATE</div>
+            </div>
+          </div>
           {authError && <div className="sa-err">{authError}</div>}
           <input
             type="text"
@@ -572,7 +713,11 @@ export default function SuperAdminPortal() {
             required
             className="sa-input sa-otp"
           />
-          <button type="submit" className="sa-btn sa-btn-accent" style={{ width: "100%", justifyContent: "center", padding: "11px" }}>
+          <button
+            type="submit"
+            className="sa-btn sa-btn-accent"
+            style={{ width: "100%", justifyContent: "center", padding: "11px" }}
+          >
             UNLOCK SUPER ADMIN
           </button>
         </form>
@@ -593,10 +738,24 @@ export default function SuperAdminPortal() {
       {toast && <div className="sa-toast">{toast}</div>}
 
       <div className="sa-header">
-        <div>
-          <div className="sa-brand">CHA-AI SUPER ADMIN // INSTITUTIONAL COMMAND</div>
-          <div className="sa-sub">Native Multi-Client Governance, Research Desk, Screener &amp; Alerts</div>
-        </div>
+        <a href="/" style={{ display: "flex", alignItems: "center", gap: 12, textDecoration: "none", color: "inherit" }}>
+          <img
+            src="/icon-512.png"
+            alt="Cha-AI PMS Tech"
+            style={{
+              width: 42,
+              height: 42,
+              borderRadius: 10,
+              objectFit: "cover",
+              border: "1px solid var(--accent)",
+              flexShrink: 0,
+            }}
+          />
+          <div>
+            <div className="sa-brand">CHA-AI SUPER ADMIN // INSTITUTIONAL COMMAND</div>
+            <div className="sa-sub">Native Multi-Client Governance, Research Desk, Screener &amp; Alerts</div>
+          </div>
+        </a>
         <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
           <button onClick={toggleTheme} className="sa-btn">
             {isDark ? "☀ LIGHT MODE" : "🌙 DARK MODE"}
@@ -765,13 +924,13 @@ export default function SuperAdminPortal() {
               </div>
               <label style={{ display: "block", marginTop: 12 }}><div className="sa-label">RM Internal Notes (Hidden from Client)</div><textarea rows={2} className="sa-input" value={metaForm.rm_internal_notes ?? ""} onChange={(e) => setMetaForm({ ...metaForm, rm_internal_notes: e.target.value })} /></label>
 
-              {/* Allocated Stocks & Live P&L Table */}
+              {/* Allocated Stocks & Live P&L Table with Trim / Edit / Exit */}
               <div style={{ marginTop: 18, borderTop: "1px solid var(--border)", paddingTop: 14 }}>
                 <div className="sa-label" style={{ marginBottom: 8 }}>
                   Allocated Stocks &amp; Live P&amp;L — {selectedClient?.full_name || selectedClient?.email} ({selectedHoldings.length} Holdings)
                 </div>
                 {selectedHoldings.length === 0 ? (
-                  <div className="sa-sub">इस आईडी में कोई ओपन स्टॉक नहीं मिला (Verify owner_id matches pms_positions in Supabase).</div>
+                  <div className="sa-sub">No open holdings found for this account (verify owner_id matches pms_positions in Supabase).</div>
                 ) : (
                   <table className="sa-table">
                     <thead>
@@ -783,6 +942,7 @@ export default function SuperAdminPortal() {
                         <th className="sa-num">Invested</th>
                         <th className="sa-num">Current</th>
                         <th className="sa-num">P&amp;L (₹ / %)</th>
+                        <th className="sa-num">Actions</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -799,6 +959,28 @@ export default function SuperAdminPortal() {
                             <td className="sa-num">{fmtInr(h.current_value)}</td>
                             <td className={`sa-num ${pnlVal >= 0 ? "sa-pos" : "sa-neg"}`}>
                               <strong>{pnlVal >= 0 ? "+" : ""}{fmtInr(pnlVal)} ({pnlPct >= 0 ? "+" : ""}{pnlPct.toFixed(2)}%)</strong>
+                            </td>
+                            <td className="sa-num" style={{ whiteSpace: "nowrap" }}>
+                              <button
+                                onClick={() => {
+                                  setEditPos(h);
+                                  setTrimQty("");
+                                  setTrimPrice(String(h.cmp || h.avg_buy_price || ""));
+                                  setEditSl(String(h.stop_loss || ""));
+                                  setEditTgt(String(h.target_price || ""));
+                                }}
+                                className="sa-btn sa-btn-amber"
+                                style={{ padding: "4px 8px", fontSize: 10 }}
+                              >
+                                Trim / Edit
+                              </button>
+                              <button
+                                onClick={() => handleFullExit(h)}
+                                className="sa-btn sa-btn-red"
+                                style={{ padding: "4px 8px", fontSize: 10, marginLeft: 5 }}
+                              >
+                                Exit
+                              </button>
                             </td>
                           </tr>
                         );
@@ -824,7 +1006,7 @@ export default function SuperAdminPortal() {
                 <div className="sa-label">Name / Email / PAN / ID</div>
                 <input
                   className="sa-input"
-                  placeholder="Search Anshu, email, ABCDE1234F..."
+                  placeholder="Search name, email, ABCDE1234F..."
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                 />
@@ -1169,7 +1351,7 @@ export default function SuperAdminPortal() {
         </div>
       )}
 
-      {/* NATIVE ALERTS */}
+      {/* NATIVE ALERTS (with AI Summary & Full News buttons) */}
       {tab === "ALERTS" && (
         <div className="sa-card">
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
@@ -1181,12 +1363,22 @@ export default function SuperAdminPortal() {
           ) : (
             alerts.map((a: any) => (
               <div key={a.id} style={{ padding: "12px", border: "1px solid var(--border)", borderRadius: 8, marginBottom: 10, background: "var(--card-alt)" }}>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
                   <strong className="sa-blue">{a.symbol} — {a.verdict}</strong>
-                  <button onClick={() => dismissAlert(a.id)} className="sa-btn sa-btn-red">DISMISS</button>
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                    <button onClick={() => openAlertSummary(a)} className="sa-btn sa-btn-accent" style={{ padding: "4px 9px", fontSize: 10 }}>
+                      AI Summary
+                    </button>
+                    <button onClick={() => openAlertFullNews(a.symbol)} className="sa-btn sa-btn-blue" style={{ padding: "4px 9px", fontSize: 10 }}>
+                      Full News
+                    </button>
+                    <button onClick={() => dismissAlert(a.id)} className="sa-btn sa-btn-red" style={{ padding: "4px 9px", fontSize: 10 }}>
+                      DISMISS
+                    </button>
+                  </div>
                 </div>
                 <div className="sa-sub" style={{ marginTop: 4 }}>CMP: ₹{a.cmp} | Buy: {a.buy_zone} | SL: {a.hard_stop_loss} | Target: {a.target_1y}</div>
-                <div style={{ fontSize: 12, marginTop: 6 }}>{a.catalyst_thesis}</div>
+                <div style={{ fontSize: 12, marginTop: 6, whiteSpace: "pre-line" }}>{a.catalyst_thesis}</div>
               </div>
             ))
           )}
@@ -1278,6 +1470,133 @@ export default function SuperAdminPortal() {
                 ))}
               </tbody>
             </table>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 1: Trim / Sell / Update SL & Target */}
+      {editPos && (
+        <div className="sa-modal-backdrop" onClick={() => setEditPos(null)}>
+          <div className="sa-modal" onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
+              <strong style={{ fontSize: 15 }}>Manage {editPos.symbol} ({editPos.quantity} qty)</strong>
+              <button onClick={() => setEditPos(null)} className="sa-btn" style={{ padding: "3px 8px" }}>✕</button>
+            </div>
+
+            <div style={{ borderTop: "1px solid var(--border)", paddingTop: 12, marginBottom: 14 }}>
+              <div className="sa-label sa-amber" style={{ marginBottom: 8 }}>Partial Sell / Trim</div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 10 }}>
+                <input
+                  type="number"
+                  placeholder="Qty to sell"
+                  value={trimQty}
+                  onChange={(e) => setTrimQty(e.target.value)}
+                  className="sa-input"
+                />
+                <input
+                  type="number"
+                  placeholder="Sell price ₹"
+                  value={trimPrice}
+                  onChange={(e) => setTrimPrice(e.target.value)}
+                  className="sa-input"
+                />
+              </div>
+              <button
+                onClick={handlePartialSell}
+                className="sa-btn sa-btn-amber"
+                style={{ width: "100%", justifyContent: "center" }}
+              >
+                Execute Trim / Sell
+              </button>
+            </div>
+
+            <div style={{ borderTop: "1px solid var(--border)", paddingTop: 12 }}>
+              <div className="sa-label sa-blue" style={{ marginBottom: 8 }}>Update SL / Target</div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 10 }}>
+                <input
+                  type="number"
+                  placeholder="Stop Loss ₹"
+                  value={editSl}
+                  onChange={(e) => setEditSl(e.target.value)}
+                  className="sa-input"
+                />
+                <input
+                  type="number"
+                  placeholder="Target ₹"
+                  value={editTgt}
+                  onChange={(e) => setEditTgt(e.target.value)}
+                  className="sa-input"
+                />
+              </div>
+              <button
+                onClick={handleUpdateLevels}
+                className="sa-btn sa-btn-blue"
+                style={{ width: "100%", justifyContent: "center" }}
+              >
+                Save SL / Target
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 2: Alert AI Summary & Full News */}
+      {alertModal && (
+        <div className="sa-modal-backdrop" onClick={() => setAlertModal(null)}>
+          <div className="sa-modal" style={{ maxWidth: 560 }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", borderBottom: "1px solid var(--border)", paddingBottom: 10, marginBottom: 12 }}>
+              <strong style={{ fontSize: 15 }}>
+                {alertModal.symbol} — {alertModal.type === "SUMMARY" ? "AI Research Summary" : "Full News Feed"}
+              </strong>
+              <button onClick={() => setAlertModal(null)} className="sa-btn" style={{ padding: "3px 8px" }}>✕</button>
+            </div>
+
+            {alertModal.loading ? (
+              <div className="sa-sub" style={{ textAlign: "center", padding: "24px 0" }}>Loading...</div>
+            ) : alertModal.type === "SUMMARY" ? (
+              <div style={{ fontSize: 12.5, lineHeight: 1.55, display: "flex", flexDirection: "column", gap: 12 }}>
+                <div>{alertModal.data?.overview}</div>
+                {alertModal.data?.key_positives?.length > 0 && (
+                  <div>
+                    <div className="sa-label sa-pos" style={{ marginBottom: 4 }}>Key Positives</div>
+                    <ul style={{ margin: 0, paddingLeft: 18 }}>
+                      {alertModal.data.key_positives.map((p: string, i: number) => (
+                        <li key={i}>{p}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {alertModal.data?.key_risks?.length > 0 && (
+                  <div>
+                    <div className="sa-label sa-neg" style={{ marginBottom: 4 }}>Key Risks</div>
+                    <ul style={{ margin: 0, paddingLeft: 18 }}>
+                      {alertModal.data.key_risks.map((r: string, i: number) => (
+                        <li key={i}>{r}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {alertModal.data?.actionable_view && (
+                  <div style={{ padding: 10, borderRadius: 8, background: "var(--card-alt)", border: "1px solid var(--accent)", color: "var(--pos)", fontWeight: 700 }}>
+                    {alertModal.data.actionable_view}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div>
+                {(alertModal.data || []).length === 0 ? (
+                  <div className="sa-sub">No recent news articles found.</div>
+                ) : (
+                  alertModal.data.map((art: any, idx: number) => (
+                    <a key={idx} href={art.link} target="_blank" rel="noreferrer" className="sa-news-item">
+                      <div className="sa-blue" style={{ fontWeight: 700, fontSize: 12.5 }}>{art.title}</div>
+                      {art.summary && <div className="sa-sub" style={{ marginTop: 4 }}>{art.summary}</div>}
+                      <div className="sa-sub" style={{ fontSize: 10, marginTop: 4 }}>{art.published}</div>
+                    </a>
+                  ))
+                )}
+              </div>
+            )}
           </div>
         </div>
       )}
