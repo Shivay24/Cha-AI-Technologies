@@ -8,6 +8,7 @@ const ENGINE_URL =
 type AdminTab =
   | "COMMAND"
   | "CLIENTS"
+  | "SEARCH"
   | "RESEARCH"
   | "SCREENER"
   | "WATCHLIST"
@@ -62,6 +63,45 @@ export default function SuperAdminPortal() {
   const [instData, setInstData] = useState<any>(null);
 
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchSymbol, setSearchSymbol] = useState("");
+  const [searchDays, setSearchDays] = useState<number>(0);
+  const [searchFrom, setSearchFrom] = useState("");
+  const [searchTo, setSearchTo] = useState("");
+  const [searchMinDeployed, setSearchMinDeployed] = useState("");
+  const [searchResults, setSearchResults] = useState<any[]>([]);
+  const [searchLoading, setSearchLoading] = useState(false);
+
+  const runUniversalSearch = useCallback(async () => {
+    setSearchLoading(true);
+    try {
+      const qs = new URLSearchParams();
+      if (searchQuery.trim()) qs.set("q", searchQuery.trim());
+      if (searchSymbol.trim()) qs.set("symbol", searchSymbol.trim());
+      if (searchDays > 0) qs.set("days", String(searchDays));
+      if (searchFrom) qs.set("date_from", searchFrom);
+      if (searchTo) qs.set("date_to", searchTo);
+      if (Number(searchMinDeployed) > 0) qs.set("min_deployed_pct", String(Number(searchMinDeployed)));
+
+      const res = await fetch(`${ENGINE_URL}/super-admin/api/search?${qs.toString()}`, {
+        headers: authHeaders(),
+        credentials: "include",
+      });
+      if (res.ok) {
+        const d = await res.json();
+        setSearchResults(d.results || []);
+      }
+    } catch {}
+    setSearchLoading(false);
+  }, [searchQuery, searchSymbol, searchDays, searchFrom, searchTo, searchMinDeployed]);
+
+  useEffect(() => {
+    if (!authed || tab !== "SEARCH") return;
+    const t = setTimeout(() => {
+      runUniversalSearch();
+    }, 250);
+    return () => clearTimeout(t);
+  }, [authed, tab, runUniversalSearch]);
   const [toast, setToast] = useState("");
 
   const showToast = (msg: string) => {
@@ -874,6 +914,7 @@ export default function SuperAdminPortal() {
           [
             ["COMMAND", "COMMAND"],
             ["CLIENTS", "CLIENTS"],
+            ["SEARCH", "SEARCH"],
             ["RESEARCH", "RESEARCH DESK"],
             ["SCREENER", "SCREENER"],
             ["WATCHLIST", "WATCHLIST"],
@@ -1069,6 +1110,184 @@ export default function SuperAdminPortal() {
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {/* UNIVERSAL SEARCH & FILTER DESK */}
+      {tab === "SEARCH" && (
+        <div>
+          <div className="sa-card">
+            <div className="sa-label" style={{ marginBottom: 10 }}>
+              Universal Client, Stock Holding, Trade-Date &amp; Capital Deployment Search
+            </div>
+            <div className="sa-grid-4" style={{ marginBottom: 12 }}>
+              <label>
+                <div className="sa-label">Name / Email / PAN / ID</div>
+                <input
+                  className="sa-input"
+                  placeholder="Search Anshu, email, ABCDE1234F..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                />
+              </label>
+              <label>
+                <div className="sa-label">Holding Stock Symbol</div>
+                <input
+                  className="sa-input"
+                  placeholder="e.g. BLS, LUPIN, FINEORG"
+                  value={searchSymbol}
+                  onChange={(e) => setSearchSymbol(e.target.value.toUpperCase())}
+                />
+              </label>
+              <label>
+                <div className="sa-label">From Date</div>
+                <input
+                  type="date"
+                  className="sa-input"
+                  value={searchFrom}
+                  onChange={(e) => {
+                    setSearchDays(0);
+                    setSearchFrom(e.target.value);
+                  }}
+                />
+              </label>
+              <label>
+                <div className="sa-label">To Date</div>
+                <input
+                  type="date"
+                  className="sa-input"
+                  value={searchTo}
+                  onChange={(e) => {
+                    setSearchDays(0);
+                    setSearchTo(e.target.value);
+                  }}
+                />
+              </label>
+            </div>
+
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center", justifyContent: "space-between" }}>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+                <span className="sa-label">Traded in:</span>
+                {[
+                  [0, "ALL"],
+                  [3, "LAST 3D"],
+                  [7, "LAST 7D"],
+                  [10, "LAST 10D"],
+                ].map(([d, lbl]) => (
+                  <button
+                    key={String(d)}
+                    onClick={() => {
+                      setSearchFrom("");
+                      setSearchTo("");
+                      setSearchDays(Number(d));
+                    }}
+                    className={`sa-btn ${searchDays === Number(d) && !searchFrom && !searchTo ? "sa-btn-accent" : ""}`}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+
+                <span className="sa-label" style={{ marginLeft: 10 }}>Deployed &gt;:</span>
+                {["10", "20", "50", "75"].map((pct) => (
+                  <button
+                    key={pct}
+                    onClick={() => setSearchMinDeployed(searchMinDeployed === pct ? "" : pct)}
+                    className={`sa-btn ${searchMinDeployed === pct ? "sa-btn-blue" : ""}`}
+                  >
+                    {pct}%
+                  </button>
+                ))}
+                <input
+                  type="number"
+                  className="sa-input"
+                  style={{ width: 80 }}
+                  placeholder="Custom %"
+                  value={searchMinDeployed}
+                  onChange={(e) => setSearchMinDeployed(e.target.value)}
+                />
+              </div>
+
+              <div style={{ display: "flex", gap: 6 }}>
+                <button
+                  onClick={() => {
+                    setSearchQuery("");
+                    setSearchSymbol("");
+                    setSearchDays(0);
+                    setSearchFrom("");
+                    setSearchTo("");
+                    setSearchMinDeployed("");
+                  }}
+                  className="sa-btn"
+                >
+                  CLEAR
+                </button>
+                <button onClick={runUniversalSearch} className="sa-btn sa-btn-accent">
+                  {searchLoading ? "SEARCHING..." : "↻ SEARCH"}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="sa-card">
+            <div className="sa-label" style={{ marginBottom: 10 }}>
+              Matching Accounts ({searchResults.length})
+            </div>
+            {searchResults.length === 0 ? (
+              <div className="sa-sub">No accounts match the selected filters.</div>
+            ) : (
+              <table className="sa-table">
+                <thead>
+                  <tr>
+                    <th>Client / PAN</th>
+                    <th className="sa-num">Corpus</th>
+                    <th className="sa-num">Deployed %</th>
+                    <th>Holdings ({searchSymbol || "ALL"})</th>
+                    <th>Matched Trades</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {searchResults.map((r: any) => (
+                    <tr key={r.profile_id || r.email}>
+                      <td>
+                        <strong className="sa-blue">{r.full_name}</strong>
+                        <div className="sa-sub">{r.email} • PAN: {r.pan_number}</div>
+                      </td>
+                      <td className="sa-num">{fmtInr(r.corpus)}</td>
+                      <td className="sa-num">
+                        <strong className={r.deployed_pct >= 50 ? "sa-pos" : "sa-amber"}>
+                          {r.deployed_pct}%
+                        </strong>
+                        <div className="sa-sub">{fmtInr(r.invested)}</div>
+                      </td>
+                      <td style={{ maxWidth: 260 }}>
+                        <div style={{ fontSize: 11 }}>
+                          {r.held_symbols?.length ? r.held_symbols.join(", ") : "—"}
+                        </div>
+                      </td>
+                      <td>
+                        {r.matched_trades_count > 0 ? (
+                          <div style={{ fontSize: 11 }}>
+                            <strong>{r.matched_trades_count} trade(s)</strong>
+                            <div className="sa-sub">
+                              {r.recent_matched_trades?.[0]?.trade_date} • {r.recent_matched_trades?.[0]?.symbol}
+                            </div>
+                          </div>
+                        ) : (
+                          <span className="sa-sub">—</span>
+                        )}
+                      </td>
+                      <td>
+                        <button onClick={() => openClientDetail(r)} className="sa-btn sa-btn-accent">
+                          EDIT / VIEW
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
         </div>
       )}
 
