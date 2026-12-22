@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { generateStatementPdf } from "@/lib/generateStatementPdf";
+import { BiometricAuth } from "@aparajita/capacitor-biometric-auth";
 
 const ENGINE_URL = "https://cha-ai-technologies.onrender.com";
 const getOrCreateDeviceId = (): string => {
@@ -704,11 +705,24 @@ const handleDistillDayRule = async () => {
       const savedEmail = (localStorage.getItem("CHA_AI_SAVED_EMAIL") || "").trim().toLowerCase();
       const bioTrusted = localStorage.getItem("CHA_AI_BIO_TRUSTED") === "1";
 
+      if (savedEmail) {
+        setLoginEmail(savedEmail);
+      }
+
+      // FAST PATH: Agar device pehle se trusted hai, to checkBiometry() ka wait kiye bina
+      // turant fingerprint popup trigger karo (~0.3s)
+      if (savedEmail && bioTrusted) {
+        setIsMobileBiometricDevice(true);
+        setAuthChecking(false);
+        verifySavedMobileBiometric(savedEmail);
+        return;
+      }
+
+      // Fallback (Sirf first-time setup par chalega)
       let mobileBioAvailable = false;
       try {
         const cap = (window as any).Capacitor;
         if (cap && cap.isNativePlatform && cap.isNativePlatform()) {
-          const { BiometricAuth } = await import("@aparajita/capacitor-biometric-auth");
           const check = await BiometricAuth.checkBiometry();
           mobileBioAvailable = Boolean(check.isAvailable || (check as any).deviceIsSecure);
         } else {
@@ -719,27 +733,20 @@ const handleDistillDayRule = async () => {
             window.PublicKeyCredential &&
             typeof PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable === "function"
           ) {
-            mobileBioAvailable = await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
+            mobileBioAvailable =
+              await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
           }
         }
       } catch {
         mobileBioAvailable = false;
       }
 
-      // Show blue Fingerprint button if device has biometrics OR was previously trusted
       const showBio = mobileBioAvailable || bioTrusted;
       setIsMobileBiometricDevice(showBio);
-
-      if (savedEmail) {
-        setLoginEmail(savedEmail);
-      }
-
-      // Immediately hide "VERIFYING..." black screen so Login / Fingerprint button renders instantly
       setAuthChecking(false);
 
-      // On trusted biometric mobile/APK, auto-prompt fingerprint right away
       if (savedEmail && showBio) {
-        await verifySavedMobileBiometric(savedEmail);
+        verifySavedMobileBiometric(savedEmail);
       }
     };
     initDeviceAuth();
