@@ -1552,33 +1552,71 @@ export default function SuperAdminPortal() {
             </div>
 
             {alertModal.loading ? (
-              <div className="sa-sub" style={{ textAlign: "center", padding: "24px 0" }}>Loading...</div>
+              <div className="sa-sub" style={{ textAlign: "center", padding: "24px 0" }}>
+                Checking news impact...
+              </div>
             ) : alertModal.type === "SUMMARY" ? (
               <div style={{ fontSize: 12.5, lineHeight: 1.55, display: "flex", flexDirection: "column", gap: 12 }}>
-                <div>{alertModal.data?.overview}</div>
-                {alertModal.data?.key_positives?.length > 0 && (
+                {alertModal.data?.one_line_verdict && (() => {
+                  const tag = String(alertModal.data?.impact_tag || "NEUTRAL").toUpperCase();
+                  const isGood = tag === "GOOD";
+                  const isBad = tag === "BAD";
+                  return (
+                    <div
+                      style={{
+                        padding: "12px",
+                        borderRadius: 8,
+                        background: isGood
+                          ? "rgba(16,185,129,0.12)"
+                          : isBad
+                          ? "rgba(239,68,68,0.12)"
+                          : "rgba(245,158,11,0.12)",
+                        border: `1.5px solid ${isGood ? "var(--pos)" : isBad ? "var(--neg)" : "var(--amber)"}`,
+                      }}
+                    >
+                      <div
+                        className={`sa-label ${isGood ? "sa-pos" : isBad ? "sa-neg" : "sa-amber"}`}
+                        style={{ marginBottom: 4 }}
+                      >
+                        {isGood ? "✓ FAYDEMAND NEWS" : isBad ? "✕ NUKSANDAYAK NEWS" : "• NEUTRAL / UNCLEAR"}
+                      </div>
+                      <div style={{ fontWeight: 800, fontSize: 13.5, color: "var(--text)" }}>
+                        {alertModal.data.one_line_verdict}
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {alertModal.data?.exact_trigger_headline && (
                   <div>
-                    <div className="sa-label sa-pos" style={{ marginBottom: 4 }}>Key Positives</div>
-                    <ul style={{ margin: 0, paddingLeft: 18 }}>
-                      {alertModal.data.key_positives.map((p: string, i: number) => (
-                        <li key={i}>{p}</li>
-                      ))}
-                    </ul>
+                    <div className="sa-label sa-blue" style={{ marginBottom: 3 }}>Exact News Trigger</div>
+                    <div style={{ fontWeight: 700, color: "var(--text)" }}>
+                      {alertModal.data.exact_trigger_headline}
+                    </div>
                   </div>
                 )}
-                {alertModal.data?.key_risks?.length > 0 && (
+
+                {alertModal.data?.what_actually_happened && (
                   <div>
-                    <div className="sa-label sa-neg" style={{ marginBottom: 4 }}>Key Risks</div>
+                    <div className="sa-label" style={{ marginBottom: 3 }}>What Actually Happened</div>
+                    <div style={{ color: "var(--text)" }}>{alertModal.data.what_actually_happened}</div>
+                  </div>
+                )}
+
+                {alertModal.data?.why_system_flagged_it?.length > 0 && (
+                  <div>
+                    <div className="sa-label sa-amber" style={{ marginBottom: 3 }}>Why System Flagged It</div>
                     <ul style={{ margin: 0, paddingLeft: 18 }}>
-                      {alertModal.data.key_risks.map((r: string, i: number) => (
+                      {alertModal.data.why_system_flagged_it.map((r: string, i: number) => (
                         <li key={i}>{r}</li>
                       ))}
                     </ul>
                   </div>
                 )}
-                {alertModal.data?.actionable_view && (
-                  <div style={{ padding: 10, borderRadius: 8, background: "var(--card-alt)", border: "1px solid var(--accent)", color: "var(--pos)", fontWeight: 700 }}>
-                    {alertModal.data.actionable_view}
+
+                {alertModal.data?.source_snippet && (
+                  <div style={{ padding: 9, borderRadius: 6, background: "var(--bg)", borderLeft: "3px solid var(--blue)", fontSize: 11.5, color: "var(--muted)", fontStyle: "italic" }}>
+                    “{alertModal.data.source_snippet}”
                   </div>
                 )}
               </div>
