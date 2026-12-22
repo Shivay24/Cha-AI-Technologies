@@ -3380,35 +3380,57 @@ async def get_symbol_full_news(symbol: str):
 @app.post("/api/alerts/{symbol}/ai-summary")
 async def generate_alert_ai_summary(symbol: str, payload: dict = Body(default={})):
     sym = symbol.replace(".NS", "").strip().upper()
-    thesis = str(payload.get("catalyst_thesis") or "")
-    snap = await _get_live_stock_snapshot(sym)
+    thesis = str(payload.get("catalyst_thesis") or "").strip()
+
     news_resp = await get_symbol_full_news(sym)
-    headlines = [a["title"] for a in (news_resp.get("articles") or [])[:8]]
+    articles = news_resp.get("articles") or []
+    headlines_text = "\n".join(
+        [f"- {a['title']}" + (f": {a['summary']}" if a.get("summary") else "") for a in articles[:8]]
+    )
 
     prompt = (
-        f"You are a Senior PMS Analyst. Give a crisp, structured investment summary for {sym} based on live metrics & recent news.\n"
-        f"Live Snapshot: CMP ₹{snap.get('current_price')}, MCap ₹{snap.get('market_cap_cr')} Cr, P/E {snap.get('pe')}, ROCE {snap.get('roce')}%, "
-        f"Sales Growth {snap.get('yoy_sales_growth')}%, Profit Growth {snap.get('yoy_profit_growth')}%, Pledge {snap.get('promoter_pledge_pct')}%.\n"
-        f"Recent Headlines: {'; '.join(headlines)}\n"
-        f"Alert Context: {thesis[:600]}\n"
-        "Return strict JSON: "
-        '{"overview":"2-line business & catalyst summary","key_positives":["p1","p2"],"key_risks":["r1","r2"],"actionable_view":"1-line PMS verdict"}'
+        f"You are explaining a stock news alert for {sym} in super simple, everyday words.\n"
+        f"STRICT RULES:\n"
+        f"- DO NOT mention P/E, ROCE, Market Cap, D/E, PEG, Sales Growth, or CMP.\n"
+        f"- Start with a blunt, easy 1-line verdict telling whether this news is GOOD, BAD, or NEUTRAL for the company and why.\n"
+        f"- Use plain Hinglish/simple English words anyone can grasp in 2 seconds (e.g. 'Company ko naya bada order mila hai, isse business aur kamai badhegi').\n\n"
+        f"ALERT TRIGGER TEXT:\n{thesis}\n\n"
+        f"RECENT NEWS FOR {sym}:\n{headlines_text}\n\n"
+        "Reply ONLY in strict JSON:\n"
+        "{\n"
+        '  "impact_tag": "GOOD" or "BAD" or "NEUTRAL",\n'
+        '  "one_line_verdict": "1 super simple line: faydemand hai ya nahi, aur seedha reason",\n'
+        '  "exact_trigger_headline": "1 crisp line naming the exact news event",\n'
+        '  "what_actually_happened": "2-3 plain lines summarizing only the news fact",\n'
+        '  "why_system_flagged_it": ["Simple reason 1", "Simple reason 2"],\n'
+        '  "source_snippet": "Shortest exact excerpt from the news"\n'
+        "}"
     )
+
     try:
-        res = await triage_news(f"AI Summary: {sym}", prompt)
-        if isinstance(res, dict) and res.get("overview"):
-            return {"symbol": sym, "summary": res, "articles_used": len(headlines)}
+        res = await triage_news(f"Simple News Verdict: {sym}", prompt)
+        if isinstance(res, dict) and (res.get("one_line_verdict") or res.get("exact_trigger_headline")):
+            return {"symbol": sym, "summary": res, "articles_used": len(articles)}
     except Exception:
         pass
+
+    first_bullet = ""
+    for line in thesis.splitlines():
+        clean = line.strip().lstrip("•").strip()
+        if clean and not clean.lower().startswith(("alpha vs", "2y crisis", "devil's advocate")):
+            first_bullet = clean
+            break
 
     return {
         "symbol": sym,
         "summary": {
-            "overview": f"{sym} currently trades at ₹{snap.get('current_price') or '—'} with MCap ₹{snap.get('market_cap_cr') or '—'} Cr and P/E {snap.get('pe') or '—'}.",
-            "key_positives": [f"Sales Growth: {snap.get('yoy_sales_growth') or 0}%", f"ROCE: {snap.get('roce') or 0}%"],
-            "key_risks": [f"Promoter Pledge: {snap.get('promoter_pledge_pct') or 0}%", "Verify latest quarterly margin trends in Full News."],
-            "actionable_view": "Review full news headlines and align entry with stop-loss discipline.",
+            "impact_tag": "NEUTRAL",
+            "one_line_verdict": first_bullet[:140] or "News ke mutabik seedha fayda/nuksan clear nahi hai — Full News check karein.",
+            "exact_trigger_headline": first_bullet[:160] or (articles[0]["title"] if articles else f"{sym} news event detected"),
+            "what_actually_happened": first_bullet or (articles[0].get("summary") or articles[0]["title"] if articles else "Open Full News to read the original article."),
+            "why_system_flagged_it": ["System ne is news event ko relevant maankar flag kiya hai."],
+            "source_snippet": articles[0]["title"] if articles else "",
         },
-        "articles_used": len(headlines),
+        "articles_used": len(articles),
     }
 app.include_router(super_admin_router)
