@@ -1691,6 +1691,17 @@ async def run_auto_news_pulse(request: Request, force: bool = False):
                     saved_to_alerts = bool(ins_resp is not None)
                 else:
                     old_thesis = str(existing[0].get("catalyst_thesis") or "")
+                    # Duplicate check: agar 45%+ words match karte hain to skip karo (sirf CMP update karo)
+                    if _is_similar_thesis(old_thesis, raw_thesis):
+                        await _sb_request(
+                            "PATCH",
+                            f"cio_alerts?id=eq.{existing[0]['id']}",
+                            json_body={
+                                "cmp": float(item.get("cmp") or existing[0].get("cmp") or 0),
+                            },
+                        )
+                        continue
+
                     merged_thesis = f"• [{time_tag}] {raw_thesis}\n{old_thesis}"[:1800]
                     upd_resp = await _sb_request(
                         "PATCH",
@@ -1701,7 +1712,6 @@ async def run_auto_news_pulse(request: Request, force: bool = False):
                         },
                     )
                     saved_to_alerts = bool(upd_resp is not None)
-
                 if saved_to_alerts:
                     newly_inserted_msgs.append(
                         f"{sym} ({item.get('verdict', 'BUY')} | +{item.get('expected_upside_pct', 30)}% 1Y)"
@@ -3343,4 +3353,62 @@ init_super_admin_deps(
     totp_secret=ADMIN_TOTP_SECRET,
     api_burn_stats=API_BURN_STATS,
 )
+@app.get("/alerts/{symbol}/full-news")
+@app.get("/api/alerts/{symbol}/full-news")
+async def get_symbol_full_news(symbol: str):
+    sym = symbol.replace(".NS", "").strip().upper()
+    news_items: List[Dict[str, str]] = []
+    try:
+        rss_url = f"https://news.google.com/rss/search?q={urllib.parse.quote(sym + ' share price NSE')}+when:7d&hl=en-IN&gl=IN&ceid=IN:en"
+        async with httpx.AsyncClient(timeout=8.0, headers={"User-Agent": "Mozilla/5.0"}, follow_redirects=True) as cli:
+            r = await cli.get(rss_url)
+            if r.status_code == 200:
+                soup = BeautifulSoup(r.text, "xml")
+                for item in soup.select("item")[:12]:
+                    title = item.title.get_text(strip=True) if item.title else ""
+                    link = item.link.get_text(strip=True) if item.link else ""
+                    pub = item.pubDate.get_text(strip=True) if item.pubDate else ""
+                    desc = BeautifulSoup(item.description.get_text(), "html.parser").get_text(" ", strip=True) if item.description else ""
+                    if title:
+                        news_items.append({"title": title, "summary": desc[:260], "link": link, "published": pub[:22]})
+    except Exception:
+        pass
+    return {"symbol": sym, "count": len(news_items), "articles": news_items}
+
+
+@app.post("/alerts/{symbol}/ai-summary")
+@app.post("/api/alerts/{symbol}/ai-summary")
+async def generate_alert_ai_summary(symbol: str, payload: dict = Body(default={})):
+    sym = symbol.replace(".NS", "").strip().upper()
+    thesis = str(payload.get("catalyst_thesis") or "")
+    snap = await _get_live_stock_snapshot(sym)
+    news_resp = await get_symbol_full_news(sym)
+    headlines = [a["title"] for a in (news_resp.get("articles") or [])[:8]]
+
+    prompt = (
+        f"You are a Senior PMS Analyst. Give a crisp, structured investment summary for {sym} based on live metrics & recent news.\n"
+        f"Live Snapshot: CMP ₹{snap.get('current_price')}, MCap ₹{snap.get('market_cap_cr')} Cr, P/E {snap.get('pe')}, ROCE {snap.get('roce')}%, "
+        f"Sales Growth {snap.get('yoy_sales_growth')}%, Profit Growth {snap.get('yoy_profit_growth')}%, Pledge {snap.get('promoter_pledge_pct')}%.\n"
+        f"Recent Headlines: {'; '.join(headlines)}\n"
+        f"Alert Context: {thesis[:600]}\n"
+        "Return strict JSON: "
+        '{"overview":"2-line business & catalyst summary","key_positives":["p1","p2"],"key_risks":["r1","r2"],"actionable_view":"1-line PMS verdict"}'
+    )
+    try:
+        res = await triage_news(f"AI Summary: {sym}", prompt)
+        if isinstance(res, dict) and res.get("overview"):
+            return {"symbol": sym, "summary": res, "articles_used": len(headlines)}
+    except Exception:
+        pass
+
+    return {
+        "symbol": sym,
+        "summary": {
+            "overview": f"{sym} currently trades at ₹{snap.get('current_price') or '—'} with MCap ₹{snap.get('market_cap_cr') or '—'} Cr and P/E {snap.get('pe') or '—'}.",
+            "key_positives": [f"Sales Growth: {snap.get('yoy_sales_growth') or 0}%", f"ROCE: {snap.get('roce') or 0}%"],
+            "key_risks": [f"Promoter Pledge: {snap.get('promoter_pledge_pct') or 0}%", "Verify latest quarterly margin trends in Full News."],
+            "actionable_view": "Review full news headlines and align entry with stop-loss discipline.",
+        },
+        "articles_used": len(headlines),
+    }
 app.include_router(super_admin_router)
