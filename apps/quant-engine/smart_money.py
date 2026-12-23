@@ -511,10 +511,13 @@ async def get_smart_money_overlap(category: str = "ALL", style: str = "ALL", wit
     aggregated = _aggregate_holdings(rows)
 
     if with_volatility and aggregated:
-        top_slice = aggregated[:20]
-        vols = await asyncio.gather(*[_fetch_stock_volatility(x["symbol"]) for x in top_slice])
-        for item, v in zip(top_slice, vols):
-            item["volatility"] = v
+        top_slice = aggregated[:60]
+        # Ek saath saare calls na jayein, isliye 10-10 ke batches mein fetch karein
+        for i in range(0, len(top_slice), 10):
+            batch = top_slice[i : i + 10]
+            vols = await asyncio.gather(*[_fetch_stock_volatility(x["symbol"]) for x in batch])
+            for item, v in zip(batch, vols):
+                item["volatility"] = v
 
     return {
         "count": len(aggregated),
