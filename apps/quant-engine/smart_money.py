@@ -448,8 +448,19 @@ async def auto_sync_mf_holdings(payload: Dict[str, Any] = Body(default={})):
                         pass
                     return clean_q[:20].upper()
 
+                seen_resolved_syms = set()
+                saved_for_fund = 0
+
                 for raw_name, wt_val in found_rows[:30]:
                     nse_sym = await _resolve_nse_sym(raw_name)
+                    nse_sym_clean = re.sub(r"[^A-Z0-9&-]", "", nse_sym.upper())
+
+                    if not nse_sym_clean or " " in nse_sym.strip() or len(nse_sym_clean) > 15:
+                        continue
+                    if nse_sym_clean in seen_resolved_syms:
+                        continue
+
+                    seen_resolved_syms.add(nse_sym_clean)
                     await _sb_request_fn(
                         "POST",
                         "mf_holdings_snapshot",
@@ -458,7 +469,7 @@ async def auto_sync_mf_holdings(payload: Dict[str, Any] = Body(default={})):
                             "fund_name": fname,
                             "category": f.get("category", "MIDCAP"),
                             "style": f.get("style", "GROWTH"),
-                            "symbol": nse_sym,
+                            "symbol": nse_sym_clean,
                             "weight_pct": wt_val,
                             "month_change_pct": 0.0,
                             "snapshot_month": snap_month,
@@ -466,24 +477,9 @@ async def auto_sync_mf_holdings(payload: Dict[str, Any] = Body(default={})):
                         },
                         prefer="resolution=merge-duplicates,return=minimal",
                     )
-                for sym_label, wt_val in found_rows[:30]:
-                    await _sb_request_fn(
-                        "POST",
-                        "mf_holdings_snapshot",
-                        params={"on_conflict": "fund_name,symbol,snapshot_month"},
-                        json_body={
-                            "fund_name": fname,
-                            "category": f.get("category", "MIDCAP"),
-                            "style": f.get("style", "GROWTH"),
-                            "symbol": sym_label,
-                            "weight_pct": wt_val,
-                            "month_change_pct": 0.0,
-                            "snapshot_month": snap_month,
-                            "updated_at": now_iso,
-                        },
-                        prefer="resolution=merge-duplicates,return=minimal",
-                    )
-                synced.append({"fund_name": fname, "rows_saved": min(len(found_rows), 30)})
+                    saved_for_fund += 1
+
+                synced.append({"fund_name": fname, "rows_saved": saved_for_fund})
             except Exception as ex:
                 failed.append({
                     "fund_name": fname,
