@@ -2421,15 +2421,19 @@ async def get_pms_summary(owner_id: str = "00000000-0000-0000-0000-000000000001"
                 res = r.json()["chart"]["result"][0]
                 meta = res.get("meta") or {}
                 closes = [c for c in res["indicators"]["quote"][0]["close"] if c is not None]
-                if closes:
-                    curr = float(closes[-1])
-                    live_prices[s] = curr
-                    if len(closes) >= 2:
-                        prev_closes[s] = float(closes[-2])
-                    elif meta.get("previousClose"):
-                        prev_closes[s] = float(meta["previousClose"])
-                    else:
-                        prev_closes[s] = curr
+
+                # 1. Real-time market price ko priority do (subah market open par sabse accurate)
+                curr = float(meta.get("regularMarketPrice") or (closes[-1] if closes else 0.0))
+                if curr <= 0:
+                    return
+                live_prices[s] = curr
+
+                # 2. Previous close: meta.previousClose -> warna 2nd last candle
+                prev_c = float(
+                    meta.get("previousClose")
+                    or (closes[-2] if len(closes) >= 2 else curr)
+                )
+                prev_closes[s] = prev_c if prev_c > 0 else curr
         except Exception:
             pass
 
