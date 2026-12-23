@@ -560,3 +560,113 @@ async def check_single_symbol_smart_money(symbol: str):
         **summary,
         "volatility": vol,
     }
+@router.get("/funds/summary")
+async def get_funds_conviction_summary(category: str = "ALL"):
+    """
+    Returns tracked MFs filtered by category (MIDCAP/SMALLCAP/ALL),
+    along with each fund's total tracked stocks and how many MFs also hold each stock.
+    """
+    if not _sb_request_fn:
+        raise HTTPException(status_code=500, detail="Smart Money DB not initialized")
+
+    all_rows = await _sb_request_fn(
+        "GET",
+        "mf_holdings_snapshot",
+        params={"select": "*", "order": "snapshot_month.desc", "limit": "2000"},
+    ) or []
+
+    # Build global stock -> unique funds holding map
+    stock_to_funds: Dict[str, set] = {}
+    fund_holdings: Dict[str, Dict[str, Any]] = {}
+
+    for r in all_rows:
+        sym = str(r.get("symbol") or "").replace(".NS", "").strip().upper()
+        fname = str(r.get("fund_name") or "").strip()
+        if not sym or not fname:
+            continue
+        cat = str(r.get("category") or "MIDCAP").upper()
+        style = str(r.get("style") or "GROWTH").upper()
+        wt = float(r.get("weight_pct") or 0.0)
+
+        stock_to_funds.setdefault(sym, set()).add(fname)
+
+        if fname not in fund_holdings:
+            fund_holdings[fname] = {
+                "fund_name": fname,
+                "category": cat,
+                "style": style,
+                "stocks": {},
+            }
+        # Keep highest/latest weight per symbol
+        if sym not in fund_holdings[fname]["stocks"]:
+            fund_holdings[fname]["stocks"][sym] = {
+                "symbol": sym,
+                "weight_pct": wt,
+                "month_change_pct": float(r.get("month_change_pct") or 0.0),
+            }
+
+    target_cat = category.upper()
+    funds_out: List[Dict[str, Any]] = []
+    for fname, info in fund_holdings.items():
+        if target_cat != "ALL" and info["category"] != target_cat:
+            continue
+        stocks_list = []
+        shared_cnt = 0
+        total_overlap_sum = 0
+        for sym, sdata in info["stocks"].items():
+            other_count = len(stock_to_funds.get(sym, set()))
+            if other_count >= 2:
+                shared_cnt += 1
+            total_overlap_sum += other_count
+            stocks_list.append({
+                **sdata,
+                "held_by_total_mfs": other_count,
+                "consensus_tag": (
+                    "HIGH_CONSENSUS" if other_count >= 4
+                    else "SHARED" if other_count >= 2
+                    else "UNIQUE_PICK"
+                ),
+            })
+
+        stocks_list.sort(key=lambda x: (x["held_by_total_mfs"], x["weight_pct"]), reverse=True)
+        total_stocks = len(stocks_list)
+        avg_mf_backing = round(total_overlap_sum / total_stocks, 2) if total_stocks else 0.0
+
+        funds_out.append({
+            "fund_name": fname,
+            "category": info["category"],
+            "style": info["style"],
+            "total_stocks": total_stocks,
+            "shared_stocks": shared_cnt,
+            "unique_stocks": total_stocks - shared_cnt,
+            "avg_mf_backing": avg_mf_backing,
+            "holdings": stocks_list,
+        })
+
+    funds_out.sort(key=lambda x: (x["avg_mf_backing"], x["total_stocks"]), reverse=True)
+
+    # Also return stock cap counts across all snapshots
+    sym_cats: Dict[str, set] = {}
+    for r in all_rows:
+        sym = str(r.get("symbol") or "").replace(".NS", "").strip().upper()
+        cat = str(r.get("category") or "").upper()
+        if sym and cat:
+            sym_cats.setdefault(sym, set()).add(cat)
+
+    midcap_only = sum(1 for c in sym_cats.values() if c == {"MIDCAP"})
+    smallcap_only = sum(1 for c in sym_cats.values() if c == {"SMALLCAP"})
+    both_caps = sum(1 for c in sym_cats.values() if "MIDCAP" in c and "SMALLCAP" in c)
+
+    return {
+        "category_filter": target_cat,
+        "total_funds": len(funds_out),
+        "stock_counts": {
+            "total_unique_stocks": len(sym_cats),
+            "midcap_stocks": sum(1 for c in sym_cats.values() if "MIDCAP" in c),
+            "smallcap_stocks": sum(1 for c in sym_cats.values() if "SMALLCAP" in c),
+            "midcap_only": midcap_only,
+            "smallcap_only": smallcap_only,
+            "both_mid_and_small": both_caps,
+        },
+        "funds": funds_out,
+    }
