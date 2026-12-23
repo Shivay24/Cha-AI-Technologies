@@ -59,6 +59,24 @@ export default function SuperAdminPortal() {
   const [selectedFund, setSelectedFund] = useState<any | null>(null);
   const [smFundsLoading, setSmFundsLoading] = useState(false);
 
+  // Smart Money Overlap Table: Search, Filters & Multi-Column Sorting
+  const [smSearch, setSmSearch] = useState("");
+  const [smConvFilter, setSmConvFilter] = useState("ALL");
+  const [smVolFilter, setSmVolFilter] = useState("ALL");
+  const [smSortKey, setSmSortKey] = useState<string>("fund_count");
+  const [smSortDir, setSmSortDir] = useState<"asc" | "desc">("desc");
+
+  const toggleSmSort = (key: string) => {
+    if (smSortKey === key) {
+      setSmSortDir((d) => (d === "asc" ? "desc" : "asc"));
+    } else {
+      setSmSortKey(key);
+      setSmSortDir(
+        key === "symbol" || key === "conviction_badge" || key === "vol_tag" ? "asc" : "desc"
+      );
+    }
+  };
+
   const [authed, setAuthed] = useState(false);
   const [checking, setChecking] = useState(true);
   const [totpCode, setTotpCode] = useState("");
@@ -901,6 +919,60 @@ export default function SuperAdminPortal() {
     return "sa-sub";
   };
 
+  const filteredSmOverlap = [...smOverlap]
+    .filter((row: any) => {
+      const q = smSearch.trim().toUpperCase();
+      if (q) {
+        const symMatch = String(row.symbol || "").toUpperCase().includes(q);
+        const fundMatch = (row.funds || []).some((f: any) =>
+          String(f.fund_name || "").toUpperCase().includes(q)
+        );
+        if (!symMatch && !fundMatch) return false;
+      }
+      if (smConvFilter !== "ALL" && row.conviction_badge !== smConvFilter) return false;
+      if (smVolFilter !== "ALL") {
+        const vTag = row.volatility?.vol_tag || "UNAVAILABLE";
+        if (vTag !== smVolFilter) return false;
+      }
+      return true;
+    })
+    .sort((a: any, b: any) => {
+      const dir = smSortDir === "asc" ? 1 : -1;
+      const getVal = (r: any) => {
+        switch (smSortKey) {
+          case "symbol":
+            return String(r.symbol || "");
+          case "fund_count":
+            return Number(r.fund_count || 0);
+          case "gmv":
+            return (
+              Number(r.growth_count || 0) * 100 +
+              Number(r.momentum_count || 0) * 10 +
+              Number(r.value_count || 0)
+            );
+          case "avg_weight_pct":
+            return Number(r.avg_weight_pct || 0);
+          case "conviction_badge":
+            return String(r.conviction_badge || "");
+          case "atr_pct_14d":
+            return r.volatility?.atr_pct_14d ?? -999;
+          case "annual_vol_pct":
+            return r.volatility?.annual_vol_pct ?? -999;
+          case "vol_tag":
+            return String(r.volatility?.vol_tag || "ZZZ");
+          default:
+            return Number(r.fund_count || 0);
+        }
+      };
+      const va = getVal(a);
+      const vb = getVal(b);
+      if (typeof va === "string" && typeof vb === "string") return va.localeCompare(vb) * dir;
+      return (va > vb ? 1 : va < vb ? -1 : 0) * dir;
+    });
+
+  const sortArrow = (key: string) =>
+    smSortKey === key ? (smSortDir === "asc" ? " ▲" : " ▼") : "";
+
   return (
     <div className="sa-root">
       <style>{styles}</style>
@@ -1691,28 +1763,99 @@ export default function SuperAdminPortal() {
             )}
           </div>
 
+          {/* SMART MONEY OVERLAP TABLE WITH SEARCH, FILTERS & SORTING */}
           <div className="sa-card">
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
+              <input
+                className="sa-input"
+                style={{ flex: "1 1 220px", maxWidth: 300 }}
+                placeholder="Search stock (MCX) or fund (Nippon)..."
+                value={smSearch}
+                onChange={(e) => setSmSearch(e.target.value)}
+              />
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+                <select
+                  className="sa-input"
+                  style={{ width: 175 }}
+                  value={smConvFilter}
+                  onChange={(e) => setSmConvFilter(e.target.value)}
+                >
+                  <option value="ALL">All Convictions</option>
+                  <option value="TRI_STYLE_HIGH_CONVICTION">Tri-Style (3 Styles)</option>
+                  <option value="DUAL_STYLE_CONSENSUS">Dual-Style (2 Styles)</option>
+                  <option value="SINGLE_STYLE_HOLD">Single-Style (1 Style)</option>
+                  <option value="CROWDED_TRADE">Crowded Trade</option>
+                </select>
+                <select
+                  className="sa-input"
+                  style={{ width: 165 }}
+                  value={smVolFilter}
+                  onChange={(e) => setSmVolFilter(e.target.value)}
+                >
+                  <option value="ALL">All Vol Tags</option>
+                  <option value="CALM_COMPOUNDER">Calm Compounder</option>
+                  <option value="MODERATE_SWING">Moderate Swing</option>
+                  <option value="HIGH_BETA_WILD">High Beta Wild</option>
+                </select>
+                {(smSearch || smConvFilter !== "ALL" || smVolFilter !== "ALL") && (
+                  <button
+                    onClick={() => {
+                      setSmSearch("");
+                      setSmConvFilter("ALL");
+                      setSmVolFilter("ALL");
+                    }}
+                    className="sa-btn"
+                  >
+                    CLEAR
+                  </button>
+                )}
+                <span className="sa-sub" style={{ fontSize: 11, fontWeight: 700 }}>
+                  {filteredSmOverlap.length} / {smOverlap.length}
+                </span>
+              </div>
+            </div>
+
             {smOverlap.length === 0 ? (
               <div className="sa-sub" style={{ padding: "12px 0" }}>
                 No MF holdings uploaded yet. Click <strong>Seed 15 Funds</strong> to register the default Mid-Cap &amp; Small-Cap funds, then use <strong>AUTO-SYNC HOLDINGS</strong> or <strong>UPLOAD CSV</strong> above.
+              </div>
+            ) : filteredSmOverlap.length === 0 ? (
+              <div className="sa-sub" style={{ padding: "12px 0" }}>
+                No stocks match your current search/filter. Click <strong>CLEAR</strong> to reset.
               </div>
             ) : (
               <table className="sa-table">
                 <thead>
                   <tr>
-                    <th>Symbol</th>
-                    <th className="sa-num">Funds</th>
-                    <th className="sa-num">G / M / V</th>
-                    <th className="sa-num">Avg Wt %</th>
-                    <th>Conviction</th>
-                    <th className="sa-num">ATR % (14D)</th>
-                    <th className="sa-num">Ann Vol / DD</th>
-                    <th>Vol Tag</th>
+                    <th style={{ cursor: "pointer" }} onClick={() => toggleSmSort("symbol")}>
+                      Symbol{sortArrow("symbol")}
+                    </th>
+                    <th className="sa-num" style={{ cursor: "pointer" }} onClick={() => toggleSmSort("fund_count")}>
+                      Funds{sortArrow("fund_count")}
+                    </th>
+                    <th className="sa-num" style={{ cursor: "pointer" }} onClick={() => toggleSmSort("gmv")}>
+                      G / M / V{sortArrow("gmv")}
+                    </th>
+                    <th className="sa-num" style={{ cursor: "pointer" }} onClick={() => toggleSmSort("avg_weight_pct")}>
+                      Avg Wt %{sortArrow("avg_weight_pct")}
+                    </th>
+                    <th style={{ cursor: "pointer" }} onClick={() => toggleSmSort("conviction_badge")}>
+                      Conviction{sortArrow("conviction_badge")}
+                    </th>
+                    <th className="sa-num" style={{ cursor: "pointer" }} onClick={() => toggleSmSort("atr_pct_14d")}>
+                      ATR % (14D){sortArrow("atr_pct_14d")}
+                    </th>
+                    <th className="sa-num" style={{ cursor: "pointer" }} onClick={() => toggleSmSort("annual_vol_pct")}>
+                      Ann Vol / DD{sortArrow("annual_vol_pct")}
+                    </th>
+                    <th style={{ cursor: "pointer" }} onClick={() => toggleSmSort("vol_tag")}>
+                      Vol Tag{sortArrow("vol_tag")}
+                    </th>
                     <th>Check</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {smOverlap.map((row: any) => {
+                  {filteredSmOverlap.map((row: any) => {
                     const v = row.volatility || {};
                     return (
                       <tr key={row.symbol}>
