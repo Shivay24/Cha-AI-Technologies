@@ -1,5 +1,6 @@
 import asyncio
 import io
+import re
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional
 
@@ -394,18 +395,32 @@ async def auto_sync_mf_holdings(payload: Dict[str, Any] = Body(default={})):
                     continue
 
                 soup = BeautifulSoup(r.text, "html.parser")
+                BAD_WORDS = (
+                    "FUND", "MIDCAP", "MID CAP", "SMALLCAP", "SMALL CAP",
+                    "LARGECAP", "LARGE CAP", "FLEXICAP", "MULTI CAP",
+                    "INDEX", "ETF", "DIRECT", "REGULAR", "PLAN", "SCHEME",
+                    "GROWTH", "IDCW", "TOTAL", "CASH", "TREPS", "NET CURRENT"
+                )
                 found_rows = []
+                seen_names = set()
                 for tr in soup.select("table tr"):
                     tds = [td.get_text(" ", strip=True) for td in tr.select("td")]
                     if len(tds) < 2:
                         continue
-                    raw_name = tds[0].strip()
+                    raw_name = re.sub(r"\s+", " ", tds[0]).strip()
+                    name_up = raw_name.upper()
+                    # Peer comparison mutual funds & summary rows skip karo
+                    if not raw_name or len(raw_name) < 3 or any(bw in name_up for bw in BAD_WORDS):
+                        continue
+                    if name_up in seen_names:
+                        continue
                     pct_str = next((c for c in tds[1:] if "%" in c), "")
                     if raw_name and pct_str:
                         try:
                             wt = float(pct_str.replace("%", "").replace(",", "").strip())
-                            if 0.05 <= wt <= 25.0:
-                                found_rows.append((raw_name[:25].upper(), round(wt, 2)))
+                            if 0.05 <= wt <= 20.0:
+                                seen_names.add(name_up)
+                                found_rows.append((raw_name, round(wt, 2)))
                         except ValueError:
                             continue
 
@@ -416,6 +431,41 @@ async def auto_sync_mf_holdings(payload: Dict[str, Any] = Body(default={})):
                     })
                     continue
 
+                # Company name -> NSE Symbol resolve via Yahoo Finance search
+                async def _resolve_nse_sym(company_name: str) -> str:
+                    clean_q = re.sub(r"\b(LIMITED|LTD\.?|INDIA|PVT\.?)\b", "", company_name, flags=re.I).strip()
+                    try:
+                        yr = await client.get(
+                            "https://query2.finance.yahoo.com/v1/finance/search",
+                            params={"q": clean_q, "quotesCount": 2, "newsCount": 0},
+                        )
+                        if yr.status_code == 200:
+                            for q in yr.json().get("quotes", []):
+                                s = str(q.get("symbol") or "")
+                                if s.endswith(".NS"):
+                                    return s.replace(".NS", "").upper()
+                    except Exception:
+                        pass
+                    return clean_q[:20].upper()
+
+                for raw_name, wt_val in found_rows[:30]:
+                    nse_sym = await _resolve_nse_sym(raw_name)
+                    await _sb_request_fn(
+                        "POST",
+                        "mf_holdings_snapshot",
+                        params={"on_conflict": "fund_name,symbol,snapshot_month"},
+                        json_body={
+                            "fund_name": fname,
+                            "category": f.get("category", "MIDCAP"),
+                            "style": f.get("style", "GROWTH"),
+                            "symbol": nse_sym,
+                            "weight_pct": wt_val,
+                            "month_change_pct": 0.0,
+                            "snapshot_month": snap_month,
+                            "updated_at": now_iso,
+                        },
+                        prefer="resolution=merge-duplicates,return=minimal",
+                    )
                 for sym_label, wt_val in found_rows[:30]:
                     await _sb_request_fn(
                         "POST",
