@@ -42,6 +42,14 @@ export default function SuperAdminPortal() {
   const [smStyle, setSmStyle] = useState("ALL");
   const [smWithVol, setSmWithVol] = useState(true);
   const [smLoading, setSmLoading] = useState(false);
+  // Auto-Sync & CSV Fallback States
+  const [smSyncing, setSmSyncing] = useState(false);
+  const [smSyncReport, setSmSyncReport] = useState<any | null>(null);
+  const [csvFundName, setCsvFundName] = useState("Motilal Oswal Midcap Fund");
+  const [csvCategory, setCsvCategory] = useState("MIDCAP");
+  const [csvStyle, setCsvStyle] = useState("GROWTH");
+  const [csvFile, setCsvFile] = useState<File | null>(null);
+  const [csvUploading, setCsvUploading] = useState(false);
 
   const [authed, setAuthed] = useState(false);
   const [checking, setChecking] = useState(true);
@@ -267,6 +275,57 @@ export default function SuperAdminPortal() {
       showToast("Error seeding funds.");
     }
   };
+  const runSmAutoSync = async () => {
+    setSmSyncing(true);
+    setSmSyncReport(null);
+    try {
+      const res = await fetch(`${ENGINE_URL}/smart-money/holdings/auto-sync`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const d = await res.json();
+      setSmSyncReport(d);
+      if ((d.synced_count || 0) > 0) {
+        showToast(`Synced ${d.synced_count} fund(s).`);
+        fetchSmartMoneyOverlap();
+      } else {
+        showToast("Auto-sync needs CSV upload fallback.");
+      }
+    } catch {
+      showToast("Auto-sync request failed.");
+    }
+    setSmSyncing(false);
+  };
+
+  const handleSmCsvUpload = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!csvFile || !csvFundName.trim()) {
+      showToast("Select a CSV/Excel file and enter fund name.");
+      return;
+    }
+    setCsvUploading(true);
+    try {
+      const fd = new FormData();
+      fd.append("file", csvFile);
+      fd.append("fund_name", csvFundName.trim());
+      fd.append("category", csvCategory);
+      fd.append("style", csvStyle);
+      const res = await fetch(`${ENGINE_URL}/smart-money/holdings/upload-csv`, {
+        method: "POST",
+        body: fd,
+      });
+      const d = await res.json();
+      if (!res.ok) throw new Error(d.detail || "Upload failed");
+      showToast(`Uploaded ${d.saved_rows} rows for ${d.fund_name}.`);
+      setCsvFile(null);
+      fetchSmartMoneyOverlap();
+    } catch (err: any) {
+      showToast(`CSV Error: ${err.message}`);
+    }
+    setCsvUploading(false);
+  };
+  
 
   const fetchWatchlist = useCallback(async () => {
     try {
@@ -1440,6 +1499,137 @@ export default function SuperAdminPortal() {
             </div>
           </div>
 
+          {/* HYBRID HOLDINGS SYNC: AUTO-FETCH + MANUAL CSV FALLBACK */}
+          <div className="sa-card">
+            <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 10, marginBottom: 12 }}>
+              <div>
+                <div className="sa-label">Hybrid Holdings Sync (Auto-Fetch + Manual CSV Fallback)</div>
+                <div className="sa-sub">If a site structure changes, failed funds appear below — upload CSV/XLSX directly.</div>
+              </div>
+              <button onClick={runSmAutoSync} disabled={smSyncing} className="sa-btn sa-btn-amber">
+                {smSyncing ? "AUTO-SYNCING..." : "⚡ AUTO-SYNC HOLDINGS"}
+              </button>
+            </div>
+
+            {smSyncReport && (smSyncReport.failed_funds || []).length > 0 && (
+              <div style={{ background: "rgba(239,68,68,0.1)", border: "1px solid var(--neg)", borderRadius: 8, padding: 10, marginBottom: 12, fontSize: 11.5 }}>
+                <strong className="sa-neg">
+                  {smSyncReport.failed_count} fund(s) need CSV fallback ({smSyncReport.synced_count || 0} synced):
+                </strong>
+                <ul style={{ margin: "6px 0 0", paddingLeft: 18 }}>
+                  {smSyncReport.failed_funds.slice(0, 8).map((f: any, i: number) => (
+                    <li key={i}><strong>{f.fund_name}</strong>: {f.reason}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            <form onSubmit={handleSmCsvUpload} style={{ display: "grid", gridTemplateColumns: "2fr 1fr 1fr 1.5fr auto", gap: 8, alignItems: "center" }}>
+              <input
+                className="sa-input"
+                placeholder="Fund Name (e.g. Motilal Oswal Midcap Fund)"
+                value={csvFundName}
+                onChange={(e) => setCsvFundName(e.target.value)}
+                required
+              />
+              <select className="sa-input" value={csvCategory} onChange={(e) => setCsvCategory(e.target.value)}>
+                <option value="MIDCAP">MIDCAP</option>
+                <option value="SMALLCAP">SMALLCAP</option>
+                <option value="LARGECAP">LARGECAP</option>
+                <option value="FLEXICAP">FLEXICAP</option>
+                <option value="SIF">SIF</option>
+              </select>
+              <select className="sa-input" value={csvStyle} onChange={(e) => setCsvStyle(e.target.value)}>
+                <option value="GROWTH">GROWTH</option>
+                <option value="MOMENTUM">MOMENTUM</option>
+                <option value="VALUE">VALUE</option>
+                <option value="BLEND">BLEND</option>
+              </select>
+              <input
+                type="file"
+                accept=".csv,.xlsx,.xls"
+                className="sa-input"
+                onChange={(e) => setCsvFile(e.target.files?.[0] || null)}
+              />
+              <button type="submit" disabled={csvUploading} className="sa-btn sa-btn-accent">
+                {csvUploading ? "UPLOADING..." : "UPLOAD CSV"}
+              </button>
+            </form>
+          </div>
+
+          <div className="sa-card">
+            {smOverlap.length === 0 ? (
+              <div className="sa-sub" style={{ padding: "12px 0" }}>
+                No MF holdings uploaded yet. Click <strong>Seed 15 Funds</strong> to register the default Mid-Cap &amp; Small-Cap funds, then use <strong>AUTO-SYNC HOLDINGS</strong> or <strong>UPLOAD CSV</strong> above.
+              </div>
+            ) : (
+              <table className="sa-table">
+                <thead>
+                  <tr>
+                    <th>Symbol</th>
+                    <th className="sa-num">Funds</th>
+                    <th className="sa-num">G / M / V</th>
+                    <th className="sa-num">Avg Wt %</th>
+                    <th>Conviction</th>
+                    <th className="sa-num">ATR % (14D)</th>
+                    <th className="sa-num">Ann Vol / DD</th>
+                    <th>Vol Tag</th>
+                    <th>Check</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {smOverlap.map((row: any) => {
+                    const v = row.volatility || {};
+                    return (
+                      <tr key={row.symbol}>
+                        <td><strong className="sa-blue">{row.symbol}</strong></td>
+                        <td className="sa-num"><strong>{row.fund_count}</strong></td>
+                        <td className="sa-num">
+                          <span className="sa-pos">{row.growth_count}</span> /{" "}
+                          <span className="sa-blue">{row.momentum_count}</span> /{" "}
+                          <span className="sa-amber">{row.value_count}</span>
+                        </td>
+                        <td className="sa-num">{row.avg_weight_pct}%</td>
+                        <td>
+                          <span
+                            className={
+                              row.conviction_badge === "TRI_STYLE_HIGH_CONVICTION"
+                                ? "sa-pos"
+                                : row.conviction_badge === "CROWDED_TRADE"
+                                ? "sa-neg"
+                                : "sa-amber"
+                            }
+                            style={{ fontWeight: 700, fontSize: 11 }}
+                          >
+                            {row.conviction_badge}
+                          </span>
+                        </td>
+                        <td className="sa-num">{v.atr_pct_14d != null ? `${v.atr_pct_14d}%` : "—"}</td>
+                        <td className="sa-num">
+                          {v.annual_vol_pct != null ? `${v.annual_vol_pct}%` : "—"} /{" "}
+                          {v.max_drawdown_1y_pct != null ? `${v.max_drawdown_1y_pct}%` : "—"}
+                        </td>
+                        <td className={volTagColor(v.vol_tag)} style={{ fontWeight: 700, fontSize: 11 }}>
+                          {v.vol_tag || "—"}
+                        </td>
+                        <td>
+                          <button
+                            onClick={() => openAlertMfCheck(row.symbol)}
+                            className="sa-btn"
+                            style={{ padding: "4px 8px", fontSize: 10 }}
+                          >
+                            Details
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </div>
+      )}
           <div className="sa-card">
             {smOverlap.length === 0 ? (
               <div className="sa-sub" style={{ padding: "12px 0" }}>
