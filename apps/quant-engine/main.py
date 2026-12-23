@@ -602,21 +602,31 @@ async def fetch_market_regime_and_sectors() -> Dict[str, Any]:
     except Exception:
         pass
 
-    # Tier B: Cloud-Safe Google News India RSS Parser (bypasses Vercel AWS IP block on NSE)
+    # Tier B: Broader Google News India RSS Parser (safe html.parser fallback)
     if fii_dii_latest["fii_net_cr"] == 0.0 and fii_dii_latest["dii_net_cr"] == 0.0:
         try:
-            rss_url = "https://news.google.com/rss/search?q=FIIs+DIIs+crore+shares+NSE+when:2d&hl=en-IN&gl=IN&ceid=IN:en"
-            async with httpx.AsyncClient(timeout=7.0, headers={"User-Agent": "Mozilla/5.0"}, follow_redirects=True) as g_cli:
+            rss_url = "https://news.google.com/rss/search?q=(FII+OR+FPI)+DII+crore+when:3d&hl=en-IN&gl=IN&ceid=IN:en"
+            async with httpx.AsyncClient(timeout=8.0, headers={"User-Agent": "Mozilla/5.0"}, follow_redirects=True) as g_cli:
                 gr = await g_cli.get(rss_url)
                 if gr.status_code == 200:
-                    soup = BeautifulSoup(gr.text, "xml")
-                    for item in soup.select("item")[:10]:
+                    soup = BeautifulSoup(gr.text, "html.parser")
+                    for item in soup.find_all("item")[:15]:
                         txt = item.title.get_text(" ", strip=True) if item.title else ""
-                        fii_m = re.search(r"FIIs?\s+(?:net\s+)?(buy|bought|purchase|purchased|sell|sold|offload|offloaded)[^0-9\-]*?(?:Rs\.?|₹)?\s*([\d,]+(?:\.\d+)?)\s*(?:cr|crore)", txt, re.I)
-                        dii_m = re.search(r"DIIs?\s+(?:net\s+)?(buy|bought|purchase|purchased|sell|sold|offload|offloaded)[^0-9\-]*?(?:Rs\.?|₹)?\s*([\d,]+(?:\.\d+)?)\s*(?:cr|crore)", txt, re.I)
+                        fii_m = re.search(
+                            r"(?:FIIs?|FPIs?)\s+(?:net\s+)?(buy|bought|purchase|purchased|sell|sold|offload|offloaded|inflow|outflow|dump|dumped)[^0-9\-₹Rs]*?(?:Rs\.?|₹|INR)?\s*([\d,]+(?:\.\d+)?)\s*(?:cr|crore|crores)",
+                            txt,
+                            re.I,
+                        )
+                        dii_m = re.search(
+                            r"DIIs?\s+(?:net\s+)?(buy|bought|purchase|purchased|sell|sold|offload|offloaded|inflow|outflow|pump|pumped)[^0-9\-₹Rs]*?(?:Rs\.?|₹|INR)?\s*([\d,]+(?:\.\d+)?)\s*(?:cr|crore|crores)",
+                            txt,
+                            re.I,
+                        )
                         if fii_m and dii_m:
-                            f_dir = -1 if any(w in fii_m.group(1).lower() for w in ("sell", "sold", "offload")) else 1
-                            d_dir = -1 if any(w in dii_m.group(1).lower() for w in ("sell", "sold", "offload")) else 1
+                            f_word = fii_m.group(1).lower()
+                            d_word = dii_m.group(1).lower()
+                            f_dir = -1 if any(w in f_word for w in ("sell", "sold", "offload", "outflow", "dump")) else 1
+                            d_dir = -1 if any(w in d_word for w in ("sell", "sold", "offload", "outflow")) else 1
                             f_amt = _num(fii_m.group(2)) * f_dir
                             d_amt = _num(dii_m.group(2)) * d_dir
                             if f_amt != 0.0 or d_amt != 0.0:
@@ -631,7 +641,6 @@ async def fetch_market_regime_and_sectors() -> Dict[str, Any]:
                                 break
         except Exception:
             pass
-
     # Persist valid non-zero data to Supabase, or load latest non-zero session
     if fii_dii_latest["fii_net_cr"] != 0.0 or fii_dii_latest["dii_net_cr"] != 0.0:
         try:
