@@ -1,10 +1,13 @@
 import asyncio
+import io
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional
 
 import httpx
 import numpy as np
-from fastapi import APIRouter, Body, HTTPException
+import pandas as pd
+from bs4 import BeautifulSoup
+from fastapi import APIRouter, Body, File, Form, HTTPException, UploadFile
 
 router = APIRouter(prefix="/smart-money", tags=["Smart Money Overlap & Volatility"])
 
@@ -16,7 +19,6 @@ def init_smart_money_deps(sb_request_fn: Callable):
     _sb_request_fn = sb_request_fn
 
 
-# Default curated seed list of popular Indian Mid-Cap & Small-Cap funds tagged by style
 DEFAULT_MF_FUNDS = [
     {"fund_name": "Motilal Oswal Midcap Fund", "amc": "Motilal Oswal", "category": "MIDCAP", "style": "GROWTH"},
     {"fund_name": "HDFC Mid-Cap Opportunities Fund", "amc": "HDFC", "category": "MIDCAP", "style": "VALUE"},
@@ -50,24 +52,20 @@ def _calc_volatility_from_ohlc(highs: List[float], lows: List[float], closes: Li
     h = np.array(highs, dtype=float) if len(highs) == len(closes) else c
     l = np.array(lows, dtype=float) if len(lows) == len(closes) else c
 
-    # 1. Daily returns & std dev
     ret = np.diff(c) / c[:-1]
     daily_vol = float(np.std(ret) * 100.0)
     annual_vol = float(np.std(ret) * np.sqrt(252) * 100.0)
 
-    # 2. 14-day ATR %
     prev_c = np.roll(c, 1)
     prev_c[0] = c[0]
     tr = np.maximum(h - l, np.maximum(np.abs(h - prev_c), np.abs(l - prev_c)))
     atr_14 = float(np.mean(tr[-14:]))
     atr_pct = float((atr_14 / c[-1]) * 100.0) if c[-1] > 0 else 0.0
 
-    # 3. 1Y Max Drawdown
     running_max = np.maximum.accumulate(c)
     drawdowns = (c / running_max) - 1.0
     max_dd = float(np.min(drawdowns) * 100.0)
 
-    # Tag
     if atr_pct < 2.2 and annual_vol < 28.0:
         vol_tag = "CALM_COMPOUNDER"
     elif atr_pct <= 3.5 and annual_vol <= 42.0:
@@ -145,11 +143,16 @@ def _aggregate_holdings(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                 "momentum_count": 0,
                 "value_count": 0,
                 "total_weight": 0.0,
-                "avg_mom_change": 0.0,
                 "mom_changes": [],
             }
         entry = by_sym[sym]
-        entry["funds"].append({"fund_name": fname, "category": cat, "style": style, "weight_pct": wt, "month_change_pct": chg})
+        entry["funds"].append({
+            "fund_name": fname,
+            "category": cat,
+            "style": style,
+            "weight_pct": wt,
+            "month_change_pct": chg,
+        })
         entry["categories"].add(cat)
         entry["total_weight"] += wt
         entry["mom_changes"].append(chg)
@@ -179,7 +182,10 @@ def _aggregate_holdings(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             "funds": e["funds"],
         })
 
-    out.sort(key=lambda x: (x["fund_count"], x["growth_count"] + x["momentum_count"] + x["value_count"], x["avg_weight_pct"]), reverse=True)
+    out.sort(
+        key=lambda x: (x["fund_count"], x["growth_count"] + x["momentum_count"] + x["value_count"], x["avg_weight_pct"]),
+        reverse=True,
+    )
     return out
 
 
@@ -209,15 +215,6 @@ async def seed_default_funds():
 
 @router.post("/holdings/upsert")
 async def upsert_mf_holdings(payload: Dict[str, Any] = Body(...)):
-    """
-    Body format:
-    {
-      "snapshot_month": "2026-12",
-      "holdings": [
-        {"fund_name": "Motilal Oswal Midcap Fund", "category": "MIDCAP", "style": "GROWTH", "symbol": "PERSISTENT", "weight_pct": 8.2, "month_change_pct": 0.4}
-      ]
-    }
-    """
     if not _sb_request_fn:
         raise HTTPException(status_code=500, detail="Smart Money DB not initialized")
     snap_month = str(payload.get("snapshot_month") or datetime.now(timezone.utc).strftime("%Y-%m")).strip()
@@ -252,6 +249,207 @@ async def upsert_mf_holdings(payload: Dict[str, Any] = Body(...)):
     return {"status": "ok", "snapshot_month": snap_month, "saved": saved}
 
 
+# ==========================================
+# 1. MANUAL CSV / EXCEL FALLBACK UPLOADER
+# ==========================================
+@router.post("/holdings/upload-csv")
+async def upload_mf_holdings_csv(
+    file: UploadFile = File(...),
+    fund_name: str = Form(...),
+    category: str = Form("MIDCAP"),
+    style: str = Form("GROWTH"),
+    snapshot_month: Optional[str] = Form(None),
+):
+    if not _sb_request_fn:
+        raise HTTPException(status_code=500, detail="Smart Money DB not initialized")
+
+    snap_month = (snapshot_month or datetime.now(timezone.utc).strftime("%Y-%m")).strip()
+    fname = (file.filename or "").lower()
+    raw_bytes = await file.read()
+
+    try:
+        if fname.endswith((".xlsx", ".xls")):
+            df = pd.read_excel(io.BytesIO(raw_bytes))
+        else:
+            df = pd.read_csv(io.BytesIO(raw_bytes))
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"File parse failed: {str(e)}")
+
+    if df.empty:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+
+    cols_lower = {c: str(c).strip().lower() for c in df.columns}
+    sym_col = next((c for c, l in cols_lower.items() if any(k in l for k in ("symbol", "ticker", "nse", "stock", "company", "name of instrument"))), None)
+    wt_col = next((c for c, l in cols_lower.items() if any(k in l for k in ("weight", "% to nav", "nav%", "holding %", "allocation", "pct"))), None)
+    chg_col = next((c for c, l in cols_lower.items() if any(k in l for k in ("change", "mom", "diff", "1m"))), None)
+
+    if not sym_col or not wt_col:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Could not detect Symbol/Weight columns. Found columns: {list(df.columns)[:8]}",
+        )
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    saved = 0
+    for _, row in df.iterrows():
+        raw_sym = str(row.get(sym_col) or "").replace(".NS", "").strip().upper()
+        if not raw_sym or raw_sym in ("NAN", "NONE", "TOTAL", "CASH"):
+            continue
+        raw_wt = str(row.get(wt_col) or "0").replace("%", "").replace(",", "").strip()
+        try:
+            wt_val = float(raw_wt)
+        except ValueError:
+            continue
+        if wt_val <= 0:
+            continue
+
+        chg_val = 0.0
+        if chg_col:
+            raw_chg = str(row.get(chg_col) or "0").replace("%", "").replace(",", "").strip()
+            try:
+                chg_val = float(raw_chg)
+            except ValueError:
+                chg_val = 0.0
+
+        await _sb_request_fn(
+            "POST",
+            "mf_holdings_snapshot",
+            params={"on_conflict": "fund_name,symbol,snapshot_month"},
+            json_body={
+                "fund_name": fund_name.strip(),
+                "category": category.strip().upper(),
+                "style": style.strip().upper(),
+                "symbol": raw_sym[:20],
+                "weight_pct": round(wt_val, 2),
+                "month_change_pct": round(chg_val, 2),
+                "snapshot_month": snap_month,
+                "updated_at": now_iso,
+            },
+            prefer="resolution=merge-duplicates,return=minimal",
+        )
+        saved += 1
+
+    if saved == 0:
+        raise HTTPException(
+            status_code=400,
+            detail="0 valid stock rows detected in file. Check that Symbol and Weight columns contain valid values.",
+        )
+
+    return {
+        "status": "ok",
+        "mode": "CSV_FALLBACK_UPLOAD",
+        "fund_name": fund_name.strip(),
+        "snapshot_month": snap_month,
+        "saved_rows": saved,
+    }
+
+
+# ==========================================
+# 2. AUTO-FETCH SCRAPER WITH STRUCTURE-CHANGE DETECTION
+# ==========================================
+@router.post("/holdings/auto-sync")
+async def auto_sync_mf_holdings(payload: Dict[str, Any] = Body(default={})):
+    if not _sb_request_fn:
+        raise HTTPException(status_code=500, detail="Smart Money DB not initialized")
+
+    snap_month = str(payload.get("snapshot_month") or datetime.now(timezone.utc).strftime("%Y-%m")).strip()
+    funds = await _sb_request_fn(
+        "GET",
+        "mf_funds",
+        params={"select": "*", "is_active": "eq.true", "order": "fund_name.asc"},
+    ) or []
+
+    if not funds:
+        return {
+            "status": "error",
+            "message": "No tracked funds found in mf_funds. Click 'Seed 15 Funds' first.",
+            "synced_funds": [],
+            "failed_funds": [],
+        }
+
+    source_urls: Dict[str, str] = payload.get("source_urls") or {}
+    synced: List[Dict[str, Any]] = []
+    failed: List[Dict[str, Any]] = []
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+    async with httpx.AsyncClient(timeout=10.0, headers=headers, follow_redirects=True) as client:
+        for f in funds:
+            fname = f.get("fund_name", "")
+            url = source_urls.get(fname) or f.get("source_url") or ""
+            if not url:
+                failed.append({
+                    "fund_name": fname,
+                    "reason": "NO_SOURCE_URL — Add source_url or upload CSV manually.",
+                })
+                continue
+
+            try:
+                r = await client.get(url)
+                if r.status_code != 200:
+                    failed.append({
+                        "fund_name": fname,
+                        "reason": f"HTTP_{r.status_code} — Website blocked or URL changed. Use CSV upload.",
+                    })
+                    continue
+
+                soup = BeautifulSoup(r.text, "html.parser")
+                found_rows = []
+                for tr in soup.select("table tr"):
+                    tds = [td.get_text(" ", strip=True) for td in tr.select("td")]
+                    if len(tds) < 2:
+                        continue
+                    raw_name = tds[0].strip()
+                    pct_str = next((c for c in tds[1:] if "%" in c), "")
+                    if raw_name and pct_str:
+                        try:
+                            wt = float(pct_str.replace("%", "").replace(",", "").strip())
+                            if 0.05 <= wt <= 25.0:
+                                found_rows.append((raw_name[:25].upper(), round(wt, 2)))
+                        except ValueError:
+                            continue
+
+                if len(found_rows) < 3:
+                    failed.append({
+                        "fund_name": fname,
+                        "reason": "STRUCTURE_CHANGED — Could not find holdings table (>=3 rows). Upload CSV manually.",
+                    })
+                    continue
+
+                for sym_label, wt_val in found_rows[:30]:
+                    await _sb_request_fn(
+                        "POST",
+                        "mf_holdings_snapshot",
+                        params={"on_conflict": "fund_name,symbol,snapshot_month"},
+                        json_body={
+                            "fund_name": fname,
+                            "category": f.get("category", "MIDCAP"),
+                            "style": f.get("style", "GROWTH"),
+                            "symbol": sym_label,
+                            "weight_pct": wt_val,
+                            "month_change_pct": 0.0,
+                            "snapshot_month": snap_month,
+                            "updated_at": now_iso,
+                        },
+                        prefer="resolution=merge-duplicates,return=minimal",
+                    )
+                synced.append({"fund_name": fname, "rows_saved": min(len(found_rows), 30)})
+            except Exception as ex:
+                failed.append({
+                    "fund_name": fname,
+                    "reason": f"SCRAPE_ERROR ({str(ex)[:80]}) — Use CSV upload as fallback.",
+                })
+
+    return {
+        "status": "partial" if (synced and failed) else ("ok" if synced else "needs_csv_fallback"),
+        "snapshot_month": snap_month,
+        "synced_count": len(synced),
+        "failed_count": len(failed),
+        "synced_funds": synced,
+        "failed_funds": failed,
+    }
+
+
 @router.get("/overlap")
 async def get_smart_money_overlap(category: str = "ALL", style: str = "ALL", with_volatility: bool = False):
     if not _sb_request_fn:
@@ -282,11 +480,6 @@ async def get_smart_money_overlap(category: str = "ALL", style: str = "ALL", wit
 
 @router.get("/check/{symbol}")
 async def check_single_symbol_smart_money(symbol: str):
-    """
-    Used by the 'Check MF' button on every Alert card in Super Admin.
-    Checks how many tracked Mid-Cap / Small-Cap funds hold this stock,
-    breaks it down by Growth / Momentum / Value, and adds live Volatility metrics.
-    """
     if not _sb_request_fn:
         raise HTTPException(status_code=500, detail="Smart Money DB not initialized")
 
