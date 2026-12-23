@@ -42,6 +42,7 @@ export default function SuperAdminPortal() {
   const [smStyle, setSmStyle] = useState("ALL");
   const [smWithVol, setSmWithVol] = useState(true);
   const [smLoading, setSmLoading] = useState(false);
+
   // Auto-Sync & CSV Fallback States
   const [smSyncing, setSmSyncing] = useState(false);
   const [smSyncReport, setSmSyncReport] = useState<any | null>(null);
@@ -50,6 +51,13 @@ export default function SuperAdminPortal() {
   const [csvStyle, setCsvStyle] = useState("GROWTH");
   const [csvFile, setCsvFile] = useState<File | null>(null);
   const [csvUploading, setCsvUploading] = useState(false);
+
+  // Fund-wise Conviction & Category Explorer States
+  const [smFundCat, setSmFundCat] = useState("MIDCAP");
+  const [smFundsSummary, setSmFundsSummary] = useState<any[]>([]);
+  const [smStockCounts, setSmStockCounts] = useState<any>(null);
+  const [selectedFund, setSelectedFund] = useState<any | null>(null);
+  const [smFundsLoading, setSmFundsLoading] = useState(false);
 
   const [authed, setAuthed] = useState(false);
   const [checking, setChecking] = useState(true);
@@ -259,6 +267,24 @@ export default function SuperAdminPortal() {
     [smCategory, smStyle, smWithVol]
   );
 
+  const fetchSmFundsSummary = useCallback(
+    async (cat = smFundCat) => {
+      setSmFundsLoading(true);
+      try {
+        const res = await fetch(
+          `${ENGINE_URL}/smart-money/funds/summary?category=${encodeURIComponent(cat)}`
+        );
+        if (res.ok) {
+          const d = await res.json();
+          setSmFundsSummary(d.funds || []);
+          setSmStockCounts(d.stock_counts || null);
+        }
+      } catch {}
+      setSmFundsLoading(false);
+    },
+    [smFundCat]
+  );
+
   const seedDefaultFunds = async () => {
     try {
       const res = await fetch(`${ENGINE_URL}/smart-money/funds/seed-defaults`, {
@@ -268,6 +294,7 @@ export default function SuperAdminPortal() {
         const d = await res.json();
         showToast(`Seeded ${d.seeded_count || 15} default MF funds.`);
         fetchSmartMoneyOverlap();
+        fetchSmFundsSummary(smFundCat);
       } else {
         showToast("Failed to seed default funds.");
       }
@@ -275,6 +302,7 @@ export default function SuperAdminPortal() {
       showToast("Error seeding funds.");
     }
   };
+
   const runSmAutoSync = async () => {
     setSmSyncing(true);
     setSmSyncReport(null);
@@ -289,6 +317,7 @@ export default function SuperAdminPortal() {
       if ((d.synced_count || 0) > 0) {
         showToast(`Synced ${d.synced_count} fund(s).`);
         fetchSmartMoneyOverlap();
+        fetchSmFundsSummary(smFundCat);
       } else {
         showToast("Auto-sync needs CSV upload fallback.");
       }
@@ -320,12 +349,12 @@ export default function SuperAdminPortal() {
       showToast(`Uploaded ${d.saved_rows} rows for ${d.fund_name}.`);
       setCsvFile(null);
       fetchSmartMoneyOverlap();
+      fetchSmFundsSummary(smFundCat);
     } catch (err: any) {
       showToast(`CSV Error: ${err.message}`);
     }
     setCsvUploading(false);
   };
-  
 
   const fetchWatchlist = useCallback(async () => {
     try {
@@ -389,7 +418,10 @@ export default function SuperAdminPortal() {
     if (tab === "RESEARCH") fetchModelTargets();
     if (tab === "COMPLIANCE") fetchAuditLogs();
     if (tab === "SCREENER" && screenerData.length === 0) fetchScreener();
-    if (tab === "SMART_MONEY" && smOverlap.length === 0) fetchSmartMoneyOverlap();
+    if (tab === "SMART_MONEY") {
+      if (smOverlap.length === 0) fetchSmartMoneyOverlap();
+      if (smFundsSummary.length === 0) fetchSmFundsSummary(smFundCat);
+    }
     if (tab === "WATCHLIST") fetchWatchlist();
     if (tab === "NEWS" && newsItems.length === 0) fetchNews();
     if (tab === "ALERTS") fetchAlerts();
@@ -401,12 +433,15 @@ export default function SuperAdminPortal() {
     fetchAuditLogs,
     fetchScreener,
     fetchSmartMoneyOverlap,
+    fetchSmFundsSummary,
     fetchWatchlist,
     fetchNews,
     fetchAlerts,
     fetchInstitutional,
     screenerData.length,
     smOverlap.length,
+    smFundsSummary.length,
+    smFundCat,
     newsItems.length,
     instData,
   ]);
@@ -1557,6 +1592,105 @@ export default function SuperAdminPortal() {
             </form>
           </div>
 
+          {/* STOCK CAP COUNTS + FUND-WISE CONVICTION EXPLORER */}
+          <div className="sa-card">
+            <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 10, marginBottom: 12 }}>
+              <div>
+                <div className="sa-label">MF Category Explorer &amp; Fund Manager Confidence</div>
+                <div className="sa-sub">Select Mid Cap or Small Cap to see all MFs, total stocks held, and how many other MFs back their picks.</div>
+              </div>
+              <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                <select
+                  className="sa-input"
+                  style={{ width: 145 }}
+                  value={smFundCat}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setSmFundCat(v);
+                    fetchSmFundsSummary(v);
+                  }}
+                >
+                  <option value="MIDCAP">Mid Cap MFs</option>
+                  <option value="SMALLCAP">Small Cap MFs</option>
+                  <option value="ALL">All Tracked MFs</option>
+                </select>
+                <button onClick={() => fetchSmFundsSummary(smFundCat)} className="sa-btn sa-btn-blue">
+                  {smFundsLoading ? "LOADING..." : "↻ LOAD MFs"}
+                </button>
+              </div>
+            </div>
+
+            {smStockCounts && (
+              <div className="sa-grid-4" style={{ marginBottom: 14 }}>
+                <div className="sa-card" style={{ margin: 0 }}>
+                  <div className="sa-label">Total Unique Stocks</div>
+                  <div className="sa-val sa-blue">{smStockCounts.total_unique_stocks}</div>
+                </div>
+                <div
+                  className="sa-card"
+                  style={{ margin: 0, cursor: "pointer" }}
+                  onClick={() => {
+                    setSmCategory("MIDCAP");
+                    fetchSmartMoneyOverlap("MIDCAP", smStyle, smWithVol);
+                  }}
+                >
+                  <div className="sa-label">Held in Mid-Cap MFs</div>
+                  <div className="sa-val sa-pos">{smStockCounts.midcap_stocks}</div>
+                </div>
+                <div
+                  className="sa-card"
+                  style={{ margin: 0, cursor: "pointer" }}
+                  onClick={() => {
+                    setSmCategory("SMALLCAP");
+                    fetchSmartMoneyOverlap("SMALLCAP", smStyle, smWithVol);
+                  }}
+                >
+                  <div className="sa-label">Held in Small-Cap MFs</div>
+                  <div className="sa-val sa-amber">{smStockCounts.smallcap_stocks}</div>
+                </div>
+                <div className="sa-card" style={{ margin: 0 }}>
+                  <div className="sa-label">Both Mid &amp; Small</div>
+                  <div className="sa-val">{smStockCounts.both_mid_and_small}</div>
+                </div>
+              </div>
+            )}
+
+            {smFundsSummary.length === 0 ? (
+              <div className="sa-sub">No funds loaded for {smFundCat}. Click <strong>AUTO-SYNC HOLDINGS</strong> or <strong>↻ LOAD MFs</strong>.</div>
+            ) : (
+              <table className="sa-table">
+                <thead>
+                  <tr>
+                    <th>Mutual Fund ({smFundsSummary.length})</th>
+                    <th>Style</th>
+                    <th className="sa-num">Total Stocks</th>
+                    <th className="sa-num">Shared (≥2 MFs)</th>
+                    <th className="sa-num">Unique Picks</th>
+                    <th className="sa-num">Avg MF Backing</th>
+                    <th>Inspect</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {smFundsSummary.map((f: any) => (
+                    <tr key={f.fund_name}>
+                      <td><strong className="sa-blue">{f.fund_name}</strong></td>
+                      <td>{f.style}</td>
+                      <td className="sa-num"><strong>{f.total_stocks}</strong></td>
+                      <td className="sa-num sa-pos"><strong>{f.shared_stocks}</strong></td>
+                      <td className="sa-num sa-amber">{f.unique_stocks}</td>
+                      <td className="sa-num"><strong>{f.avg_mf_backing}x</strong></td>
+                      <td>
+                        <button onClick={() => setSelectedFund(f)} className="sa-btn sa-btn-accent" style={{ padding: "4px 9px", fontSize: 10 }}>
+                          Open Fund
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+
           <div className="sa-card">
             {smOverlap.length === 0 ? (
               <div className="sa-sub" style={{ padding: "12px 0" }}>
@@ -1630,7 +1764,7 @@ export default function SuperAdminPortal() {
           </div>
         </div>
       )}
-          
+
       {/* NATIVE WATCHLIST */}
       {tab === "WATCHLIST" && (
         <div className="sa-card">
@@ -2042,6 +2176,57 @@ export default function SuperAdminPortal() {
                 )}
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 3: Fund Drill-Down (Shows every stock & how many MFs hold it) */}
+      {selectedFund && (
+        <div className="sa-modal-backdrop" onClick={() => setSelectedFund(null)}>
+          <div className="sa-modal" style={{ maxWidth: 620 }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", borderBottom: "1px solid var(--border)", paddingBottom: 10, marginBottom: 12 }}>
+              <div>
+                <strong style={{ fontSize: 15, color: "var(--blue)" }}>{selectedFund.fund_name}</strong>
+                <div className="sa-sub">
+                  {selectedFund.category} • {selectedFund.style} • {selectedFund.total_stocks} stocks • Avg MF Backing: {selectedFund.avg_mf_backing}x
+                </div>
+              </div>
+              <button onClick={() => setSelectedFund(null)} className="sa-btn" style={{ padding: "3px 8px" }}>✕</button>
+            </div>
+
+            <table className="sa-table">
+              <thead>
+                <tr>
+                  <th>Stock Symbol</th>
+                  <th className="sa-num">Fund Wt %</th>
+                  <th className="sa-num">Held by Total MFs</th>
+                  <th>Consensus</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(selectedFund.holdings || []).map((st: any) => (
+                  <tr key={st.symbol}>
+                    <td><strong className="sa-blue">{st.symbol}</strong></td>
+                    <td className="sa-num">{st.weight_pct}%</td>
+                    <td className="sa-num"><strong>{st.held_by_total_mfs} MFs</strong></td>
+                    <td>
+                      <span
+                        className={
+                          st.consensus_tag === "HIGH_CONSENSUS"
+                            ? "sa-pos"
+                            : st.consensus_tag === "SHARED"
+                            ? "sa-blue"
+                            : "sa-amber"
+                        }
+                        style={{ fontWeight: 700, fontSize: 11 }}
+                      >
+                        {st.consensus_tag}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         </div>
       )}
