@@ -627,7 +627,8 @@ async def get_funds_conviction_summary(category: str = "ALL"):
                 ),
             })
 
-        stocks_list.sort(key=lambda x: (x["held_by_total_mfs"], x["weight_pct"]), reverse=True)
+       # Top invested weight ke hisaab se sort karo (highest % first)
+        stocks_list.sort(key=lambda x: (x["weight_pct"], x["held_by_total_mfs"]), reverse=True)
         total_stocks = len(stocks_list)
         avg_mf_backing = round(total_overlap_sum / total_stocks, 2) if total_stocks else 0.0
 
@@ -639,7 +640,8 @@ async def get_funds_conviction_summary(category: str = "ALL"):
             "shared_stocks": shared_cnt,
             "unique_stocks": total_stocks - shared_cnt,
             "avg_mf_backing": avg_mf_backing,
-            "holdings": stocks_list,
+            "holdings": stocks_list[:15],      # Default screen par sirf Top 15
+            "all_holdings": stocks_list,       # Database mein saare rahenge (search/check ke liye)
         })
 
     funds_out.sort(key=lambda x: (x["avg_mf_backing"], x["total_stocks"]), reverse=True)
