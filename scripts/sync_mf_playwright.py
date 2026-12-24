@@ -58,12 +58,24 @@ async def scrape_fund_holdings(page, url: str) -> List[Tuple[str, float]]:
     await page.wait_for_timeout(2000)
 
     # Agar "View All" / "Show More" / "Load More" button ho to click karo
-    for label in ("View All", "Show All", "Load More", "See All", "All Holdings"):
+    for label in (
+        "View all Equity Holdings",
+        "View All Equity Holdings",
+        "View All Holdings",
+        "View All",
+        "Show All",
+        "Load More",
+        "See All",
+        "All Holdings",
+    ):
         try:
             btn = page.get_by_text(label, exact=False).first
-            if await btn.is_visible(timeout=1500):
-                await btn.click()
-                await page.wait_for_timeout(2000)
+            if await btn.count() > 0:
+                await btn.scroll_into_view_if_needed()
+                if await btn.is_visible(timeout=2000):
+                    await btn.click()
+                    await page.wait_for_timeout(2500)
+                    break
         except Exception:
             pass
 
