@@ -7,8 +7,8 @@ from typing import Dict, List, Set, Tuple
 import httpx
 from playwright.async_api import async_playwright
 
-SUPABASE_URL = os.environ["SUPABASE_URL"].rstrip("/")
-SUPABASE_KEY = os.environ["SUPABASE_SERVICE_ROLE_KEY"]
+SUPABASE_URL = os.environ["SUPABASE_URL"].strip().rstrip("/")
+SUPABASE_KEY = os.environ["SUPABASE_SERVICE_ROLE_KEY"].strip()
 
 SB_HEADERS = {
     "apikey": SUPABASE_KEY,
