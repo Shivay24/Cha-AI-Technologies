@@ -2323,7 +2323,7 @@ export default function SuperAdminPortal() {
         </div>
       )}
 
-      {/* MODAL 3: Fund Drill-Down (Shows every stock & how many MFs hold it) */}
+      {/* MODAL 3: Fund Drill-Down (Shows Top 15 invested stocks & how many MFs hold them) */}
       {selectedFund && (
         <div className="sa-modal-backdrop" onClick={() => setSelectedFund(null)}>
           <div className="sa-modal" style={{ maxWidth: 620 }} onClick={(e) => e.stopPropagation()}>
@@ -2331,7 +2331,8 @@ export default function SuperAdminPortal() {
               <div>
                 <strong style={{ fontSize: 15, color: "var(--blue)" }}>{selectedFund.fund_name}</strong>
                 <div className="sa-sub">
-                  {selectedFund.category} • {selectedFund.style} • {selectedFund.total_stocks} stocks • Avg MF Backing: {selectedFund.avg_mf_backing}x
+                  {selectedFund.category} • {selectedFund.style} • Showing Top{" "}
+                  {(selectedFund.holdings || []).length} of {selectedFund.total_stocks} stocks • Avg MF Backing: {selectedFund.avg_mf_backing}x
                 </div>
               </div>
               <button onClick={() => setSelectedFund(null)} className="sa-btn" style={{ padding: "3px 8px" }}>✕</button>
