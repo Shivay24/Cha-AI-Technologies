@@ -1,0 +1,32 @@
+name: Sync Mutual Fund Holdings (Playwright)
+
+on:
+  schedule:
+    - cron: "30 4 12 * *"
+  workflow_dispatch:
+
+jobs:
+  sync-mf:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          pip install httpx playwright
+          playwright install chromium
+          playwright install-deps chromium
+
+      - name: Run MF Playwright Sync
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: python scripts/sync_mf_playwright.py
