@@ -309,8 +309,8 @@ async def fetch_single_stock(client: httpx.AsyncClient, raw_sym: str) -> Optiona
                 peg = round(float(peg_raw), 2) if peg_raw else (round(pe / prof_g, 2) if (pe > 0 and prof_g > 0) else 9.9)
                 if info.get("longBusinessSummary"):
                     about_text = str(info.get("longBusinessSummary"))[:450]
-            except Exception:
-                pass
+            except Exception as yf_err:
+                about_text = f"{sym} | YF_ERR: {repr(yf_err)}"
 
             return {
                 "symbol": sym,
@@ -422,14 +422,19 @@ async def fetch_single_stock(client: httpx.AsyncClient, raw_sym: str) -> Optiona
 
 
 async def fetch_live_nse_universe(symbols: List[str]) -> List[Dict[str, Any]]:
-    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0 Safari/537.36"}
-    sem = asyncio.Semaphore(2)
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0 Safari/537.36",
+        "Accept-Language": "en-US,en;q=0.9",
+    }
+    sem = asyncio.Semaphore(1)
 
     async def _bounded_fetch(client: httpx.AsyncClient, s: str):
         async with sem:
-            return await fetch_single_stock(client, s)
+            res = await fetch_single_stock(client, s)
+            await asyncio.sleep(1.2)
+            return res
 
-    async with httpx.AsyncClient(timeout=12.0, headers=headers, follow_redirects=True, http2=False) as client:
+    async with httpx.AsyncClient(timeout=15.0, headers=headers, follow_redirects=True, http2=False) as client:
         tasks = [_bounded_fetch(client, s) for s in symbols]
         results = await asyncio.gather(*tasks, return_exceptions=True)
         return [r for r in results if isinstance(r, dict)]
