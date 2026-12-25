@@ -1,4 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap');
 
 @tailwind base;
 @tailwind components;
@@ -25,35 +25,35 @@ html,
 body {
   margin: 0;
   padding: 0;
-  background-color: var(--bg-obsidian);
-  color: var(--text-main);
-  -webkit-text-size-adjust: 100% !important;
-  text-size-adjust: 100% !important;
-  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace !important;
-  font-size: 13px !important;
-  font-weight: 600 !important;
-  letter-spacing: 0.01em;
+  background-color: #f8fafc;
+  color: #0f172a;
+  font-family: 'Inter', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
   overflow-x: hidden;
   max-width: 100vw;
-  -webkit-font-smoothing: antialiased;
 }
 
-/* =====================================================================
-   LOCKED 2-COLUMN PMS HOLDINGS GRID (10 TO 100+ SHARES)
-   ===================================================================== */
+/* Pro Terminal (Dark / Coder Mode) */
+.mode-terminal {
+  background-color: var(--bg-obsidian);
+  color: var(--text-main);
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace !important;
+  font-size: 13px;
+}
+
+/* Standard SaaS (Light / Non-Coder Friendly Mode) */
+.mode-saas {
+  background-color: #f4f7fa;
+  color: #0f172a;
+  font-family: 'Inter', ui-sans-serif, system-ui, -apple-system, sans-serif !important;
+  font-size: 14px;
+}
+
 .cha-holdings-grid {
   display: grid !important;
   grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
   gap: 16px !important;
   width: 100% !important;
-  max-width: 100% !important;
-  overflow: hidden !important;
-}
-
-.cha-holdings-grid > * {
-  min-width: 0 !important;
-  max-width: 100% !important;
-  overflow: hidden !important;
 }
 
 @media (max-width: 900px) {
@@ -62,182 +62,14 @@ body {
   }
 }
 
-/* Custom Bloomberg Scrollbar (Dark) */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 ::-webkit-scrollbar-track {
-  background: var(--bg-obsidian);
+  background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: var(--border-grid);
+  background: #64748b;
   border-radius: 3px;
-}
-::-webkit-scrollbar-thumb:hover {
-  background: var(--amber-bloomberg);
-}
-
-/* =====================================================================
-   TRUE INSTITUTIONAL DAYLIGHT THEME (Pure White Canvas + Crisp Ink)
-   Works whether .theme-light is applied on <html>, <body>, or root <div>
-   ===================================================================== */
-html:has(.theme-light),
-body:has(.theme-light),
-html.theme-light,
-body.theme-light,
-.theme-light {
-  --bg-obsidian: #ffffff;
-  --bg-panel: #f8fafc;
-  --bg-elevated: #f1f5f9;
-  --border-grid: #cbd5e1;
-  --text-main: #0f172a;
-  --text-sub: #334155;
-  --amber-bloomberg: #b45309;
-  --emerald-pass: #047857;
-  --crimson-flag: #b91c1c;
-  --cyan-accent: #1d4ed8;
-
-  background-color: #ffffff !important;
-  color: #0f172a !important;
-}
-
-/* Override hardcoded dark backgrounds inside .theme-light */
-.theme-light .bg-\[\#06090f\],
-.theme-light .bg-\[\#050505\],
-.theme-light .bg-black,
-.theme-light .bg-slate-950,
-.theme-light .bg-zinc-950 {
-  background-color: #ffffff !important;
-}
-
-.theme-light .bg-\[\#0b101b\],
-.theme-light .bg-\[\#0d1322\],
-.theme-light .bg-slate-900,
-.theme-light .bg-slate-900\/80,
-.theme-light .bg-slate-900\/60,
-.theme-light .bg-zinc-900 {
-  background-color: #f8fafc !important;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
-}
-
-.theme-light .bg-\[\#111827\],
-.theme-light .bg-slate-800,
-.theme-light .bg-slate-800\/70,
-.theme-light .bg-zinc-800 {
-  background-color: #f1f5f9 !important;
-}
-
-/* Crisp Slate Borders for White Cards */
-.theme-light .border-slate-800,
-.theme-light .border-slate-800\/80,
-.theme-light .border-slate-700,
-.theme-light .border-zinc-800,
-.theme-light .border-\[\#1e293b\] {
-  border-color: #cbd5e1 !important;
-}
-
-/* High-Contrast Typography on White */
-.theme-light .text-white,
-.theme-light .text-slate-100,
-.theme-light .text-slate-200,
-.theme-light .text-zinc-100,
-.theme-light .text-zinc-200 {
-  color: #0f172a !important;
-}
-
-.theme-light .text-slate-300,
-.theme-light .text-zinc-300 {
-  color: #1e293b !important;
-}
-
-.theme-light .text-slate-400,
-.theme-light .text-zinc-400 {
-  color: #334155 !important;
-}
-
-.theme-light .text-slate-500,
-.theme-light .text-zinc-500 {
-  color: #475569 !important;
-}
-
-/* Institutional Accents Re-Tuned for White Background Readability */
-.theme-light .text-emerald-400,
-.theme-light .text-emerald-300,
-.theme-light .text-green-400,
-.theme-light .text-\[\#00e676\] {
-  color: #047857 !important;
-  font-weight: 600;
-}
-
-.theme-light .text-amber-400,
-.theme-light .text-amber-300,
-.theme-light .text-yellow-400,
-.theme-light .text-\[\#ff9900\] {
-  color: #b45309 !important;
-  font-weight: 600;
-}
-
-.theme-light .text-rose-400,
-.theme-light .text-red-400,
-.theme-light .text-\[\#ff3b5c\] {
-  color: #b91c1c !important;
-  font-weight: 600;
-}
-
-.theme-light .text-sky-400,
-.theme-light .text-cyan-400,
-.theme-light .text-\[\#38bdf8\] {
-  color: #1d4ed8 !important;
-  font-weight: 600;
-}
-
-/* Light Scrollbar */
-html:has(.theme-light) ::-webkit-scrollbar-track,
-.theme-light ::-webkit-scrollbar-track {
-  background: #f1f5f9;
-}
-html:has(.theme-light) ::-webkit-scrollbar-thumb,
-.theme-light ::-webkit-scrollbar-thumb {
-  background: #94a3b8;
-}
-
-/* Universal Light Theme Force-White Canvas & Crisp Ink */
-html.theme-light,
-html.light,
-html[data-theme="light"],
-body.theme-light,
-body.light,
-html:has(.theme-light),
-body:has(.theme-light),
-.theme-light {
-  background-color: #ffffff !important;
-  background: #ffffff !important;
-  color: #0f172a !important;
-}
-
-/* Override ANY inline dark background on main wrappers */
-.theme-light > div,
-.theme-light main,
-.theme-light header,
-.theme-light nav,
-.theme-light footer,
-.theme-light [style*="background"],
-.theme-light [class*="bg-[#0"],
-.theme-light [class*="bg-[#1"],
-.theme-light [class*="bg-slate-9"],
-.theme-light [class*="bg-zinc-9"],
-.theme-light [class*="bg-gray-9"],
-.theme-light [class*="bg-neutral-9"] {
-  background-color: #ffffff !important;
-  background-image: none !important;
-}
-
-/* Give Cards & Boxes a subtle crisp tint + border so they stand out cleanly on white */
-.theme-light .rounded-xl,
-.theme-light .rounded-lg,
-.theme-light .rounded-2xl {
-  background-color: #f8fafc !important;
-  border-color: #cbd5e1 !important;
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06) !important;
 }
