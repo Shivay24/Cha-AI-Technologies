@@ -37,8 +37,9 @@ export default function GlobalFooter({
     <>
       <footer
         style={{
-          marginTop: 40,
-          padding: "24px 20px",
+          marginTop: "auto",
+          width: "100%",
+          padding: "22px 20px",
           borderTop: `1px solid ${isDark ? "#1e293b" : "#ddd6fe"}`,
           background: isDark ? "#080c14" : "#f5f3ff",
           color: isDark ? "#94a3b8" : "#475569",
