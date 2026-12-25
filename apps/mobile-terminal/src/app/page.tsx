@@ -1322,52 +1322,37 @@ export default function ChaAiTechnologiesWorkstation() {
   }, [activeOwnerId]);
 
   const runScreener = useCallback(
-    async (overrideTickers?: string, forceFresh: boolean = false) => {
-      setLoadingScan(true);
-      setAlertMsg(null);
-      const sourceStr = overrideTickers ?? customTickers;
-      const symbols = sourceStr
-        .split(",")
-        .map((s) => s.replace(".NS", "").trim().toUpperCase())
-        .filter(Boolean);
-      const isCustom = symbols.length > 0;
-      try {
-        const res = await fetch(`${ENGINE_URL}/screen/master${forceFresh ? "?force=true" : ""}`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(isCustom ? { symbols } : {}),
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.json();
-        const scanned: StockRow[] = Array.isArray(data.universe_scanned) ? data.universe_scanned : [];
-        const passed: StockRow[] = Array.isArray(data.passed) ? data.passed : [];
+  async (overrideTickers?: string, forceFresh: boolean = false) => {
+    setLoadingScan(true);
+    setAlertMsg(null);
+    const sourceStr = overrideTickers ?? customTickers;
+    const symbols = sourceStr
+      .split(",")
+      .map((s) => s.replace(".NS", "").trim().toUpperCase())
+      .filter(Boolean);
+    const isCustom = symbols.length > 0;
+    try {
+      const res = await fetch(`${ENGINE_URL}/screen/master${forceFresh ? "?force=true" : ""}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(isCustom ? { symbols } : {}),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      const scanned: StockRow[] = Array.isArray(data.universe_scanned) ? data.universe_scanned : [];
+      const passed: StockRow[] = Array.isArray(data.passed) ? data.passed : [];
 
-        // Check kaunse tickers /screen/master ne miss kar diye
-        const foundSet = new Set(scanned.map((s) => String(s.symbol || "").toUpperCase()));
-        const missing = symbols.filter((sym) => !foundSet.has(sym));
-
-        let extraRows: StockRow[] = [];
-        if (missing.length > 0) {
-          const fallbackResults = await Promise.allSettled(
-            missing.map((sym) => fetch(`${ENGINE_URL}/stock/single/${sym}`).then((r) => (r.ok ? r.json() : null)))
-          );
-          extraRows = fallbackResults
-            .map((r) => (r.status === "fulfilled" ? r.value : null))
-            .filter((x): x is StockRow => Boolean(x && x.symbol));
-        }
-
-        const merged = [...scanned, ...extraRows];
-        setPassedStocks(passed);
-        setAllStocks(merged);
-        if (merged.length > 0) setSelectedStock((prev) => prev || passed[0] || merged[0]);
-      } catch (e: any) {
-        setAlertMsg(`SCANNER ERR: ${e.message}`);
-      } finally {
-        setLoadingScan(false);
-      }
-    },
-    [customTickers]
-  );
+      setPassedStocks(passed);
+      setAllStocks(scanned);
+      if (scanned.length > 0) setSelectedStock((prev) => prev || passed[0] || scanned[0]);
+    } catch (e: any) {
+      setAlertMsg(`SCANNER ERR: ${e.message}`);
+    } finally {
+      setLoadingScan(false);
+    }
+  },
+  [customTickers]
+);
   const fetchSyncedWatchlist = useCallback(async () => {
     try {
       const res = await fetch(`${ENGINE_URL}/watchlist?owner_id=${encodeURIComponent(activeOwnerId)}`);
