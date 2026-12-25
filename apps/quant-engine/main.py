@@ -255,18 +255,51 @@ async def fetch_single_stock(client: httpx.AsyncClient, raw_sym: str) -> Optiona
         dma_200 = float(sum(closes[-200:]) / len(closes[-200:]))
         dma_50 = float(sum(closes[-50:]) / len(closes[-50:]))
 
-        sr = await client.get(f"https://www.screener.in/company/{sym}/consolidated/")
-        soup = BeautifulSoup(sr.text, "html.parser") if sr.status_code == 200 else None
-        ratios = _parse_top_ratios(soup) if soup else {}
+        sr = None
+        soup = None
+        ratios: Dict[str, float] = {}
+        try:
+            sr = await client.get(f"https://www.screener.in/company/{sym}/consolidated/")
+            if sr.status_code == 200:
+                soup = BeautifulSoup(sr.text, "html.parser")
+                ratios = _parse_top_ratios(soup)
+        except Exception:
+            pass
 
         if ratios.get("Market Cap", 0.0) <= 0.0:
-            sr_standalone = await client.get(f"https://www.screener.in/company/{sym}/")
-            if sr_standalone.status_code == 200:
-                soup = BeautifulSoup(sr_standalone.text, "html.parser")
-                ratios = _parse_top_ratios(soup)
+            try:
+                sr_standalone = await client.get(f"https://www.screener.in/company/{sym}/")
+                if sr_standalone.status_code == 200:
+                    soup = BeautifulSoup(sr_standalone.text, "html.parser")
+                    ratios = _parse_top_ratios(soup)
+            except Exception:
+                pass
 
+        # Agar Screener.in rate-limit/timeout de, tab bhi stock DROP mat karo — Yahoo data ke saath return karo
         if not soup:
-            return None
+            return {
+                "symbol": sym,
+                "market_cap_cr": 0.0,
+                "roce": 0.0,
+                "roce_3y_avg": 0.0,
+                "debt_to_equity": 0.0,
+                "promoter_pledge_pct": 0.0,
+                "promoter_holding_pct": 0.0,
+                "yoy_sales_growth": 0.0,
+                "yoy_profit_growth": 0.0,
+                "opm": 0.0,
+                "cfo_last_year": 0.0,
+                "pat_last_year": 0.0,
+                "other_income": 0.0,
+                "pbt": 1.0,
+                "pe": 0.0,
+                "peg": 9.9,
+                "current_price": round(curr_price, 2),
+                "high_52w": round(high_52w, 2),
+                "dma_200": round(dma_200, 2),
+                "dma_50": round(dma_50, 2),
+                "about": f"{sym} (Live CMP from Yahoo Finance; Screener.in temporarily rate-limited)",
+            }
 
         about_el = soup.select_one(".company-profile .about p") or soup.select_one("#company-profile p")
         about_text = re.sub(r"\s+", " ", about_el.get_text(" ", strip=True)).strip() if about_el else ""
@@ -355,8 +388,14 @@ async def fetch_single_stock(client: httpx.AsyncClient, raw_sym: str) -> Optiona
 
 async def fetch_live_nse_universe(symbols: List[str]) -> List[Dict[str, Any]]:
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0 Safari/537.36"}
-    async with httpx.AsyncClient(timeout=8.0, headers=headers, follow_redirects=True, http2=False) as client:
-        tasks = [fetch_single_stock(client, s) for s in symbols]
+    sem = asyncio.Semaphore(2)
+
+    async def _bounded_fetch(client: httpx.AsyncClient, s: str):
+        async with sem:
+            return await fetch_single_stock(client, s)
+
+    async with httpx.AsyncClient(timeout=12.0, headers=headers, follow_redirects=True, http2=False) as client:
+        tasks = [_bounded_fetch(client, s) for s in symbols]
         results = await asyncio.gather(*tasks, return_exceptions=True)
         return [r for r in results if isinstance(r, dict)]
 
