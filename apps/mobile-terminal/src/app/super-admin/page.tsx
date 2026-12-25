@@ -23,6 +23,14 @@ type AdminTab =
   | "SECURITY"
   | "SYSTEM";
 
+type ClientSubTab =
+  | "PNL"
+  | "VALUATION"
+  | "RISK"
+  | "PORTFOLIO_SUMMARY"
+  | "FUND_SUMMARY"
+  | "TRANSACTIONS";
+
 export default function SuperAdminPortal() {
   // Share Management Modal State (Trim / Sell / Update)
   const [editPos, setEditPos] = useState<any | null>(null);
@@ -89,6 +97,15 @@ export default function SuperAdminPortal() {
   const [theme, setTheme] = useState<"dark" | "light">("light");
   const [tab, setTab] = useState<AdminTab>("COMMAND");
   const [loading, setLoading] = useState(false);
+
+  // Clients Sidebar Analytics States
+  const [clientSubTab, setClientSubTab] = useState<ClientSubTab>("PNL");
+  const [clientFirmFilter, setClientFirmFilter] = useState<string>("ALL");
+  const [clientGlobalSearch, setClientGlobalSearch] = useState<string>("");
+  const [txnSearch, setTxnSearch] = useState<string>("");
+  const [txnTypeFilter, setTxnTypeFilter] = useState<string>("ALL");
+  const [txnDateFrom, setTxnDateFrom] = useState<string>("");
+  const [txnDateTo, setTxnDateTo] = useState<string>("");
 
   // S1-S5 States
   const [overview, setOverview] = useState<any>(null);
@@ -862,6 +879,17 @@ export default function SuperAdminPortal() {
     .sa-grid-5 { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 16px; }
     .sa-grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); gap: 10px; }
     .sa-grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(235px, 1fr)); gap: 12px; }
+    .sa-clients-layout {
+      display: grid;
+      grid-template-columns: 245px minmax(0, 1fr);
+      gap: 14px;
+      align-items: start;
+    }
+    @media (max-width: 900px) {
+      .sa-clients-layout {
+        grid-template-columns: 1fr;
+      }
+    }
     .sa-card {
       background: var(--card); border: 1px solid var(--border);
       border-radius: 16px; padding: 18px; margin-bottom: 14px; overflow-x: auto;
@@ -1147,118 +1175,371 @@ export default function SuperAdminPortal() {
           </div>
         )}
 
-        {/* [S2] CLIENTS */}
-        {tab === "CLIENTS" && (
-          <div>
-            <div className="sa-card">
-              <table className="sa-table">
-                <thead>
-                  <tr><th>Client</th><th className="sa-num">Corpus</th><th className="sa-num">Deployed</th><th className="sa-num">P&amp;L %</th><th>Risk</th><th>KYC</th><th>Action</th></tr>
-                </thead>
-                <tbody>
-                  {clients.map((c: any) => (
-                    <tr key={c.profile_id || c.email}>
-                      <td><strong className="sa-blue">{c.full_name}</strong><div className="sa-sub">{c.email}</div></td>
-                      <td className="sa-num">{fmtInr(c.corpus)}</td>
-                      <td className="sa-num">{fmtInr(c.invested)}</td>
-                      <td className={`sa-num ${c.pnl_pct >= 0 ? "sa-pos" : "sa-neg"}`}><strong>{c.pnl_pct >= 0 ? "+" : ""}{c.pnl_pct}%</strong></td>
-                      <td>{c.risk_appetite}</td>
-                      <td>{c.kyc_status}</td>
-                      <td><button onClick={() => openClientDetail(c)} className="sa-btn sa-btn-accent">Edit / View</button></td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+        {/* [S2] CLIENTS — SIDEBAR ANALYTICS & CROSS-CLIENT COMPARISON */}
+        {tab === "CLIENTS" && (() => {
+          const allFirms: string[] = Array.from(
+            new Set(clients.map((c: any) => String(c.firm_name || "Cha-AI Internal")))
+          );
 
-            {clientDetail && (
-              <div className="sa-card" style={{ borderColor: "#7C3AED" }}>
-                <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 14 }}>
-                  <div className="sa-label" style={{ fontSize: 12.5 }}>
-                    Internal Parameters — {selectedClient?.full_name || selectedClient?.email || selectedOwnerId}
-                  </div>
-                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                    <button onClick={generateClientStatementPdf} className="sa-btn sa-btn-blue">Statement PDF</button>
-                    <button onClick={saveClientMeta} disabled={savingMeta} className="sa-btn sa-btn-accent">
-                      {savingMeta ? "Saving..." : "Save Parameters"}
-                    </button>
-                  </div>
-                </div>
+          const filteredClientsList = clients.filter((c: any) => {
+            const firmOk =
+              clientFirmFilter === "ALL" ||
+              String(c.firm_name || "Cha-AI Internal") === clientFirmFilter;
+            const q = clientGlobalSearch.trim().toLowerCase();
+            if (!q) return firmOk;
+            return (
+              firmOk &&
+              (String(c.full_name || "").toLowerCase().includes(q) ||
+                String(c.email || "").toLowerCase().includes(q) ||
+                String(c.pan_number || "").toLowerCase().includes(q) ||
+                String(c.mobile || c.phone || "").toLowerCase().includes(q))
+            );
+          });
+
+          const allClientTxns = (
+            clientDetail?.portfolio?.trade_history ||
+            clientDetail?.transactions ||
+            []
+          ).filter((tx: any) => {
+            const q = txnSearch.trim().toLowerCase();
+            const tType = String(tx.trade_type || tx.action || "").toUpperCase();
+            const tDate = String(tx.trade_date || tx.executed_at || "").slice(0, 10);
+            if (txnTypeFilter !== "ALL" && !tType.includes(txnTypeFilter)) return false;
+            if (txnDateFrom && tDate < txnDateFrom) return false;
+            if (txnDateTo && tDate > txnDateTo) return false;
+            if (!q) return true;
+            return (
+              String(tx.symbol || "").toLowerCase().includes(q) ||
+              tType.toLowerCase().includes(q) ||
+              tDate.includes(q) ||
+              String(tx.note || "").toLowerCase().includes(q)
+            );
+          });
+
+          return (
+            <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+              {/* Top Filter & Client Search Bar */}
+              <div className="sa-card" style={{ margin: 0 }}>
                 <div className="sa-grid-4">
-                  <label><div className="sa-label">Mgmt Fee (% p.a.)</div><input type="number" step="0.1" className="sa-input" value={metaForm.management_fee_pct ?? 2} onChange={(e) => setMetaForm({ ...metaForm, management_fee_pct: e.target.value })} /></label>
-                  <label><div className="sa-label">Perf Fee (%)</div><input type="number" step="0.5" className="sa-input" value={metaForm.performance_fee_pct ?? 0} onChange={(e) => setMetaForm({ ...metaForm, performance_fee_pct: e.target.value })} /></label>
-                  <label><div className="sa-label">Max Sector Wt (%)</div><input type="number" className="sa-input" value={metaForm.max_sector_weight_pct ?? 25} onChange={(e) => setMetaForm({ ...metaForm, max_sector_weight_pct: e.target.value })} /></label>
-                  <label><div className="sa-label">KYC Status</div><select className="sa-input" value={metaForm.kyc_status ?? "PENDING"} onChange={(e) => setMetaForm({ ...metaForm, kyc_status: e.target.value })}><option value="PENDING">PENDING</option><option value="VERIFIED">VERIFIED</option><option value="REJECTED">REJECTED</option></select></label>
-                  <label><div className="sa-label">Risk Appetite</div><select className="sa-input" value={metaForm.risk_appetite ?? "MODERATE"} onChange={(e) => setMetaForm({ ...metaForm, risk_appetite: e.target.value })}><option value="CONSERVATIVE">CONSERVATIVE</option><option value="MODERATE">MODERATE</option><option value="AGGRESSIVE">AGGRESSIVE</option></select></label>
-                  <label><div className="sa-label">Carried STCL (₹)</div><input type="number" className="sa-input" value={metaForm.carried_forward_stcl ?? 0} onChange={(e) => setMetaForm({ ...metaForm, carried_forward_stcl: e.target.value })} /></label>
-                  <label><div className="sa-label">Carried LTCL (₹)</div><input type="number" className="sa-input" value={metaForm.carried_forward_ltcl ?? 0} onChange={(e) => setMetaForm({ ...metaForm, carried_forward_ltcl: e.target.value })} /></label>
-                  <label style={{ display: "flex", alignItems: "center", gap: 8, paddingTop: 18 }}><input type="checkbox" checked={Boolean(metaForm.trading_frozen)} onChange={(e) => setMetaForm({ ...metaForm, trading_frozen: e.target.checked })} /><span className="sa-neg" style={{ fontSize: 11.5, fontWeight: 700 }}>FREEZE TRADING</span></label>
-                </div>
-                <label style={{ display: "block", marginTop: 12 }}><div className="sa-label">RM Internal Notes (Hidden from Client)</div><textarea rows={2} className="sa-input" value={metaForm.rm_internal_notes ?? ""} onChange={(e) => setMetaForm({ ...metaForm, rm_internal_notes: e.target.value })} /></label>
-
-                <div style={{ marginTop: 18, borderTop: "1px solid var(--border)", paddingTop: 14 }}>
-                  <div className="sa-label" style={{ marginBottom: 8 }}>
-                    Allocated Stocks &amp; Live P&amp;L ({selectedHoldings.length} Holdings)
+                  <label>
+                    <div className="sa-label">Filter by Firm</div>
+                    <select
+                      className="sa-input"
+                      value={clientFirmFilter}
+                      onChange={(e) => setClientFirmFilter(e.target.value)}
+                    >
+                      <option value="ALL">All Firms ({clients.length})</option>
+                      {allFirms.map((f) => (
+                        <option key={f} value={f}>{f}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label style={{ gridColumn: "span 2" }}>
+                    <div className="sa-label">Search Client (Name, PAN, Mobile, Email)</div>
+                    <input
+                      className="sa-input"
+                      placeholder="Type client name, PAN, phone number or email..."
+                      value={clientGlobalSearch}
+                      onChange={(e) => setClientGlobalSearch(e.target.value)}
+                    />
+                  </label>
+                  <div style={{ display: "flex", alignItems: "flex-end", gap: 8 }}>
+                    {selectedClient && (
+                      <button
+                        onClick={generateClientStatementPdf}
+                        className="sa-btn sa-btn-blue"
+                        style={{ width: "100%", justifyContent: "center" }}
+                      >
+                        📄 Statement PDF
+                      </button>
+                    )}
                   </div>
-                  {selectedHoldings.length === 0 ? (
-                    <div className="sa-sub">No open holdings found for this account.</div>
-                  ) : (
-                    <table className="sa-table">
-                      <thead>
-                        <tr>
-                          <th>Symbol</th><th className="sa-num">Qty</th><th className="sa-num">Avg Buy</th>
-                          <th className="sa-num">CMP</th><th className="sa-num">Invested</th>
-                          <th className="sa-num">Current</th><th className="sa-num">P&amp;L (₹ / %)</th><th className="sa-num">Actions</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {selectedHoldings.map((h: any) => {
-                          const pnlVal = Number(h.pnl || 0);
-                          const pnlPct = Number(h.pnl_pct || 0);
-                          return (
-                            <tr key={h.id || h.symbol}>
-                              <td><strong className="sa-blue">{h.symbol}</strong></td>
-                              <td className="sa-num">{h.quantity}</td>
-                              <td className="sa-num">₹{Number(h.avg_buy_price || 0).toFixed(2)}</td>
-                              <td className="sa-num">₹{Number(h.cmp || h.avg_buy_price || 0).toFixed(2)}</td>
-                              <td className="sa-num">{fmtInr(h.invested_value)}</td>
-                              <td className="sa-num">{fmtInr(h.current_value)}</td>
-                              <td className={`sa-num ${pnlVal >= 0 ? "sa-pos" : "sa-neg"}`}>
-                                <strong>{pnlVal >= 0 ? "+" : ""}{fmtInr(pnlVal)} ({pnlPct >= 0 ? "+" : ""}{pnlPct.toFixed(2)}%)</strong>
-                              </td>
-                              <td className="sa-num" style={{ whiteSpace: "nowrap" }}>
-                                <button
-                                  onClick={() => {
-                                    setEditPos(h);
-                                    setTrimQty("");
-                                    setTrimPrice(String(h.cmp || h.avg_buy_price || ""));
-                                    setEditSl(String(h.stop_loss || ""));
-                                    setEditTgt(String(h.target_price || ""));
-                                  }}
-                                  className="sa-btn sa-btn-amber"
-                                  style={{ padding: "4px 9px", fontSize: 10.5 }}
-                                >
-                                  Trim / Edit
-                                </button>
-                                <button
-                                  onClick={() => handleFullExit(h)}
-                                  className="sa-btn sa-btn-red"
-                                  style={{ padding: "4px 9px", fontSize: 10.5, marginLeft: 5 }}
-                                >
-                                  Exit
-                                </button>
-                              </td>
+                </div>
+              </div>
+
+              {/* Left Sidebar + Right Analytics Panel */}
+              <div className="sa-clients-layout">
+                {/* LEFT SIDEBAR */}
+                <aside
+                  className="sa-card"
+                  style={{ margin: 0, padding: 12, display: "flex", flexDirection: "column", gap: 6 }}
+                >
+                  <div className="sa-label" style={{ padding: "4px 8px" }}>Client Reports</div>
+                  {(
+                    [
+                      ["PNL", "Reports P&L"],
+                      ["VALUATION", "Portfolio Valuation"],
+                      ["RISK", "Risk Profile"],
+                      ["PORTFOLIO_SUMMARY", "Portfolio Summary"],
+                      ["FUND_SUMMARY", "Fund Summary"],
+                      ["TRANSACTIONS", "Transaction View"],
+                    ] as [ClientSubTab, string][]
+                  ).map(([k, lbl]) => (
+                    <button
+                      key={k}
+                      onClick={() => setClientSubTab(k)}
+                      className={`sa-btn ${clientSubTab === k ? "sa-btn-accent" : ""}`}
+                      style={{ width: "100%", justifyContent: "flex-start", borderRadius: 10 }}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+
+                  <div
+                    className="sa-label"
+                    style={{ padding: "12px 8px 4px", borderTop: "1px solid var(--border)", marginTop: 6 }}
+                  >
+                    Select Client ({filteredClientsList.length})
+                  </div>
+                  <div style={{ maxHeight: 360, overflowY: "auto", display: "flex", flexDirection: "column", gap: 4 }}>
+                    {filteredClientsList.map((c: any) => (
+                      <button
+                        key={c.profile_id || c.email}
+                        onClick={() => openClientDetail(c)}
+                        className="sa-btn"
+                        style={{
+                          width: "100%",
+                          justifyContent: "space-between",
+                          borderRadius: 8,
+                          padding: "7px 10px",
+                          background:
+                            selectedClient?.owner_id === c.owner_id
+                              ? isDark
+                                ? "rgba(124,58,237,0.22)"
+                                : "#F5F3FF"
+                              : undefined,
+                          borderColor:
+                            selectedClient?.owner_id === c.owner_id ? "#7C3AED" : undefined,
+                        }}
+                      >
+                        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                          {c.full_name}
+                        </span>
+                        <span className={c.pnl_pct >= 0 ? "sa-pos" : "sa-neg"} style={{ fontSize: 10.5 }}>
+                          {c.pnl_pct >= 0 ? "+" : ""}{c.pnl_pct}%
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </aside>
+
+                {/* RIGHT CONTENT PANEL */}
+                <div style={{ display: "flex", flexDirection: "column", gap: 14, minWidth: 0 }}>
+                  {clientSubTab === "PNL" && (
+                    <div className="sa-card" style={{ margin: 0 }}>
+                      <div className="sa-label" style={{ marginBottom: 10 }}>
+                        Reports P&amp;L — {selectedClient ? selectedClient.full_name : "All Clients Comparison"}
+                      </div>
+                      <table className="sa-table">
+                        <thead>
+                          <tr>
+                            <th>Client / Account</th>
+                            <th className="sa-num">Invested</th>
+                            <th className="sa-num">Current Value</th>
+                            <th className="sa-num">Open P&amp;L</th>
+                            <th className="sa-num">Booked P&amp;L</th>
+                            <th className="sa-num">P&amp;L %</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {filteredClientsList.map((c: any) => (
+                            <tr key={c.profile_id || c.email} onClick={() => openClientDetail(c)} style={{ cursor: "pointer" }}>
+                              <td><strong className="sa-blue">{c.full_name}</strong><div className="sa-sub">{c.email}</div></td>
+                              <td className="sa-num">{fmtInr(c.invested)}</td>
+                              <td className="sa-num">{fmtInr(c.current)}</td>
+                              <td className={`sa-num ${(c.pnl || 0) >= 0 ? "sa-pos" : "sa-neg"}`}>{fmtInr(c.pnl)}</td>
+                              <td className="sa-num">{fmtInr(c.realized_pnl || 0)}</td>
+                              <td className={`sa-num ${(c.pnl_pct || 0) >= 0 ? "sa-pos" : "sa-neg"}`}><strong>{c.pnl_pct}%</strong></td>
                             </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+
+                  {clientSubTab === "VALUATION" && (
+                    <div className="sa-card" style={{ margin: 0 }}>
+                      <div className="sa-label" style={{ marginBottom: 10 }}>
+                        Portfolio Valuation {selectedClient ? `— ${selectedClient.full_name}` : "(Select a client from left)"}
+                      </div>
+                      {selectedHoldings.length === 0 ? (
+                        <div className="sa-sub">Select a client on the left sidebar to inspect live share valuation.</div>
+                      ) : (
+                        <table className="sa-table">
+                          <thead>
+                            <tr>
+                              <th>Symbol</th><th className="sa-num">Qty</th><th className="sa-num">Avg Buy</th>
+                              <th className="sa-num">CMP</th><th className="sa-num">Invested</th>
+                              <th className="sa-num">Current</th><th className="sa-num">P&amp;L (₹ / %)</th><th className="sa-num">Actions</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {selectedHoldings.map((h: any) => {
+                              const pnlVal = Number(h.pnl || 0);
+                              const pnlPct = Number(h.pnl_pct || 0);
+                              return (
+                                <tr key={h.id || h.symbol}>
+                                  <td><strong className="sa-blue">{h.symbol}</strong></td>
+                                  <td className="sa-num">{h.quantity}</td>
+                                  <td className="sa-num">₹{Number(h.avg_buy_price || 0).toFixed(2)}</td>
+                                  <td className="sa-num">₹{Number(h.cmp || h.avg_buy_price || 0).toFixed(2)}</td>
+                                  <td className="sa-num">{fmtInr(h.invested_value)}</td>
+                                  <td className="sa-num"><strong>{fmtInr(h.current_value)}</strong></td>
+                                  <td className={`sa-num ${pnlVal >= 0 ? "sa-pos" : "sa-neg"}`}>
+                                    <strong>{pnlVal >= 0 ? "+" : ""}{fmtInr(pnlVal)} ({pnlPct >= 0 ? "+" : ""}{pnlPct.toFixed(2)}%)</strong>
+                                  </td>
+                                  <td className="sa-num" style={{ whiteSpace: "nowrap" }}>
+                                    <button
+                                      onClick={() => {
+                                        setEditPos(h);
+                                        setTrimQty("");
+                                        setTrimPrice(String(h.cmp || h.avg_buy_price || ""));
+                                        setEditSl(String(h.stop_loss || ""));
+                                        setEditTgt(String(h.target_price || ""));
+                                      }}
+                                      className="sa-btn sa-btn-amber"
+                                      style={{ padding: "4px 9px", fontSize: 10.5 }}
+                                    >
+                                      Trim / Edit
+                                    </button>
+                                    <button
+                                      onClick={() => handleFullExit(h)}
+                                      className="sa-btn sa-btn-red"
+                                      style={{ padding: "4px 9px", fontSize: 10.5, marginLeft: 5 }}
+                                    >
+                                      Exit
+                                    </button>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      )}
+                    </div>
+                  )}
+
+                  {clientSubTab === "RISK" && (
+                    <div className="sa-card" style={{ margin: 0 }}>
+                      <div className="sa-label" style={{ marginBottom: 12 }}>
+                        Risk Profile &amp; Guardrails {selectedClient ? `— ${selectedClient.full_name}` : ""}
+                      </div>
+                      <div className="sa-grid-4">
+                        <label><div className="sa-label">Mgmt Fee (% p.a.)</div><input type="number" step="0.1" className="sa-input" value={metaForm.management_fee_pct ?? 2} onChange={(e) => setMetaForm({ ...metaForm, management_fee_pct: e.target.value })} /></label>
+                        <label><div className="sa-label">Perf Fee (%)</div><input type="number" step="0.5" className="sa-input" value={metaForm.performance_fee_pct ?? 0} onChange={(e) => setMetaForm({ ...metaForm, performance_fee_pct: e.target.value })} /></label>
+                        <label><div className="sa-label">Max Sector Wt (%)</div><input type="number" className="sa-input" value={metaForm.max_sector_weight_pct ?? 25} onChange={(e) => setMetaForm({ ...metaForm, max_sector_weight_pct: e.target.value })} /></label>
+                        <label><div className="sa-label">KYC Status</div><select className="sa-input" value={metaForm.kyc_status ?? "PENDING"} onChange={(e) => setMetaForm({ ...metaForm, kyc_status: e.target.value })}><option value="PENDING">PENDING</option><option value="VERIFIED">VERIFIED</option><option value="REJECTED">REJECTED</option></select></label>
+                        <label><div className="sa-label">Risk Appetite</div><select className="sa-input" value={metaForm.risk_appetite ?? "MODERATE"} onChange={(e) => setMetaForm({ ...metaForm, risk_appetite: e.target.value })}><option value="CONSERVATIVE">CONSERVATIVE</option><option value="MODERATE">MODERATE</option><option value="AGGRESSIVE">AGGRESSIVE</option></select></label>
+                        <label><div className="sa-label">Carried STCL (₹)</div><input type="number" className="sa-input" value={metaForm.carried_forward_stcl ?? 0} onChange={(e) => setMetaForm({ ...metaForm, carried_forward_stcl: e.target.value })} /></label>
+                        <label><div className="sa-label">Carried LTCL (₹)</div><input type="number" className="sa-input" value={metaForm.carried_forward_ltcl ?? 0} onChange={(e) => setMetaForm({ ...metaForm, carried_forward_ltcl: e.target.value })} /></label>
+                        <label style={{ display: "flex", alignItems: "center", gap: 8, paddingTop: 18 }}><input type="checkbox" checked={Boolean(metaForm.trading_frozen)} onChange={(e) => setMetaForm({ ...metaForm, trading_frozen: e.target.checked })} /><span className="sa-neg" style={{ fontSize: 11.5, fontWeight: 700 }}>FREEZE TRADING</span></label>
+                      </div>
+                      <label style={{ display: "block", marginTop: 12 }}>
+                        <div className="sa-label">RM Internal Notes (Hidden from Client)</div>
+                        <textarea rows={2} className="sa-input" value={metaForm.rm_internal_notes ?? ""} onChange={(e) => setMetaForm({ ...metaForm, rm_internal_notes: e.target.value })} />
+                      </label>
+                      <button onClick={saveClientMeta} disabled={savingMeta} className="sa-btn sa-btn-accent" style={{ marginTop: 12 }}>
+                        {savingMeta ? "Saving..." : "Save Risk Parameters"}
+                      </button>
+                    </div>
+                  )}
+
+                  {clientSubTab === "PORTFOLIO_SUMMARY" && (
+                    <div className="sa-card" style={{ margin: 0 }}>
+                      <div className="sa-label" style={{ marginBottom: 10 }}>
+                        Cross-Client Share Comparison ({filteredClientsList.length} Accounts)
+                      </div>
+                      <table className="sa-table">
+                        <thead>
+                          <tr><th>Client</th><th>Firm</th><th className="sa-num">Corpus</th><th className="sa-num">Deployed</th><th className="sa-num">Cash</th><th className="sa-num">Breaches</th></tr>
+                        </thead>
+                        <tbody>
+                          {filteredClientsList.map((c: any) => (
+                            <tr key={c.profile_id || c.email} onClick={() => openClientDetail(c)} style={{ cursor: "pointer" }}>
+                              <td><strong className="sa-blue">{c.full_name}</strong></td>
+                              <td>{c.firm_name || "Cha-AI Internal"}</td>
+                              <td className="sa-num">{fmtInr(c.corpus)}</td>
+                              <td className="sa-num">{fmtInr(c.invested)}</td>
+                              <td className="sa-num">{fmtInr(c.cash)}</td>
+                              <td className="sa-num"><span className={c.breaches?.length ? "sa-neg" : "sa-pos"}>{c.breaches?.length || 0}</span></td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+
+                  {clientSubTab === "FUND_SUMMARY" && (
+                    <div className="sa-card" style={{ margin: 0 }}>
+                      <div className="sa-label" style={{ marginBottom: 10 }}>
+                        Fund Summary — Share Additions, Trims &amp; Changes {selectedClient ? `(${selectedClient.full_name})` : ""}
+                      </div>
+                      {selectedHoldings.length === 0 ? (
+                        <div className="sa-sub">Select a client on the left sidebar to view per-share addition/reduction history.</div>
+                      ) : (
+                        selectedHoldings.map((h: any) => (
+                          <div key={h.id || h.symbol} style={{ border: "1px solid var(--border)", borderRadius: 10, padding: 12, marginBottom: 10, background: "var(--card-alt)" }}>
+                            <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 700, marginBottom: 6, flexWrap: "wrap", gap: 6 }}>
+                              <span className="sa-blue">{h.symbol} — Current Qty: {h.quantity}</span>
+                              <span>Avg Buy: ₹{h.avg_buy_price} | Sold: {h.sold_qty || 0}</span>
+                            </div>
+                            <table className="sa-table">
+                              <thead><tr><th>Date</th><th>Action</th><th className="sa-num">Qty</th><th className="sa-num">Price</th></tr></thead>
+                              <tbody>
+                                {(h.transactions || []).map((tx: any, i: number) => (
+                                  <tr key={tx.id || i}>
+                                    <td>{tx.trade_date || String(tx.executed_at || "").slice(0, 10)}</td>
+                                    <td style={{ fontWeight: 700 }}>{tx.trade_type || tx.action}</td>
+                                    <td className="sa-num">{tx.qty_sold}</td>
+                                    <td className="sa-num">₹{tx.sell_price || tx.avg_buy_price}</td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  )}
+
+                  {clientSubTab === "TRANSACTIONS" && (
+                    <div className="sa-card" style={{ margin: 0 }}>
+                      <div className="sa-label" style={{ marginBottom: 10 }}>
+                        Transaction View ({allClientTxns.length} Total Transactions)
+                      </div>
+                      <div className="sa-grid-4" style={{ marginBottom: 12 }}>
+                        <input className="sa-input" placeholder="Search symbol, type, note..." value={txnSearch} onChange={(e) => setTxnSearch(e.target.value)} />
+                        <select className="sa-input" value={txnTypeFilter} onChange={(e) => setTxnTypeFilter(e.target.value)}>
+                          <option value="ALL">All Types</option>
+                          <option value="BUY">BUY / ADD</option>
+                          <option value="SELL">SELL / TRIM</option>
+                          <option value="EXIT">EXIT</option>
+                        </select>
+                        <input type="date" className="sa-input" value={txnDateFrom} onChange={(e) => setTxnDateFrom(e.target.value)} />
+                        <input type="date" className="sa-input" value={txnDateTo} onChange={(e) => setTxnDateTo(e.target.value)} />
+                      </div>
+                      <table className="sa-table">
+                        <thead><tr><th>Date</th><th>Symbol</th><th>Action</th><th className="sa-num">Qty</th><th className="sa-num">Price</th><th className="sa-num">Realized P&amp;L</th></tr></thead>
+                        <tbody>
+                          {allClientTxns.map((tx: any, i: number) => (
+                            <tr key={tx.id || i}>
+                              <td>{tx.trade_date || String(tx.executed_at || "").slice(0, 10)}</td>
+                              <td><strong className="sa-blue">{tx.symbol}</strong></td>
+                              <td>{tx.trade_type || tx.action}</td>
+                              <td className="sa-num">{tx.qty_sold}</td>
+                              <td className="sa-num">₹{tx.sell_price || tx.avg_buy_price}</td>
+                              <td className="sa-num">{tx.realized_pnl != null ? fmtInr(tx.realized_pnl) : "—"}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
                   )}
                 </div>
               </div>
-            )}
-          </div>
-        )}
+            </div>
+          );
+        })()}
 
         {/* UNIVERSAL SEARCH */}
         {tab === "SEARCH" && (
