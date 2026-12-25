@@ -1330,7 +1330,7 @@ export default function ChaAiTechnologiesWorkstation() {
         .split(",")
         .map((s) => s.replace(".NS", "").trim().toUpperCase())
         .filter(Boolean);
-      const isCustom = Boolean(overrideTickers && overrideTickers.trim());
+      const isCustom = symbols.length > 0;
       try {
         const res = await fetch(`${ENGINE_URL}/screen/master${forceFresh ? "?force=true" : ""}`, {
           method: "POST",
