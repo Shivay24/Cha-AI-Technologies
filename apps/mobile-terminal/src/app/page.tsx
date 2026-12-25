@@ -1196,23 +1196,7 @@ export default function ChaAiTechnologiesWorkstation() {
     [activeOwnerId]
   );
 
-  const fetchSyncedWatchlist = useCallback(async () => {
-    try {
-      const res = await fetch(`${ENGINE_URL}/watchlist?owner_id=${encodeURIComponent(activeOwnerId)}`);
-      if (!res.ok) return;
-      const data = await res.json();
-      if (Array.isArray(data.symbols) && data.symbols.length > 0) {
-        const joined = data.symbols.join(", ");
-        setWatchlist(data.symbols);
-        setCustomTickers(joined);
-        if (typeof window !== "undefined") {
-          localStorage.setItem("CHA_AI_WATCHLIST", JSON.stringify(data.symbols));
-        }
-        // Supabase ki fresh watchlist par seedha screener run karo
-        runScreener(joined);
-      }
-    } catch {}
-  }, [activeOwnerId, runScreener]);
+  
 
   const toggleNotif = (key: keyof typeof notifPrefs) => {
     const updated = { ...notifPrefs, [key]: !notifPrefs[key] };
@@ -1384,6 +1368,23 @@ export default function ChaAiTechnologiesWorkstation() {
     },
     [customTickers]
   );
+  const fetchSyncedWatchlist = useCallback(async () => {
+    try {
+      const res = await fetch(`${ENGINE_URL}/watchlist?owner_id=${encodeURIComponent(activeOwnerId)}`);
+      if (!res.ok) return;
+      const data = await res.json();
+      if (Array.isArray(data.symbols) && data.symbols.length > 0) {
+        const joined = data.symbols.join(", ");
+        setWatchlist(data.symbols);
+        setCustomTickers(joined);
+        if (typeof window !== "undefined") {
+          localStorage.setItem("CHA_AI_WATCHLIST", JSON.stringify(data.symbols));
+        }
+        // Supabase ki fresh watchlist par seedha screener run karo
+        runScreener(joined);
+      }
+    } catch {}
+  }, [activeOwnerId, runScreener]);
 
   const runAutoNewsPulse = useCallback(
     async (forceScan: boolean = false) => {
