@@ -276,29 +276,64 @@ async def fetch_single_stock(client: httpx.AsyncClient, raw_sym: str) -> Optiona
                 pass
 
         # Agar Screener.in rate-limit/timeout de, tab bhi stock DROP mat karo — Yahoo data ke saath return karo
+        # Agar Screener.in rate-limit/block ho, to Yahoo Finance se fundamentals pull karo
         if not soup:
+            mcap_cr = 0.0
+            pe = 0.0
+            roce = 0.0
+            de_ratio = 0.0
+            opm = 0.0
+            cfo = 0.0
+            pat = 0.0
+            sales_g = 0.0
+            prof_g = 0.0
+            peg = 9.9
+            promoter_pct = 0.0
+            about_text = f"{sym} (Live data via Yahoo Finance)"
+
+            try:
+                import yfinance as yf
+                info = await asyncio.to_thread(lambda: yf.Ticker(f"{sym}.NS").info or {})
+                mcap_cr = round((info.get("marketCap") or 0) / 1e7, 2)
+                pe = round(float(info.get("trailingPE") or info.get("forwardPE") or 0), 2)
+                # Yahoo mein ROE milta hai (ROCE approx ke liye use kar rahe hain jab Screener down ho)
+                roce = round(float(info.get("returnOnEquity") or 0) * 100, 2)
+                de_ratio = round(float(info.get("debtToEquity") or 0) / 100, 2)
+                opm = round(float(info.get("operatingMargins") or 0) * 100, 2)
+                cfo = round(float(info.get("operatingCashflow") or 0) / 1e7, 2)
+                pat = round(float(info.get("netIncomeToCommon") or 0) / 1e7, 2)
+                sales_g = round(float(info.get("revenueGrowth") or 0) * 100, 2)
+                prof_g = round(float(info.get("earningsGrowth") or 0) * 100, 2)
+                promoter_pct = round(float(info.get("heldPercentInsiders") or 0) * 100, 2)
+                peg_raw = info.get("pegRatio")
+                peg = round(float(peg_raw), 2) if peg_raw else (round(pe / prof_g, 2) if (pe > 0 and prof_g > 0) else 9.9)
+                if info.get("longBusinessSummary"):
+                    about_text = str(info.get("longBusinessSummary"))[:450]
+            except Exception:
+                pass
+
             return {
                 "symbol": sym,
-                "market_cap_cr": 0.0,
-                "roce": 0.0,
-                "roce_3y_avg": 0.0,
-                "debt_to_equity": 0.0,
+                "market_cap_cr": mcap_cr,
+                "roce": roce,
+                "roce_3y_avg": roce,
+                "debt_to_equity": de_ratio,
                 "promoter_pledge_pct": 0.0,
-                "promoter_holding_pct": 0.0,
-                "yoy_sales_growth": 0.0,
-                "yoy_profit_growth": 0.0,
-                "opm": 0.0,
-                "cfo_last_year": 0.0,
-                "pat_last_year": 0.0,
+                "promoter_holding_pct": promoter_pct,
+                "yoy_sales_growth": sales_g,
+                "yoy_profit_growth": prof_g,
+                "opm": opm,
+                "cfo_last_year": cfo,
+                "pat_last_year": pat,
                 "other_income": 0.0,
                 "pbt": 1.0,
-                "pe": 0.0,
-                "peg": 9.9,
+                "pe": pe,
+                "peg": peg,
                 "current_price": round(curr_price, 2),
                 "high_52w": round(high_52w, 2),
                 "dma_200": round(dma_200, 2),
                 "dma_50": round(dma_50, 2),
-                "about": f"{sym} (Live CMP from Yahoo Finance; Screener.in temporarily rate-limited)",
+                "about": about_text,
             }
 
         about_el = soup.select_one(".company-profile .about p") or soup.select_one("#company-profile p")
