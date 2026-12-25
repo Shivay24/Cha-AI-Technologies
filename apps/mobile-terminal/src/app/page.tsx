@@ -134,12 +134,7 @@ interface NewsItem {
   ts: string;
 }
 
-const DEFAULT_WATCHLIST = [
-  "HSCL", "FINEORG", "FORCEMOT", "LUPIN", "BLSIN",
-  "KEI", "POLYCAB", "SUPREMEIND", "ASTRAL", "CAMS",
-  "CDSL", "DEEPAKNTR", "KPITTECH", "AFFLE", "KAYNES",
-  "TATATECH", "SOLARINDS", "PIIND", "ALKYLAMINE", "CLEAN", "ASTERDM"
-];
+const DEFAULT_WATCHLIST: string[] = [];
 
 const SECTOR_MAP: Record<string, string> = {
   HSCL: "CHEMICALS", FINEORG: "CHEMICALS", DEEPAKNTR: "CHEMICALS",
@@ -881,9 +876,7 @@ export default function ChaAiTechnologiesWorkstation() {
     setInspectLoading(false);
   }, []);
 
-  const [customTickers, setCustomTickers] = useState(
-    "HSCL, FINEORG, FORCEMOT, LUPIN, BLSIN, KEI, POLYCAB, SUPREMEIND, ASTRAL, CAMS, CDSL, DEEPAKNTR, KPITTECH, AFFLE, KAYNES, TATATECH, SOLARINDS, PIIND, ALKYLAMINE, CLEAN, ASTERDM"
-  );
+  const [customTickers, setCustomTickers] = useState("");
   const [instData, setInstData] = useState<any>(null);
   const [instLoading, setInstLoading] = useState(false);
   const [sectorToggles, setSectorToggles] = useState<Record<string, boolean>>({
@@ -1208,13 +1201,18 @@ export default function ChaAiTechnologiesWorkstation() {
       const res = await fetch(`${ENGINE_URL}/watchlist?owner_id=${encodeURIComponent(activeOwnerId)}`);
       if (!res.ok) return;
       const data = await res.json();
-      if (Array.isArray(data.symbols)) {
+      if (Array.isArray(data.symbols) && data.symbols.length > 0) {
+        const joined = data.symbols.join(", ");
         setWatchlist(data.symbols);
-        setCustomTickers(data.symbols.join(", "));
-        if (typeof window !== "undefined") localStorage.setItem("CHA_AI_WATCHLIST", JSON.stringify(data.symbols));
+        setCustomTickers(joined);
+        if (typeof window !== "undefined") {
+          localStorage.setItem("CHA_AI_WATCHLIST", JSON.stringify(data.symbols));
+        }
+        // Supabase ki fresh watchlist par seedha screener run karo
+        runScreener(joined);
       }
     } catch {}
-  }, [activeOwnerId]);
+  }, [activeOwnerId, runScreener]);
 
   const toggleNotif = (key: keyof typeof notifPrefs) => {
     const updated = { ...notifPrefs, [key]: !notifPrefs[key] };
@@ -1425,14 +1423,12 @@ export default function ChaAiTechnologiesWorkstation() {
   useEffect(() => {
     Promise.allSettled([fetchPmsSummary(), fetchPersistedAlerts(), fetchSyncedWatchlist()]);
     const bgTimer = setTimeout(() => {
-      if (typeof window !== "undefined" && !localStorage.getItem("CHA_AI_WATCHLIST")) runScreener();
       fetchResearchTrades();
       fetchLiveRulesAndProposals();
     }, 600);
     return () => clearTimeout(bgTimer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
   const syncAllScreensNow = useCallback(async (manualClick: boolean = false) => {
     if (manualClick) {
       await Promise.allSettled([
