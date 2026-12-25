@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useCallback } from "react";
 import { generateStatementPdf } from "@/lib/generateStatementPdf";
+import GlobalFooter from "@/components/GlobalFooter";
 
 const ENGINE_URL =
   process.env.NEXT_PUBLIC_QUANT_ENGINE_URL || "https://cha-ai-technologies.onrender.com";
@@ -18,6 +19,8 @@ type AdminTab =
   | "ALERTS"
   | "INSTITUTIONAL"
   | "COMPLIANCE"
+  | "HEALTH"
+  | "SECURITY"
   | "SYSTEM";
 
 export default function SuperAdminPortal() {
@@ -868,7 +871,7 @@ export default function SuperAdminPortal() {
           <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 6 }}>
             <img
               src="/icon-512.png"
-              alt="Cha-AI PMS Tech"
+              alt="Cha-AI Technologies"
               style={{
                 width: 38,
                 height: 38,
@@ -878,8 +881,8 @@ export default function SuperAdminPortal() {
               }}
             />
             <div>
-              <div style={{ fontWeight: 800, fontSize: 16, color: "#10b981" }}>CHA-AI SUPER ADMIN</div>
-              <div style={{ fontSize: 11, color: "#94a3b8" }}>INSTITUTIONAL DESK // 2FA GATE</div>
+              <div style={{ fontWeight: 800, fontSize: 16, color: "#10b981" }}>CHA-AI TECHNOLOGIES</div>
+              <div style={{ fontSize: 11, color: "#94a3b8" }}>SUPER ADMIN // 2FA GATE</div>
             </div>
           </div>
           {authError && <div className="sa-err">{authError}</div>}
@@ -982,7 +985,7 @@ export default function SuperAdminPortal() {
         <a href="/" style={{ display: "flex", alignItems: "center", gap: 12, textDecoration: "none", color: "inherit" }}>
           <img
             src="/icon-512.png"
-            alt="Cha-AI PMS Tech"
+            alt="Cha-AI Technologies"
             style={{
               width: 42,
               height: 42,
@@ -993,8 +996,8 @@ export default function SuperAdminPortal() {
             }}
           />
           <div>
-            <div className="sa-brand">CHA-AI SUPER ADMIN // INSTITUTIONAL COMMAND</div>
-            <div className="sa-sub">Native Multi-Client Governance, Research Desk, Screener, Smart Money &amp; Alerts</div>
+            <div className="sa-brand">CHA-AI TECHNOLOGIES // SUPER ADMIN</div>
+            <div className="sa-sub">Institutional research, as simple as a cup of tea.</div>
           </div>
         </a>
         <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
@@ -1022,6 +1025,8 @@ export default function SuperAdminPortal() {
             ["ALERTS", `ALERTS (${alerts.length})`],
             ["INSTITUTIONAL", "INSTITUTIONAL"],
             ["COMPLIANCE", "COMPLIANCE"],
+            ["HEALTH", "HEALTH CHECK"],
+            ["SECURITY", "SECURITY"],
             ["SYSTEM", "SYSTEM"],
           ] as [AdminTab, string][]
         ).map(([id, label]) => (
@@ -1172,7 +1177,7 @@ export default function SuperAdminPortal() {
                   Allocated Stocks &amp; Live P&amp;L — {selectedClient?.full_name || selectedClient?.email} ({selectedHoldings.length} Holdings)
                 </div>
                 {selectedHoldings.length === 0 ? (
-                  <div className="sa-sub">No open holdings found for this account (verify owner_id matches pms_positions in Supabase).</div>
+                  <div className="sa-sub">No open holdings found for this account.</div>
                 ) : (
                   <table className="sa-table">
                     <thead>
@@ -1606,7 +1611,6 @@ export default function SuperAdminPortal() {
             </div>
           </div>
 
-          {/* HYBRID HOLDINGS SYNC: AUTO-FETCH + MANUAL CSV FALLBACK */}
           <div className="sa-card">
             <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 10, marginBottom: 12 }}>
               <div>
@@ -1664,7 +1668,6 @@ export default function SuperAdminPortal() {
             </form>
           </div>
 
-          {/* STOCK CAP COUNTS + FUND-WISE CONVICTION EXPLORER */}
           <div className="sa-card">
             <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 10, marginBottom: 12 }}>
               <div>
@@ -1763,7 +1766,6 @@ export default function SuperAdminPortal() {
             )}
           </div>
 
-          {/* SMART MONEY OVERLAP TABLE WITH SEARCH, FILTERS & SORTING */}
           <div className="sa-card">
             <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
               <input
@@ -1817,7 +1819,7 @@ export default function SuperAdminPortal() {
 
             {smOverlap.length === 0 ? (
               <div className="sa-sub" style={{ padding: "12px 0" }}>
-                No MF holdings uploaded yet. Click <strong>Seed 15 Funds</strong> to register the default Mid-Cap &amp; Small-Cap funds, then use <strong>AUTO-SYNC HOLDINGS</strong> or <strong>UPLOAD CSV</strong> above.
+                No MF holdings uploaded yet. Click <strong>Seed 15 Funds</strong> to register the default Mid-Cap &amp; Small-Cap funds.
               </div>
             ) : filteredSmOverlap.length === 0 ? (
               <div className="sa-sub" style={{ padding: "12px 0" }}>
@@ -1957,7 +1959,7 @@ export default function SuperAdminPortal() {
         </div>
       )}
 
-      {/* NATIVE ALERTS (with AI Summary, Full News & Check MF buttons) */}
+      {/* NATIVE ALERTS */}
       {tab === "ALERTS" && (
         <div className="sa-card">
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
@@ -2052,6 +2054,117 @@ export default function SuperAdminPortal() {
         </div>
       )}
 
+      {/* [HEALTH] ALL-IN-ONE API & DATA HEALTH CHECK */}
+      {tab === "HEALTH" && (
+        <div className="sa-card">
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14, flexWrap: "wrap", gap: 10 }}>
+            <div>
+              <div className="sa-label">System &amp; API Health Diagnostics</div>
+              <div className="sa-sub">Real-time status of Supabase DB, MF Snapshot, FII/DII, Yahoo Finance, NSE &amp; Env Keys.</div>
+            </div>
+            <button
+              onClick={async () => {
+                setLoading(true);
+                try {
+                  const res = await fetch(`${ENGINE_URL}/super-admin/api/health-check`, {
+                    headers: authHeaders(),
+                    credentials: "include",
+                  });
+                  if (res.ok) {
+                    const d = await res.json();
+                    setOverview((prev: any) => ({ ...prev, health_check: d }));
+                    showToast(`Health Check: ${d.overall}`);
+                  } else {
+                    showToast("Health endpoint returned an error or is not yet deployed.");
+                  }
+                } catch {
+                  showToast("Unable to reach health-check endpoint.");
+                }
+                setLoading(false);
+              }}
+              className="sa-btn sa-btn-accent"
+            >
+              {loading ? "CHECKING..." : "⚡ RUN HEALTH CHECK"}
+            </button>
+          </div>
+
+          <div className="sa-grid-3">
+            {(overview?.health_check?.checks || []).length === 0 ? (
+              <div className="sa-sub">Click <strong>RUN HEALTH CHECK</strong> to probe all APIs and data feeds.</div>
+            ) : (
+              (overview?.health_check?.checks || []).map((c: any) => (
+                <div
+                  key={c.name}
+                  className="sa-card"
+                  style={{
+                    margin: 0,
+                    borderColor: c.status === "OK" ? "#059669" : c.status === "WARN" ? "#d97706" : "#dc2626",
+                  }}
+                >
+                  <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 700, fontSize: 13 }}>
+                    <span>{c.name}</span>
+                    <span className={c.status === "OK" ? "sa-pos" : c.status === "WARN" ? "sa-amber" : "sa-neg"}>
+                      {c.status}
+                    </span>
+                  </div>
+                  <div className="sa-sub" style={{ marginTop: 4 }}>{c.category} • {c.latency_ms} ms</div>
+                  <div style={{ fontSize: 11.5, marginTop: 6 }}>{c.detail}</div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* [SECURITY] DEDICATED SECURITY & ACCESS AUDIT PAGE */}
+      {tab === "SECURITY" && (
+        <div>
+          <div className="sa-grid-4" style={{ marginBottom: 14 }}>
+            <div className="sa-card">
+              <div className="sa-label">Role Isolation (RLS)</div>
+              <div className="sa-val sa-pos">ACTIVE</div>
+            </div>
+            <div className="sa-card">
+              <div className="sa-label">2FA Super Admin Gate</div>
+              <div className="sa-val sa-pos">TOTP ON</div>
+            </div>
+            <div className="sa-card">
+              <div className="sa-label">Bound Devices</div>
+              <div className="sa-val sa-blue">
+                {clients.reduce((sum: number, c: any) => sum + Number(c.trusted_devices_count || 0), 0)}
+              </div>
+            </div>
+            <div className="sa-card">
+              <div className="sa-label">Key Rotation Status</div>
+              <div className="sa-val sa-amber">MANUAL</div>
+            </div>
+          </div>
+
+          <div className="sa-card">
+            <div className="sa-label" style={{ marginBottom: 10 }}>Active Client Sessions &amp; Force Logout</div>
+            <table className="sa-table">
+              <thead>
+                <tr><th>Account</th><th>Status</th><th>Devices</th><th>Security Action</th></tr>
+              </thead>
+              <tbody>
+                {clients.map((c: any) => (
+                  <tr key={c.profile_id || c.email}>
+                    <td><strong>{c.full_name}</strong><div className="sa-sub">{c.email}</div></td>
+                    <td><strong className={c.is_active ? "sa-pos" : "sa-neg"}>{c.is_active ? "ACTIVE" : "SUSPENDED"}</strong></td>
+                    <td>{c.trusted_devices_count} device(s)</td>
+                    <td>
+                      <button onClick={() => unbindDevices(c.profile_id)} className="sa-btn sa-btn-red">
+                        FORCE LOGOUT ALL
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
       {/* [S5] SYSTEM */}
       {tab === "SYSTEM" && (
         <div>
@@ -2095,26 +2208,10 @@ export default function SuperAdminPortal() {
             <div style={{ borderTop: "1px solid var(--border)", paddingTop: 12, marginBottom: 14 }}>
               <div className="sa-label sa-amber" style={{ marginBottom: 8 }}>Partial Sell / Trim</div>
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 10 }}>
-                <input
-                  type="number"
-                  placeholder="Qty to sell"
-                  value={trimQty}
-                  onChange={(e) => setTrimQty(e.target.value)}
-                  className="sa-input"
-                />
-                <input
-                  type="number"
-                  placeholder="Sell price ₹"
-                  value={trimPrice}
-                  onChange={(e) => setTrimPrice(e.target.value)}
-                  className="sa-input"
-                />
+                <input type="number" placeholder="Qty to sell" value={trimQty} onChange={(e) => setTrimQty(e.target.value)} className="sa-input" />
+                <input type="number" placeholder="Sell price ₹" value={trimPrice} onChange={(e) => setTrimPrice(e.target.value)} className="sa-input" />
               </div>
-              <button
-                onClick={handlePartialSell}
-                className="sa-btn sa-btn-amber"
-                style={{ width: "100%", justifyContent: "center" }}
-              >
+              <button onClick={handlePartialSell} className="sa-btn sa-btn-amber" style={{ width: "100%", justifyContent: "center" }}>
                 Execute Trim / Sell
               </button>
             </div>
@@ -2122,26 +2219,10 @@ export default function SuperAdminPortal() {
             <div style={{ borderTop: "1px solid var(--border)", paddingTop: 12 }}>
               <div className="sa-label sa-blue" style={{ marginBottom: 8 }}>Update SL / Target</div>
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 10 }}>
-                <input
-                  type="number"
-                  placeholder="Stop Loss ₹"
-                  value={editSl}
-                  onChange={(e) => setEditSl(e.target.value)}
-                  className="sa-input"
-                />
-                <input
-                  type="number"
-                  placeholder="Target ₹"
-                  value={editTgt}
-                  onChange={(e) => setEditTgt(e.target.value)}
-                  className="sa-input"
-                />
+                <input type="number" placeholder="Stop Loss ₹" value={editSl} onChange={(e) => setEditSl(e.target.value)} className="sa-input" />
+                <input type="number" placeholder="Target ₹" value={editTgt} onChange={(e) => setEditTgt(e.target.value)} className="sa-input" />
               </div>
-              <button
-                onClick={handleUpdateLevels}
-                className="sa-btn sa-btn-blue"
-                style={{ width: "100%", justifyContent: "center" }}
-              >
+              <button onClick={handleUpdateLevels} className="sa-btn sa-btn-blue" style={{ width: "100%", justifyContent: "center" }}>
                 Save SL / Target
               </button>
             </div>
@@ -2167,7 +2248,7 @@ export default function SuperAdminPortal() {
 
             {alertModal.loading ? (
               <div className="sa-sub" style={{ textAlign: "center", padding: "24px 0" }}>
-                {alertModal.type === "MF_CHECK" ? "Checking tracked Mid-Cap / Small-Cap funds & volatility..." : "Checking news impact..."}
+                {alertModal.type === "MF_CHECK" ? "Checking tracked funds & volatility..." : "Checking news impact..."}
               </div>
             ) : alertModal.type === "SUMMARY" ? (
               <div style={{ fontSize: 12.5, lineHeight: 1.55, display: "flex", flexDirection: "column", gap: 12 }}>
@@ -2180,18 +2261,11 @@ export default function SuperAdminPortal() {
                       style={{
                         padding: "12px",
                         borderRadius: 8,
-                        background: isGood
-                          ? "rgba(16,185,129,0.12)"
-                          : isBad
-                          ? "rgba(239,68,68,0.12)"
-                          : "rgba(245,158,11,0.12)",
+                        background: isGood ? "rgba(16,185,129,0.12)" : isBad ? "rgba(239,68,68,0.12)" : "rgba(245,158,11,0.12)",
                         border: `1.5px solid ${isGood ? "var(--pos)" : isBad ? "var(--neg)" : "var(--amber)"}`,
                       }}
                     >
-                      <div
-                        className={`sa-label ${isGood ? "sa-pos" : isBad ? "sa-neg" : "sa-amber"}`}
-                        style={{ marginBottom: 4 }}
-                      >
+                      <div className={`sa-label ${isGood ? "sa-pos" : isBad ? "sa-neg" : "sa-amber"}`} style={{ marginBottom: 4 }}>
                         {isGood ? "✓ FAYDEMAND NEWS" : isBad ? "✕ NUKSANDAYAK NEWS" : "• NEUTRAL / UNCLEAR"}
                       </div>
                       <div style={{ fontWeight: 800, fontSize: 13.5, color: "var(--text)" }}>
@@ -2200,37 +2274,10 @@ export default function SuperAdminPortal() {
                     </div>
                   );
                 })()}
-
-                {alertModal.data?.exact_trigger_headline && (
-                  <div>
-                    <div className="sa-label sa-blue" style={{ marginBottom: 3 }}>Exact News Trigger</div>
-                    <div style={{ fontWeight: 700, color: "var(--text)" }}>
-                      {alertModal.data.exact_trigger_headline}
-                    </div>
-                  </div>
-                )}
-
                 {alertModal.data?.what_actually_happened && (
                   <div>
                     <div className="sa-label" style={{ marginBottom: 3 }}>What Actually Happened</div>
                     <div style={{ color: "var(--text)" }}>{alertModal.data.what_actually_happened}</div>
-                  </div>
-                )}
-
-                {alertModal.data?.why_system_flagged_it?.length > 0 && (
-                  <div>
-                    <div className="sa-label sa-amber" style={{ marginBottom: 3 }}>Why System Flagged It</div>
-                    <ul style={{ margin: 0, paddingLeft: 18 }}>
-                      {alertModal.data.why_system_flagged_it.map((r: string, i: number) => (
-                        <li key={i}>{r}</li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-
-                {alertModal.data?.source_snippet && (
-                  <div style={{ padding: 9, borderRadius: 6, background: "var(--bg)", borderLeft: "3px solid var(--blue)", fontSize: 11.5, color: "var(--muted)", fontStyle: "italic" }}>
-                    “{alertModal.data.source_snippet}”
                   </div>
                 )}
               </div>
@@ -2254,54 +2301,26 @@ export default function SuperAdminPortal() {
                     <div className="sa-val sa-amber" style={{ fontSize: 18 }}>{alertModal.data?.value_count ?? 0}</div>
                   </div>
                 </div>
-
-                <div style={{ padding: 10, borderRadius: 8, background: "var(--card-alt)", border: "1px solid var(--border)", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                  <div>
-                    <div className="sa-label">Institutional Conviction</div>
-                    <div style={{ fontWeight: 800, marginTop: 2 }}>{alertModal.data?.conviction_badge || "NOT_IN_TRACKED_FUNDS"}</div>
-                  </div>
-                  <div style={{ textAlign: "right" }}>
-                    <div className="sa-label">Avg Fund Weight</div>
-                    <div style={{ fontWeight: 800, marginTop: 2 }}>{alertModal.data?.avg_weight_pct ?? 0}%</div>
-                  </div>
-                </div>
-
-                <div style={{ padding: 10, borderRadius: 8, background: "var(--card-alt)", border: "1px solid var(--border)" }}>
-                  <div className="sa-label" style={{ marginBottom: 6 }}>Daily Fluctuation &amp; Volatility Profile</div>
-                  <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 8, fontSize: 12 }}>
-                    <div><div className="sa-sub">ATR (14D)</div><strong>{alertModal.data?.volatility?.atr_pct_14d != null ? `${alertModal.data.volatility.atr_pct_14d}%` : "—"}</strong></div>
-                    <div><div className="sa-sub">Daily Vol</div><strong>{alertModal.data?.volatility?.daily_vol_pct != null ? `${alertModal.data.volatility.daily_vol_pct}%` : "—"}</strong></div>
-                    <div><div className="sa-sub">Annual Vol</div><strong>{alertModal.data?.volatility?.annual_vol_pct != null ? `${alertModal.data.volatility.annual_vol_pct}%` : "—"}</strong></div>
-                    <div><div className="sa-sub">1Y Max DD</div><strong className="sa-neg">{alertModal.data?.volatility?.max_drawdown_1y_pct != null ? `${alertModal.data.volatility.max_drawdown_1y_pct}%` : "—"}</strong></div>
-                  </div>
-                  <div className={volTagColor(alertModal.data?.volatility?.vol_tag)} style={{ fontWeight: 800, fontSize: 11, marginTop: 6 }}>
-                    TAG: {alertModal.data?.volatility?.vol_tag || "UNAVAILABLE"}
-                  </div>
-                </div>
-
                 {(alertModal.data?.funds || []).length > 0 ? (
-                  <div>
-                    <div className="sa-label" style={{ marginBottom: 6 }}>Funds Holding {alertModal.symbol}</div>
-                    <table className="sa-table">
-                      <thead>
-                        <tr><th>Fund Name</th><th>Style</th><th className="sa-num">Wt %</th><th className="sa-num">MoM Δ</th></tr>
-                      </thead>
-                      <tbody>
-                        {alertModal.data.funds.map((f: any, i: number) => (
-                          <tr key={i}>
-                            <td><strong>{f.fund_name}</strong><div className="sa-sub" style={{ fontSize: 10 }}>{f.category}</div></td>
-                            <td>{f.style}</td>
-                            <td className="sa-num">{f.weight_pct}%</td>
-                            <td className={`sa-num ${(f.month_change_pct || 0) >= 0 ? "sa-pos" : "sa-neg"}`}>
-                              {(f.month_change_pct || 0) >= 0 ? "+" : ""}{f.month_change_pct}%
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+                  <table className="sa-table">
+                    <thead>
+                      <tr><th>Fund Name</th><th>Style</th><th className="sa-num">Wt %</th><th className="sa-num">MoM Δ</th></tr>
+                    </thead>
+                    <tbody>
+                      {alertModal.data.funds.map((f: any, i: number) => (
+                        <tr key={i}>
+                          <td><strong>{f.fund_name}</strong><div className="sa-sub" style={{ fontSize: 10 }}>{f.category}</div></td>
+                          <td>{f.style}</td>
+                          <td className="sa-num">{f.weight_pct}%</td>
+                          <td className={`sa-num ${(f.month_change_pct || 0) >= 0 ? "sa-pos" : "sa-neg"}`}>
+                            {(f.month_change_pct || 0) >= 0 ? "+" : ""}{f.month_change_pct}%
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 ) : (
-                  <div className="sa-sub">This stock is not present in the currently uploaded Mid-Cap / Small-Cap fund holdings snapshot.</div>
+                  <div className="sa-sub">Not present in the currently uploaded MF holdings snapshot.</div>
                 )}
               </div>
             ) : (
@@ -2323,7 +2342,7 @@ export default function SuperAdminPortal() {
         </div>
       )}
 
-      {/* MODAL 3: Fund Drill-Down (Shows Top 15 invested stocks & how many MFs hold them) */}
+      {/* MODAL 3: Fund Drill-Down */}
       {selectedFund && (
         <div className="sa-modal-backdrop" onClick={() => setSelectedFund(null)}>
           <div className="sa-modal" style={{ maxWidth: 620 }} onClick={(e) => e.stopPropagation()}>
@@ -2331,13 +2350,11 @@ export default function SuperAdminPortal() {
               <div>
                 <strong style={{ fontSize: 15, color: "var(--blue)" }}>{selectedFund.fund_name}</strong>
                 <div className="sa-sub">
-                  {selectedFund.category} • {selectedFund.style} • Showing Top{" "}
-                  {(selectedFund.holdings || []).length} of {selectedFund.total_stocks} stocks • Avg MF Backing: {selectedFund.avg_mf_backing}x
+                  {selectedFund.category} • {selectedFund.style} • Top {(selectedFund.holdings || []).length} of {selectedFund.total_stocks} stocks
                 </div>
               </div>
               <button onClick={() => setSelectedFund(null)} className="sa-btn" style={{ padding: "3px 8px" }}>✕</button>
             </div>
-
             <table className="sa-table">
               <thead>
                 <tr>
@@ -2353,19 +2370,8 @@ export default function SuperAdminPortal() {
                     <td><strong className="sa-blue">{st.symbol}</strong></td>
                     <td className="sa-num">{st.weight_pct}%</td>
                     <td className="sa-num"><strong>{st.held_by_total_mfs} MFs</strong></td>
-                    <td>
-                      <span
-                        className={
-                          st.consensus_tag === "HIGH_CONSENSUS"
-                            ? "sa-pos"
-                            : st.consensus_tag === "SHARED"
-                            ? "sa-blue"
-                            : "sa-amber"
-                        }
-                        style={{ fontWeight: 700, fontSize: 11 }}
-                      >
-                        {st.consensus_tag}
-                      </span>
+                    <td className={st.consensus_tag === "HIGH_CONSENSUS" ? "sa-pos" : st.consensus_tag === "SHARED" ? "sa-blue" : "sa-amber"} style={{ fontWeight: 700, fontSize: 11 }}>
+                      {st.consensus_tag}
                     </td>
                   </tr>
                 ))}
@@ -2374,6 +2380,8 @@ export default function SuperAdminPortal() {
           </div>
         </div>
       )}
+
+      <GlobalFooter theme={theme} />
     </div>
   );
 }
