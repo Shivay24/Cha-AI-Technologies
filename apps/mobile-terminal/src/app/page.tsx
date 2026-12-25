@@ -186,9 +186,7 @@ const TERMINAL_CSS = `
     max-width: 100vw;
   }
 
-  /* =========================================================
-     PAYNEXT-STYLE LIGHT SAAS THEME (DEFAULT)
-     ========================================================= */
+  /* PAYNEXT-STYLE LIGHT SAAS THEME (DEFAULT) */
   .cha-app {
     min-height: 100vh;
     background: linear-gradient(180deg, #F5F3FF 0%, #FFFFFF 36%, #F8FAFC 100%);
@@ -341,19 +339,9 @@ const TERMINAL_CSS = `
     border-color: #E2E8F0 !important;
     color: #0F172A !important;
   }
-  .cha-app:not(.theme-dark) [style*="#E2E8F0"],
-  .cha-app:not(.theme-dark) [style*="#CBD5E1"] { color: #0F172A !important; }
-  .cha-app:not(.theme-dark) [style*="#94A3B8"],
-  .cha-app:not(.theme-dark) [style*="#64748B"] { color: #475569 !important; }
-  .cha-app:not(.theme-dark) [style*="#38BDF8"] { color: #5B21B6 !important; }
-  .cha-app:not(.theme-dark) [style*="#10B981"] { color: #059669 !important; }
-  .cha-app:not(.theme-dark) [style*="#F59E0B"] { color: #B45309 !important; }
-  .cha-app:not(.theme-dark) [style*="#F43F5E"] { color: #BE123C !important; }
   .cha-app:not(.theme-dark) svg text { fill: #1E293B !important; font-weight: 700; }
 
-  /* =========================================================
-     DARK PRO TERMINAL MODE (OPTIONAL TOGGLE)
-     ========================================================= */
+  /* DARK PRO TERMINAL MODE (OPTIONAL TOGGLE) */
   .cha-app.theme-dark {
     background: #06090F;
     color: #E2E8F0;
@@ -463,9 +451,7 @@ export default function ChaAiTechnologiesWorkstation() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ decision }),
       });
-      if (res.ok) {
-        await fetchLiveRulesAndProposals();
-      }
+      if (res.ok) await fetchLiveRulesAndProposals();
     } catch {}
   };
 
@@ -847,6 +833,7 @@ export default function ChaAiTechnologiesWorkstation() {
 
   // Default to Paynext Light SaaS Mode
   const [terminalTheme, setTerminalTheme] = useState<"dark" | "light">("light");
+  const isDark = terminalTheme === "dark";
   const [scanFilter, setScanFilter] = useState<"ALL" | "PASSED">("ALL");
   const [sectorFilter, setSectorFilter] = useState<string>("ALL");
 
@@ -1693,7 +1680,7 @@ export default function ChaAiTechnologiesWorkstation() {
   }
 
   return (
-    <div className={`cha-app ${terminalTheme === "dark" ? "theme-dark" : ""}`}>
+    <div className={`cha-app ${isDark ? "theme-dark" : ""}`}>
       <style dangerouslySetInnerHTML={{ __html: TERMINAL_CSS }} />
 
       {/* PAYNEXT-STYLE TOP HEADER */}
@@ -1727,7 +1714,7 @@ export default function ChaAiTechnologiesWorkstation() {
 
           <div className="cha-telemetry">
             <button onClick={toggleTerminalTheme} style={{ padding: "5px 11px", borderRadius: 999, border: "1px solid rgba(255,255,255,0.35)", background: "rgba(255,255,255,0.12)", color: "#FFFFFF", fontSize: 11, fontWeight: 700, cursor: "pointer" }}>
-              {terminalTheme === "dark" ? "☀ Light SaaS" : "🌙 Dark Pro"}
+              {isDark ? "☀ Light SaaS" : "🌙 Dark Pro"}
             </button>
             <button onClick={handleManualLock} style={{ padding: "5px 11px", borderRadius: 999, border: "1px solid rgba(255,255,255,0.3)", background: "rgba(225,29,72,0.85)", color: "#FFFFFF", fontSize: 11, fontWeight: 700, cursor: "pointer" }}>
               Lock
@@ -1778,7 +1765,7 @@ export default function ChaAiTechnologiesWorkstation() {
           </div>
         </section>
 
-        {/* SCREENER */}
+        {/* ==================== SCREENER ==================== */}
         {activeTab === "SCREENER" && (
           <>
             <div className="cha-panel cha-cmd-bar">
@@ -1840,6 +1827,7 @@ export default function ChaAiTechnologiesWorkstation() {
               </div>
             </div>
 
+            {/* DESKTOP SCREENER TABLE */}
             <div className="cha-panel cha-desktop-table-wrap" style={{ padding: 0 }}>
               <table className="cha-table">
                 <thead>
@@ -1877,7 +1865,7 @@ export default function ChaAiTechnologiesWorkstation() {
           </>
         )}
 
-        {/* PMS PORTFOLIO */}
+        {/* ==================== PMS PORTFOLIO ==================== */}
         {activeTab === "PMS" && (
           <>
             <div className="cha-pms-top">
@@ -1892,6 +1880,12 @@ export default function ChaAiTechnologiesWorkstation() {
                   <div className="cha-kpi-label">Capital Allocation</div>
                   <div>Invested: <strong>₹{pms.summary.invested_value.toLocaleString("en-IN")}</strong></div>
                   <div>Dry Cash: <strong style={{ color: "#059669" }}>₹{pms.summary.cash_available.toLocaleString("en-IN")}</strong></div>
+                  <div>
+                    Today&apos;s P&amp;L:{" "}
+                    <strong style={{ color: (pms.summary.day_pnl ?? 0) >= 0 ? "#059669" : "#E11D48" }}>
+                      {(pms.summary.day_pnl ?? 0) >= 0 ? "+" : ""}₹{(pms.summary.day_pnl ?? 0).toLocaleString("en-IN")} ({pms.summary.day_pnl_pct ?? 0}%)
+                    </strong>
+                  </div>
                   <button onClick={fetchPmsSummary} disabled={loadingPms} className="cha-btn cha-btn-amber" style={{ marginTop: 6, alignSelf: "flex-start" }}>
                     {loadingPms ? "Syncing..." : "↻ Refresh Live MTM"}
                   </button>
@@ -1935,18 +1929,29 @@ export default function ChaAiTechnologiesWorkstation() {
               ) : (
                 <div className="cha-holdings-grid">
                   {pms.holdings.map((h: any) => (
-                    <div key={h.id} style={{ border: "1px solid #E2E8F0", borderRadius: 12, padding: 14, background: "#F8FAFC", display: "flex", flexDirection: "column", gap: 8 }}>
+                    <div key={h.id} style={{ border: `1px solid ${isDark ? "#1E293B" : "#E2E8F0"}`, borderRadius: 12, padding: 14, background: isDark ? "#07090C" : "#F8FAFC", display: "flex", flexDirection: "column", gap: 8 }}>
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
                         <div>
-                          <strong style={{ color: "#5B21B6", fontSize: 15 }}>{h.symbol}</strong>
+                          <strong style={{ color: isDark ? "#C4B5FD" : "#5B21B6", fontSize: 15 }}>{h.symbol}</strong>
                           <span style={{ color: "#64748B", fontSize: 11.5, marginLeft: 8 }}>Qty {h.quantity} @ ₹{h.avg_buy_price}</span>
                         </div>
-                        <div style={{ textAlign: "right", color: h.pnl >= 0 ? "#059669" : "#E11D48", fontWeight: 700 }}>
-                          {h.pnl >= 0 ? "+" : ""}₹{h.pnl.toLocaleString("en-IN")} ({h.pnl_pct}%)
+                        <div style={{ textAlign: "right" }}>
+                          <div style={{ color: h.pnl >= 0 ? "#059669" : "#E11D48", fontWeight: 700, fontSize: 13.5 }}>
+                            Open: {h.pnl >= 0 ? "+" : ""}₹{Number(h.pnl || 0).toLocaleString("en-IN")} ({h.pnl_pct}%)
+                          </div>
+                          <div style={{ color: (h.day_pnl ?? 0) >= 0 ? "#059669" : "#E11D48", fontWeight: 700, fontSize: 11.5, marginTop: 2 }}>
+                            Today: {(h.day_pnl ?? 0) >= 0 ? "+" : ""}₹{Number(h.day_pnl ?? 0).toLocaleString("en-IN")} ({h.day_pnl_pct ?? 0}%)
+                          </div>
+                          {(Number(h.realized_pnl || 0) !== 0 || Number(h.sold_qty || 0) > 0) && (
+                            <div style={{ fontSize: 10.5, fontWeight: 600, color: Number(h.realized_pnl || 0) >= 0 ? "#059669" : "#E11D48", marginTop: 2 }}>
+                              Booked ({h.sold_qty || 0} sold): {Number(h.realized_pnl || 0) >= 0 ? "+" : ""}₹{Number(h.realized_pnl || 0).toLocaleString("en-IN")}
+                            </div>
+                          )}
                         </div>
                       </div>
+
                       {sellingId === h.id ? (
-                        <div style={{ display: "flex", flexDirection: "column", gap: 6, background: "#FFFFFF", padding: 10, borderRadius: 8, border: "1px solid #C4B5FD" }}>
+                        <div style={{ display: "flex", flexDirection: "column", gap: 6, background: isDark ? "#0C1016" : "#FFFFFF", padding: 10, borderRadius: 8, border: "1px solid #C4B5FD" }}>
                           <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 6 }}>
                             <input type="number" min={1} max={h.quantity} value={sellQty} onChange={(e) => setSellQty(e.target.value)} className="cha-field" placeholder="Qty" />
                             <input type="number" step="0.01" value={sellPrice} onChange={(e) => setSellPrice(e.target.value)} className="cha-field" placeholder="Sell ₹" />
@@ -1958,7 +1963,7 @@ export default function ChaAiTechnologiesWorkstation() {
                           </div>
                         </div>
                       ) : editingId === h.id ? (
-                        <div style={{ display: "flex", flexDirection: "column", gap: 6, background: "#FFFFFF", padding: 10, borderRadius: 8, border: "1px solid #C4B5FD" }}>
+                        <div style={{ display: "flex", flexDirection: "column", gap: 6, background: isDark ? "#0C1016" : "#FFFFFF", padding: 10, borderRadius: 8, border: "1px solid #C4B5FD" }}>
                           <div style={{ display: "grid", gridTemplateColumns: "repeat(2, 1fr)", gap: 6 }}>
                             <input type="number" value={editQty} onChange={(e) => setEditQty(e.target.value)} className="cha-field" />
                             <input type="number" step="0.01" value={editBuy} onChange={(e) => setEditBuy(e.target.value)} className="cha-field" />
@@ -1971,14 +1976,47 @@ export default function ChaAiTechnologiesWorkstation() {
                           </div>
                         </div>
                       ) : (
-                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                          <span style={{ fontSize: 11.5, color: "#475569" }}>CMP: ₹{h.cmp} • Wt: {h.weight_pct}% • SL: ₹{h.stop_loss || 0}</span>
-                          <div style={{ display: "flex", gap: 5 }}>
-                            <button onClick={() => startEditHolding(h)} className="cha-btn cha-btn-audit">Edit</button>
-                            <button onClick={() => startPartialSell(h)} className="cha-btn cha-btn-amber">Trim</button>
-                            <button onClick={() => closePosition(h)} className="cha-btn cha-btn-exit">Exit</button>
+                        <>
+                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                            <span style={{ fontSize: 11.5, color: "#475569" }}>CMP: ₹{h.cmp} • Wt: {h.weight_pct}% • SL: ₹{h.stop_loss || 0} • TGT: ₹{h.target_price || 0}</span>
+                            <div style={{ display: "flex", gap: 5 }}>
+                              <button onClick={() => startEditHolding(h)} className="cha-btn cha-btn-audit">Edit</button>
+                              <button onClick={() => startPartialSell(h)} className="cha-btn cha-btn-amber">Trim</button>
+                              <button onClick={() => closePosition(h)} className="cha-btn cha-btn-exit">Exit</button>
+                            </div>
                           </div>
-                        </div>
+                          <button
+                            type="button"
+                            onClick={() => setExpandedLedgerId(expandedLedgerId === h.id ? null : h.id)}
+                            style={{ background: "none", border: "none", color: isDark ? "#A78BFA" : "#6D28D9", fontSize: 10.5, fontWeight: 700, cursor: "pointer", alignSelf: "flex-start" }}
+                          >
+                            {expandedLedgerId === h.id ? `▼ Hide ${h.symbol} Lot Ledger` : `▶ Lot Ledger (${Array.isArray(h.transactions) ? h.transactions.length : 0} Txns)`}
+                          </button>
+                          {expandedLedgerId === h.id && (
+                            <div style={{ overflowX: "auto", fontSize: 10.5, padding: 6, borderRadius: 8, background: isDark ? "#0C1016" : "#FFFFFF", border: "1px solid #E2E8F0" }}>
+                              <table style={{ width: "100%", borderCollapse: "collapse" }}>
+                                <thead>
+                                  <tr style={{ color: "#64748B", borderBottom: "1px solid #E2E8F0" }}>
+                                    <th style={{ textAlign: "left", padding: 4 }}>Date</th>
+                                    <th style={{ textAlign: "left", padding: 4 }}>Type</th>
+                                    <th style={{ textAlign: "right", padding: 4 }}>Qty</th>
+                                    <th style={{ textAlign: "right", padding: 4 }}>Price</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {(h.transactions || []).map((tx: any, i: number) => (
+                                    <tr key={tx.id || i}>
+                                      <td style={{ padding: 4 }}>{tx.trade_date || String(tx.executed_at || "").slice(0, 10)}</td>
+                                      <td style={{ padding: 4 }}>{tx.trade_type || tx.action}</td>
+                                      <td style={{ padding: 4, textAlign: "right" }}>{tx.qty_sold}</td>
+                                      <td style={{ padding: 4, textAlign: "right" }}>₹{tx.sell_price || tx.avg_buy_price}</td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                          )}
+                        </>
                       )}
                     </div>
                   ))}
@@ -1988,7 +2026,7 @@ export default function ChaAiTechnologiesWorkstation() {
           </>
         )}
 
-        {/* AUDIT */}
+        {/* ==================== AUDIT ==================== */}
         {activeTab === "AUDIT" && (
           <div className="cha-audit-grid">
             <div className="cha-panel" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
@@ -2016,7 +2054,7 @@ export default function ChaAiTechnologiesWorkstation() {
           </div>
         )}
 
-        {/* VAULT */}
+        {/* ==================== VAULT ==================== */}
         {activeTab === "VAULT" && (
           <div className="cha-holdings-grid">
             <div className="cha-panel" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
@@ -2036,26 +2074,69 @@ export default function ChaAiTechnologiesWorkstation() {
           </div>
         )}
 
-        {/* WATCHLIST */}
+        {/* ==================== WATCHLIST (RESTORED CARD GRID) ==================== */}
         {activeTab === "WATCHLIST" && (
-          <div className="cha-panel" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-            <div className="cha-kpi-label">Core Watchlist ({watchlist.length})</div>
+          <div className="cha-panel" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+              <span className="cha-kpi-label">Core Compounders Watchlist ({watchlist.length})</span>
+              <button
+                onClick={() => {
+                  const joined = watchlist.join(", ");
+                  setCustomTickers(joined);
+                  setActiveTab("SCREENER");
+                  runScreener(joined);
+                }}
+                className="cha-btn cha-btn-green"
+              >
+                ▶ Scan All in Screener
+              </button>
+            </div>
             <form onSubmit={(e) => { e.preventDefault(); const sym = newWatchTicker.replace(".NS", "").trim().toUpperCase(); if (sym && !watchlist.includes(sym)) persistWatchlist([sym, ...watchlist]); setNewWatchTicker(""); }} style={{ display: "flex", gap: 8 }}>
               <input placeholder="Add NSE ticker (e.g. TCS, TITAN)..." value={newWatchTicker} onChange={(e) => setNewWatchTicker(e.target.value)} className="cha-field" />
               <button type="submit" className="cha-btn cha-btn-green">+ Add</button>
             </form>
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-              {watchlist.map((sym) => (
-                <span key={sym} style={{ padding: "6px 12px", borderRadius: 999, background: "#F5F3FF", border: "1px solid #DDD6FE", color: "#4C1D95", fontWeight: 700, fontSize: 12, display: "inline-flex", alignItems: "center", gap: 6 }}>
-                  {sym}
-                  <button onClick={() => persistWatchlist(watchlist.filter((w) => w !== sym))} style={{ background: "none", border: "none", color: "#BE123C", fontWeight: 800, cursor: "pointer" }}>×</button>
-                </span>
-              ))}
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(230px, 1fr))", gap: 12 }}>
+              {watchlist.map((sym) => {
+                const live = allStocks.find((s) => s.symbol === sym);
+                return (
+                  <div
+                    key={sym}
+                    style={{
+                      background: isDark ? "#07090C" : "#F8FAFC",
+                      border: `1px solid ${isDark ? "#1E293B" : "#DDD6FE"}`,
+                      borderRadius: 12,
+                      padding: 14,
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 8,
+                    }}
+                  >
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                      <strong style={{ color: isDark ? "#C4B5FD" : "#5B21B6", fontSize: 15 }}>{sym}</strong>
+                      <span style={{ fontSize: 10, fontWeight: 700, color: "#64748B", background: isDark ? "#1E293B" : "#EDE9FE", padding: "2px 8px", borderRadius: 999 }}>
+                        {SECTOR_MAP[sym] || "NSE"}
+                      </span>
+                    </div>
+                    <div style={{ fontSize: 12.5, color: isDark ? "#CBD5E1" : "#334155", fontWeight: 600 }}>
+                      {live ? (
+                        <>CMP: <strong>₹{live.current_price.toLocaleString("en-IN")}</strong> • ROCE: <strong style={{ color: live.roce >= 20 ? "#059669" : undefined }}>{live.roce}%</strong></>
+                      ) : (
+                        <span style={{ fontSize: 11.5, color: "#64748B" }}>Click Audit to fetch live CMP</span>
+                      )}
+                    </div>
+                    <div style={{ display: "flex", gap: 6, marginTop: 2 }}>
+                      <button onClick={async () => { const st = await resolveAnyStock(sym); if (st) runForensicAudit(st); }} className="cha-btn cha-btn-audit" style={{ flex: 1 }}>Audit</button>
+                      <button onClick={async () => { const st = await resolveAnyStock(sym); if (st) openAllocateTicket(st); }} className="cha-btn cha-btn-alloc" style={{ flex: 1 }}>+Alloc</button>
+                      <button onClick={() => persistWatchlist(watchlist.filter((w) => w !== sym))} className="cha-btn cha-btn-exit">✕</button>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </div>
         )}
 
-        {/* NEWS */}
+        {/* ==================== NEWS ==================== */}
         {activeTab === "NEWS" && (
           <div className="cha-panel" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
             <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
@@ -2070,8 +2151,8 @@ export default function ChaAiTechnologiesWorkstation() {
             </div>
             <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
               {newsFeed.map((item) => (
-                <div key={item.id} style={{ padding: 12, borderRadius: 10, border: "1px solid #E2E8F0", background: "#F8FAFC" }}>
-                  <div style={{ fontWeight: 700, color: "#5B21B6", fontSize: 12 }}>{item.symbol} • {item.source}</div>
+                <div key={item.id} style={{ padding: 12, borderRadius: 10, border: "1px solid #E2E8F0", background: isDark ? "#07090C" : "#F8FAFC" }}>
+                  <div style={{ fontWeight: 700, color: isDark ? "#C4B5FD" : "#5B21B6", fontSize: 12 }}>{item.symbol} • {item.source}</div>
                   <div style={{ fontWeight: 600, fontSize: 13, marginTop: 2 }}>{item.headline}</div>
                 </div>
               ))}
@@ -2079,7 +2160,7 @@ export default function ChaAiTechnologiesWorkstation() {
           </div>
         )}
 
-        {/* ALERTS */}
+        {/* ==================== ALERTS ==================== */}
         {activeTab === "ALERTS" && (
           <div className="cha-panel" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
             <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
@@ -2090,13 +2171,14 @@ export default function ChaAiTechnologiesWorkstation() {
               </div>
             </div>
             {persistedAlerts.map((setup, idx) => (
-              <div key={setup.id || idx} onClick={() => openAlertDossier(setup)} style={{ padding: 14, borderRadius: 12, border: "1px solid #DDD6FE", background: "#F8FAFC", cursor: "pointer", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
+              <div key={setup.id || idx} onClick={() => openAlertDossier(setup)} style={{ padding: 14, borderRadius: 12, border: `1px solid ${isDark ? "#1E293B" : "#DDD6FE"}`, background: isDark ? "#07090C" : "#F8FAFC", cursor: "pointer", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
                 <div>
-                  <strong style={{ color: "#5B21B6", fontSize: 15 }}>{setup.symbol}</strong>
+                  <strong style={{ color: isDark ? "#C4B5FD" : "#5B21B6", fontSize: 15 }}>{setup.symbol}</strong>
                   <span className="cha-badge-pass" style={{ marginLeft: 8 }}>{setup.verdict}</span>
-                  <div style={{ fontSize: 12, color: "#475569", marginTop: 3 }}>CMP: ₹{setup.cmp} • Target: {setup.target_1y} (+{setup.expected_upside_pct}%)</div>
+                  <div style={{ fontSize: 12, color: "#475569", marginTop: 3 }}>CMP: ₹{setup.cmp} • Target: {setup.target_1y} (+{setup.expected_upside_pct}%) • Tap for Details</div>
                 </div>
                 <div style={{ display: "flex", gap: 6 }}>
+                  <button onClick={(e) => { e.stopPropagation(); openAlertDossier(setup); }} className="cha-btn cha-btn-audit">Dossier</button>
                   <button onClick={(e) => { e.stopPropagation(); openCioAllocateTicket(setup); }} className="cha-btn cha-btn-alloc">+Alloc</button>
                   <button onClick={(e) => { e.stopPropagation(); handleAddAlertToWatchlist(setup); }} className="cha-btn cha-btn-amber">+Watch</button>
                   <button onClick={(e) => { e.stopPropagation(); handleMarkAlertRead(setup.id); }} className="cha-btn cha-btn-green">✓ Read</button>
@@ -2106,9 +2188,21 @@ export default function ChaAiTechnologiesWorkstation() {
           </div>
         )}
 
-        {/* INSTITUTIONAL */}
+        {/* ==================== INSTITUTIONAL (WITH DATE & SECTOR MATRIX) ==================== */}
         {activeTab === "INSTITUTIONAL" && (
           <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+            <div className="cha-panel" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+              <div>
+                <div className="cha-kpi-label">Institutional Desk • India VIX, FII/DII &amp; Sector Rotation</div>
+                <div style={{ fontSize: 12, color: "#64748B", marginTop: 2 }}>
+                  Flow Date: <strong>{instData?.fii_dii?.flow_date || instData?.fii_dii?.date || "Loading..."}</strong> • Last Synced: <strong>{instData?.updated_at_ist || "Live"}</strong>
+                </div>
+              </div>
+              <button onClick={loadInstitutionalData} className="cha-btn cha-btn-green" disabled={instLoading}>
+                {instLoading ? "Syncing..." : "↻ Refresh Data"}
+              </button>
+            </div>
+
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 12 }}>
               <div className="cha-panel">
                 <div className="cha-kpi-label">India VIX</div>
@@ -2128,27 +2222,122 @@ export default function ChaAiTechnologiesWorkstation() {
                 </div>
               </div>
             </div>
+
+            <div className="cha-panel" style={{ overflowX: "auto" }}>
+              <div className="cha-kpi-label" style={{ marginBottom: 10 }}>NSE Sector Rotation Matrix (% Returns)</div>
+              <table className="cha-table">
+                <thead>
+                  <tr><th>Sector</th>{["1D", "1W", "1M", "3M", "6M", "1Y", "3Y"].map((tf) => <th key={tf}>{tf}</th>)}</tr>
+                </thead>
+                <tbody>
+                  {(instData?.sector_matrix || []).map((row: any) => (
+                    <tr key={row.sector}>
+                      <td style={{ fontWeight: 700, color: isDark ? "#C4B5FD" : "#5B21B6" }}>{row.sector}</td>
+                      {["1D", "1W", "1M", "3M", "6M", "1Y", "3Y"].map((tf) => {
+                        const val = Number(row[tf] ?? 0);
+                        return (
+                          <td key={tf} style={{ color: val >= 0 ? "#059669" : "#E11D48", fontWeight: 700 }}>
+                            {val >= 0 ? `+${val}%` : `${val}%`}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
 
-        {/* RESEARCH */}
+        {/* ==================== RESEARCH SANDBOX & RULEBOOK GATE ==================== */}
         {activeTab === "RESEARCH" && (
-          <div className="cha-panel" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <span className="cha-kpi-label">AI Forward-Testing Sandbox ({researchData.trades.length})</span>
+          <div className="cha-panel" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+              <div>
+                <span className="cha-kpi-label">AI Forward-Testing Sandbox ({researchData.trades.length})</span>
+                <div style={{ fontSize: 11.5, color: "#64748B", marginTop: 2 }}>
+                  Win Rate: {researchData.telemetry.ai_win_rate_pct}% • Learned Rules: {researchData.telemetry.learned_rules_count}
+                </div>
+              </div>
               <button onClick={fetchResearchTrades} className="cha-btn cha-btn-green">↻ Refresh</button>
             </div>
-            <div style={{ display: "flex", gap: 8 }}>
-              <input value={ruleFeedbackInput} onChange={(e) => setRuleFeedbackInput(e.target.value)} placeholder="Propose a trading rule update..." className="cha-field" />
+
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <input value={ruleFeedbackInput} onChange={(e) => setRuleFeedbackInput(e.target.value)} placeholder="Propose a trading rule update..." className="cha-field" style={{ flex: 1, minWidth: 220 }} />
               <button onClick={handleProposeRuleFromFeedback} disabled={ruleProposing} className="cha-btn cha-btn-green">+ Propose</button>
+            </div>
+
+            {ruleProposals.length > 0 && (
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                <div className="cha-kpi-label" style={{ color: "#B45309" }}>Pending Rule Proposals ({ruleProposals.length})</div>
+                {ruleProposals.map((prop) => (
+                  <div key={prop.id} style={{ background: "#FFFBEB", border: "1px solid #F59E0B", borderRadius: 12, padding: 12, fontSize: 12.5, display: "flex", flexDirection: "column", gap: 6 }}>
+                    <strong style={{ color: "#92400E" }}>{prop.proposed_title} ({prop.proposed_category})</strong>
+                    <div>{prop.proposed_statement}</div>
+                    <div style={{ display: "flex", gap: 8 }}>
+                      <button onClick={() => handleResolveRuleProposal(prop.id, "APPROVED")} className="cha-btn cha-btn-green">Approve</button>
+                      <button onClick={() => handleResolveRuleProposal(prop.id, "REJECTED")} className="cha-btn cha-btn-exit">Deny</button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {liveCoreRules.length > 0 && (
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(250px, 1fr))", gap: 10 }}>
+                {liveCoreRules.map((r) => (
+                  <div key={r.rule_code} style={{ background: isDark ? "#070B14" : "#F8FAFC", border: "1px solid #E2E8F0", borderRadius: 12, padding: 12, fontSize: 12 }}>
+                    <div style={{ fontWeight: 700, color: "#5B21B6", fontSize: 11 }}>{r.rule_code} • v{r.version || 1}</div>
+                    <div style={{ fontWeight: 700, marginTop: 2 }}>{r.rule_title}</div>
+                    <div style={{ color: "#64748B", marginTop: 2 }}>{r.rule_statement}</div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="cha-holdings-grid">
+              {researchData.trades.map((tr: any) => (
+                <div key={tr.id} style={{ background: isDark ? "#07090C" : "#F8FAFC", border: `1px solid ${isDark ? "#1E293B" : "#DDD6FE"}`, borderRadius: 12, padding: 14, fontSize: 12.5, display: "flex", flexDirection: "column", gap: 6 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                    <strong style={{ color: isDark ? "#C4B5FD" : "#5B21B6", fontSize: 14 }}>{tr.symbol} ({tr.selected_horizon})</strong>
+                    <strong style={{ color: Number(tr.live_pnl_pct) >= 0 ? "#059669" : "#E11D48" }}>
+                      {Number(tr.live_pnl_pct) >= 0 ? "+" : ""}{tr.live_pnl_pct}%
+                    </strong>
+                  </div>
+                  <div style={{ fontSize: 11.5, color: "#475569" }}>
+                    Entry: ₹{tr.entry_price} • Live: ₹{tr.live_cmp} • SL: ₹{tr.stop_loss} • Target: ₹{tr.target_price}
+                  </div>
+                  <button
+                    onClick={() => {
+                      setDebriefTradeId(tr.id);
+                      setDebriefExitPrice(String(tr.live_cmp || tr.entry_price));
+                      setDebriefStatus(tr.status === "ACTIVE" ? "CLOSED" : tr.status);
+                      setDebriefNote(tr.debrief_note || "");
+                    }}
+                    className="cha-btn cha-btn-amber"
+                    style={{ alignSelf: "flex-start", padding: "4px 10px", fontSize: 10.5 }}
+                  >
+                    Log Debrief / Train AI
+                  </button>
+                  {debriefTradeId === tr.id && (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 4 }}>
+                      <textarea rows={2} value={debriefNote} onChange={(e) => setDebriefNote(e.target.value)} className="cha-field" placeholder="Post-trade note..." />
+                      <div style={{ display: "flex", gap: 6 }}>
+                        <button onClick={() => submitDebriefLesson(tr.id, tr.symbol)} disabled={submittingDebrief} className="cha-btn cha-btn-green">Submit</button>
+                        <button onClick={() => setDebriefTradeId(null)} className="cha-btn cha-btn-ghost">Cancel</button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ))}
             </div>
           </div>
         )}
 
-        {/* BENCHMARK */}
+        {/* ==================== BENCHMARK (WITH INVESTED STOCKS) ==================== */}
         {activeTab === "BENCHMARK" && (
-          <div className="cha-panel" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          <div className="cha-panel" style={{ overflowX: "auto", display: "flex", flexDirection: "column", gap: 12 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
               <span className="cha-kpi-label">Portfolio vs Nifty 50 &amp; Sensex</span>
               <button onClick={fetchRelativePerf} disabled={relLoading} className="cha-btn cha-btn-green">{relLoading ? "Calculating..." : "↻ Compare"}</button>
             </div>
@@ -2158,9 +2347,28 @@ export default function ChaAiTechnologiesWorkstation() {
               </thead>
               <tbody>
                 {["NIFTY_50", "SENSEX"].map((bKey) => (
-                  <tr key={bKey}>
-                    <td style={{ fontWeight: 700, color: "#5B21B6" }}>{bKey.replace("_", " ")}</td>
-                    {["1W", "1M", "3M", "6M", "1Y", "3Y", "5Y"].map((tf) => <td key={tf}>{relPerf?.benchmarks?.[bKey]?.[tf] ?? "—"}%</td>)}
+                  <tr key={bKey} style={{ background: isDark ? "rgba(109,40,217,0.12)" : "#F5F3FF" }}>
+                    <td style={{ fontWeight: 800, color: isDark ? "#A78BFA" : "#4C1D95" }}>{bKey.replace("_", " ")}</td>
+                    {["1W", "1M", "3M", "6M", "1Y", "3Y", "5Y"].map((tf) => {
+                      const v = relPerf?.benchmarks?.[bKey]?.[tf];
+                      return <td key={tf} style={{ fontWeight: 700 }}>{v === null || v === undefined ? "—" : `${v >= 0 ? "+" : ""}${v}%`}</td>;
+                    })}
+                  </tr>
+                ))}
+                {(relPerf?.stocks || []).map((row: any) => (
+                  <tr key={row.symbol}>
+                    <td style={{ fontWeight: 700, color: isDark ? "#C4B5FD" : "#5B21B6" }}>{row.symbol}</td>
+                    {["1W", "1M", "3M", "6M", "1Y", "3Y", "5Y"].map((tf) => {
+                      const sv = row.returns?.[tf];
+                      const nv = relPerf?.benchmarks?.NIFTY_50?.[tf];
+                      if (sv === null || sv === undefined) return <td key={tf}>—</td>;
+                      const beatsNifty = nv !== null && nv !== undefined ? sv >= nv : sv >= 0;
+                      return (
+                        <td key={tf} style={{ color: beatsNifty ? "#059669" : "#E11D48", fontWeight: 700 }}>
+                          {sv >= 0 ? "+" : ""}{sv}%
+                        </td>
+                      );
+                    })}
                   </tr>
                 ))}
               </tbody>
@@ -2168,7 +2376,7 @@ export default function ChaAiTechnologiesWorkstation() {
           </div>
         )}
 
-        {/* CLI CONSOLE */}
+        {/* ==================== CLI CONSOLE ==================== */}
         <section className="cha-console">
           <div className="cha-kpi-label">System Console</div>
           <div className="cha-stdout">
@@ -2179,6 +2387,59 @@ export default function ChaAiTechnologiesWorkstation() {
             <button type="submit" className="cha-btn cha-btn-green">Run</button>
           </form>
         </section>
+
+        {/* ==================== ALERT DOSSIER MODAL ==================== */}
+        {inspectAlert && (
+          <div
+            onClick={() => setInspectAlert(null)}
+            style={{ position: "fixed", inset: 0, zIndex: 60, background: "rgba(15, 23, 42, 0.72)", backdropFilter: "blur(6px)", display: "flex", alignItems: "center", justifyContent: "center", padding: 14 }}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                width: "100%", maxWidth: 620, maxHeight: "88vh", overflowY: "auto",
+                background: isDark ? "#0B111E" : "#FFFFFF",
+                color: isDark ? "#F1F5F9" : "#0F172A",
+                border: "1px solid #7C3AED", borderRadius: 16, padding: 22,
+                boxShadow: "0 24px 60px rgba(30,27,75,0.35)", display: "flex", flexDirection: "column", gap: 14,
+              }}
+            >
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", borderBottom: "1px solid #E2E8F0", paddingBottom: 12 }}>
+                <div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                    <span style={{ fontSize: 20, fontWeight: 800, color: "#5B21B6" }}>{inspectAlert.symbol}</span>
+                    <span className="cha-badge-pass">{inspectAlert.verdict}</span>
+                    <span style={{ fontSize: 12, fontWeight: 700, color: "#059669" }}>+{inspectAlert.expected_upside_pct}% (1Y Target)</span>
+                  </div>
+                  <div style={{ fontSize: 13.5, color: "#64748B", marginTop: 2 }}>{inspectAlert.company_name}</div>
+                </div>
+                <button onClick={() => setInspectAlert(null)} className="cha-btn cha-btn-exit">✕ Close</button>
+              </div>
+
+              <div style={{ background: isDark ? "#070B14" : "#F5F3FF", borderRadius: 12, padding: 14, fontSize: 13.5, lineHeight: 1.6 }}>
+                <div className="cha-kpi-label" style={{ marginBottom: 4 }}>1. Company Business Profile</div>
+                {inspectLoading ? "Fetching live profile..." : inspectProfile?.about || `${inspectAlert.company_name} (${inspectAlert.symbol}) is an NSE/BSE listed enterprise.`}
+              </div>
+
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 8, background: isDark ? "#070B14" : "#F8FAFC", border: "1px solid #E2E8F0", borderRadius: 12, padding: 12, fontSize: 12 }}>
+                <div><span style={{ fontSize: 10.5, color: "#64748B", display: "block" }}>Live CMP</span><strong>₹{inspectProfile?.current_price || inspectAlert.cmp}</strong></div>
+                <div><span style={{ fontSize: 10.5, color: "#64748B", display: "block" }}>Buy Zone</span><strong style={{ color: "#5B21B6" }}>{inspectAlert.buy_zone}</strong></div>
+                <div><span style={{ fontSize: 10.5, color: "#64748B", display: "block" }}>Hard SL</span><strong style={{ color: "#E11D48" }}>{inspectAlert.hard_stop_loss}</strong></div>
+                <div><span style={{ fontSize: 10.5, color: "#64748B", display: "block" }}>1Y Target</span><strong style={{ color: "#059669" }}>{inspectAlert.target_1y}</strong></div>
+              </div>
+
+              <div style={{ background: isDark ? "#070B14" : "#ECFDF5", border: "1px solid #6EE7B7", borderRadius: 12, padding: 14, fontSize: 13.5, lineHeight: 1.6 }}>
+                <div className="cha-kpi-label" style={{ color: "#047857", marginBottom: 4 }}>2. AI Selection Rationale</div>
+                {inspectCleanSummary || inspectAlert.catalyst_thesis}
+              </div>
+
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                <button onClick={() => { const t = inspectAlert; setInspectAlert(null); openCioAllocateTicket(t); }} className="cha-btn cha-btn-green" style={{ flex: 1 }}>+ Allocate to PMS</button>
+                <button onClick={() => { const t = inspectAlert; setInspectAlert(null); handleAddAlertToWatchlist(t); }} className="cha-btn cha-btn-amber" style={{ flex: 1 }}>+ Add to Watchlist</button>
+              </div>
+            </div>
+          </div>
+        )}
       </main>
 
       <GlobalFooter theme={terminalTheme} />
