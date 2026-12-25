@@ -21,14 +21,14 @@ export default function LandingPage({ onOpenLogin }: LandingPageProps) {
 
   return (
     <div style={{ minHeight: "100vh", background: "#ffffff", color: "#0f172a" }}>
-      {/* HERO + NAVBAR (Deep Royal Indigo / Violet Gradient) */}
       <div className="cha-hero-gradient" style={{ position: "relative", overflow: "hidden" }}>
-        {/* Sticky-style Clean Top Navbar */}
         <header style={{ maxWidth: 1240, margin: "0 auto", padding: "18px 24px", display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 14 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <div style={{ width: 36, height: 36, borderRadius: 10, background: "#ffffff", color: "#4c1d95", display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 900, fontSize: 17 }}>
-              C
-            </div>
+            <img
+              src="/icon-512.png"
+              alt="Cha-AI Technologies"
+              style={{ width: 40, height: 40, borderRadius: 10, objectFit: "cover", border: "1px solid rgba(255,255,255,0.35)" }}
+            />
             <div>
               <div style={{ fontWeight: 800, fontSize: 16, letterSpacing: "-0.02em", color: "#ffffff" }}>
                 Cha-AI Technologies
@@ -65,7 +65,6 @@ export default function LandingPage({ onOpenLogin }: LandingPageProps) {
           </div>
         </header>
 
-        {/* Verification Notice Pill */}
         <div style={{ maxWidth: 1240, margin: "0 auto", padding: "0 24px" }}>
           <div style={{ display: "inline-flex", alignItems: "center", gap: 8, background: "rgba(255,255,255,0.12)", border: "1px solid rgba(255,255,255,0.22)", borderRadius: 999, padding: "6px 14px", fontSize: 12, color: "#f5f3ff" }}>
             <span style={{ width: 7, height: 7, borderRadius: "50%", background: "#34d399" }} />
@@ -73,7 +72,6 @@ export default function LandingPage({ onOpenLogin }: LandingPageProps) {
           </div>
         </div>
 
-        {/* Split Hero Content */}
         <section style={{ maxWidth: 1240, margin: "0 auto", padding: "36px 24px 72px", display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(310px, 1fr))", gap: 40, alignItems: "center" }}>
           <div>
             <h1 style={{ fontSize: "clamp(34px, 5vw, 52px)", fontWeight: 800, lineHeight: 1.1, letterSpacing: "-0.03em", margin: "0 0 18px" }}>
@@ -98,7 +96,6 @@ export default function LandingPage({ onOpenLogin }: LandingPageProps) {
             </div>
           </div>
 
-          {/* Right Floating Fintech Mockup Card */}
           <div style={{ display: "flex", justifyContent: "center" }}>
             <div style={{ width: "100%", maxWidth: 400, background: "#ffffff", color: "#0f172a", borderRadius: 24, padding: 22, boxShadow: "0 28px 60px rgba(15, 23, 42, 0.35)" }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
@@ -127,7 +124,6 @@ export default function LandingPage({ onOpenLogin }: LandingPageProps) {
         </section>
       </div>
 
-      {/* SECTION 2: CLEAN WHITE BENTO FEATURES */}
       <section style={{ maxWidth: 1200, margin: "0 auto", padding: "72px 24px" }}>
         <div style={{ textAlign: "center", maxWidth: 680, margin: "0 auto 44px" }}>
           <div style={{ fontSize: 12, fontWeight: 700, color: "#6d28d9", textTransform: "uppercase", letterSpacing: "0.06em" }}>
@@ -143,26 +139,10 @@ export default function LandingPage({ onOpenLogin }: LandingPageProps) {
 
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: 20 }}>
           {[
-            {
-              tag: "SMART MONEY",
-              title: "MF Overlap & Consensus",
-              desc: "See exact stock overlap across tracked Mid-Cap and Small-Cap schemes, crowding signals, and average fund weights.",
-            },
-            {
-              tag: "MACRO REGIME",
-              title: "India VIX & FII/DII Desk",
-              desc: "Monitor daily institutional cash flows, volatility regimes, and 7-timeframe NSE sector rotation at a glance.",
-            },
-            {
-              tag: "FORENSIC ENGINE",
-              title: "Accounting & Quality Checks",
-              desc: "Sequential ROIC vs WACC, CFO/PAT conversion, and promoter governance filters—no technical-indicator clutter.",
-            },
-            {
-              tag: "CLIENT REPORTING",
-              title: "1-Click Portfolio X-Ray PDFs",
-              desc: "Deliver clean, branded monthly portfolio reviews and allocation summaries directly to your investors.",
-            },
+            { tag: "SMART MONEY", title: "MF Overlap & Consensus", desc: "See exact stock overlap across tracked Mid-Cap and Small-Cap schemes, crowding signals, and average fund weights." },
+            { tag: "MACRO REGIME", title: "India VIX & FII/DII Desk", desc: "Monitor daily institutional cash flows, volatility regimes, and 7-timeframe NSE sector rotation at a glance." },
+            { tag: "FORENSIC ENGINE", title: "Accounting & Quality Checks", desc: "Sequential ROIC vs WACC, CFO/PAT conversion, and promoter governance filters—no technical-indicator clutter." },
+            { tag: "CLIENT REPORTING", title: "1-Click Portfolio X-Ray PDFs", desc: "Deliver clean, branded monthly portfolio reviews and allocation summaries directly to your investors." },
           ].map((item) => (
             <div key={item.title} className="cha-fintech-card" style={{ padding: 24 }}>
               <span style={{ display: "inline-block", fontSize: 10.5, fontWeight: 700, color: "#5b21b6", background: "#f5f3ff", padding: "4px 10px", borderRadius: 999, marginBottom: 14 }}>
@@ -175,7 +155,6 @@ export default function LandingPage({ onOpenLogin }: LandingPageProps) {
         </div>
       </section>
 
-      {/* SECTION 3: SOFT LAVENDER 3-TIER ARCHITECTURE */}
       <section className="cha-section-soft" style={{ padding: "64px 24px" }}>
         <div style={{ maxWidth: 1140, margin: "0 auto" }}>
           <div style={{ textAlign: "center", marginBottom: 38 }}>
@@ -202,7 +181,6 @@ export default function LandingPage({ onOpenLogin }: LandingPageProps) {
         </div>
       </section>
 
-      {/* Join Circle / MFD Verification Modal */}
       {showJoinModal && (
         <div onClick={() => setShowJoinModal(false)} style={{ position: "fixed", inset: 0, background: "rgba(15,23,42,0.65)", zIndex: 1000, display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}>
           <div onClick={(e) => e.stopPropagation()} style={{ width: "100%", maxWidth: 460, background: "#ffffff", borderRadius: 16, padding: 26, border: "1px solid #ddd6fe", boxShadow: "0 24px 60px rgba(30,27,75,0.25)" }}>
