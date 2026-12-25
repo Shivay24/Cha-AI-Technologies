@@ -391,6 +391,85 @@ const TERMINAL_CSS = `
     .cha-audit-grid { grid-template-columns: 1fr 2fr; }
     .cha-holdings-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
   }
+  /* =========================================================
+     MOBILE KPI ALIGNMENT FIX (BOTH LIGHT & DARK THEMES)
+     ========================================================= */
+  .cha-kpi-grid > .cha-panel {
+    min-width: 0;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+
+  .cha-kpi-val {
+    word-break: break-word;
+    overflow-wrap: anywhere;
+    line-height: 1.25;
+  }
+
+  @media (max-width: 767px) {
+    .cha-kpi-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+      gap: 10px !important;
+    }
+    .cha-kpi-grid > .cha-panel {
+      padding: 12px 11px !important;
+    }
+    .cha-kpi-label {
+      font-size: 9.5px !important;
+      line-height: 1.3;
+    }
+    .cha-kpi-val {
+      font-size: 14px !important;
+      margin-top: 6px !important;
+    }
+    .cha-kpi-sub {
+      font-size: 10px !important;
+      line-height: 1.35;
+    }
+  }
+
+  /* =========================================================
+     STICKY FIRST COLUMN LOCK (SECTOR & TICKER TABLES)
+     ========================================================= */
+  .cha-table-scroll {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    width: 100%;
+    position: relative;
+  }
+
+  .cha-table-sticky th:first-child,
+  .cha-table-sticky td:first-child {
+    position: sticky;
+    left: 0;
+    z-index: 2;
+    min-width: 112px;
+    max-width: 135px;
+    white-space: nowrap;
+    box-shadow: 2px 0 6px -2px rgba(15, 23, 42, 0.14);
+  }
+
+  /* Header cell needs higher z-index */
+  .cha-table-sticky thead th:first-child {
+    z-index: 3;
+    background: #F5F3FF !important;
+  }
+
+  /* Solid background in Light SaaS Mode so scrolling text doesn't bleed through */
+  .cha-app:not(.theme-dark) .cha-table-sticky tbody td:first-child {
+    background: #FFFFFF !important;
+  }
+
+  /* Solid background in Dark Pro Mode */
+  .cha-app.theme-dark .cha-table-sticky thead th:first-child {
+    background: #0F151E !important;
+  }
+  .cha-app.theme-dark .cha-table-sticky tbody td:first-child {
+    background: #0C1016 !important;
+    box-shadow: 2px 0 8px -2px rgba(0, 0, 0, 0.65);
+  }
 `;
 
 type TabKey = "SCREENER" | "PMS" | "AUDIT" | "VAULT" | "WATCHLIST" | "NEWS" | "ALERTS" | "INSTITUTIONAL" | "RESEARCH" | "BENCHMARK";
@@ -2223,28 +2302,30 @@ export default function ChaAiTechnologiesWorkstation() {
               </div>
             </div>
 
-            <div className="cha-panel" style={{ overflowX: "auto" }}>
+            <div className="cha-panel">
               <div className="cha-kpi-label" style={{ marginBottom: 10 }}>NSE Sector Rotation Matrix (% Returns)</div>
-              <table className="cha-table">
-                <thead>
-                  <tr><th>Sector</th>{["1D", "1W", "1M", "3M", "6M", "1Y", "3Y"].map((tf) => <th key={tf}>{tf}</th>)}</tr>
-                </thead>
-                <tbody>
-                  {(instData?.sector_matrix || []).map((row: any) => (
-                    <tr key={row.sector}>
-                      <td style={{ fontWeight: 700, color: isDark ? "#C4B5FD" : "#5B21B6" }}>{row.sector}</td>
-                      {["1D", "1W", "1M", "3M", "6M", "1Y", "3Y"].map((tf) => {
-                        const val = Number(row[tf] ?? 0);
-                        return (
-                          <td key={tf} style={{ color: val >= 0 ? "#059669" : "#E11D48", fontWeight: 700 }}>
-                            {val >= 0 ? `+${val}%` : `${val}%`}
-                          </td>
-                        );
-                      })}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+              <div className="cha-table-scroll">
+                <table className="cha-table cha-table-sticky">
+                  <thead>
+                    <tr><th>Sector</th>{["1D", "1W", "1M", "3M", "6M", "1Y", "3Y"].map((tf) => <th key={tf}>{tf}</th>)}</tr>
+                  </thead>
+                  <tbody>
+                    {(instData?.sector_matrix || []).map((row: any) => (
+                      <tr key={row.sector}>
+                        <td style={{ fontWeight: 700, color: isDark ? "#C4B5FD" : "#5B21B6" }}>{row.sector}</td>
+                        {["1D", "1W", "1M", "3M", "6M", "1Y", "3Y"].map((tf) => {
+                          const val = Number(row[tf] ?? 0);
+                          return (
+                            <td key={tf} style={{ color: val >= 0 ? "#059669" : "#E11D48", fontWeight: 700 }}>
+                              {val >= 0 ? `+${val}%` : `${val}%`}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
         )}
@@ -2336,43 +2417,53 @@ export default function ChaAiTechnologiesWorkstation() {
 
         {/* ==================== BENCHMARK (WITH INVESTED STOCKS) ==================== */}
         {activeTab === "BENCHMARK" && (
-          <div className="cha-panel" style={{ overflowX: "auto", display: "flex", flexDirection: "column", gap: 12 }}>
+          <div className="cha-panel" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
               <span className="cha-kpi-label">Portfolio vs Nifty 50 &amp; Sensex</span>
               <button onClick={fetchRelativePerf} disabled={relLoading} className="cha-btn cha-btn-green">{relLoading ? "Calculating..." : "↻ Compare"}</button>
             </div>
-            <table className="cha-table">
-              <thead>
-                <tr><th>Ticker</th>{["1W", "1M", "3M", "6M", "1Y", "3Y", "5Y"].map((tf) => <th key={tf}>{tf}</th>)}</tr>
-              </thead>
-              <tbody>
-                {["NIFTY_50", "SENSEX"].map((bKey) => (
-                  <tr key={bKey} style={{ background: isDark ? "rgba(109,40,217,0.12)" : "#F5F3FF" }}>
-                    <td style={{ fontWeight: 800, color: isDark ? "#A78BFA" : "#4C1D95" }}>{bKey.replace("_", " ")}</td>
-                    {["1W", "1M", "3M", "6M", "1Y", "3Y", "5Y"].map((tf) => {
-                      const v = relPerf?.benchmarks?.[bKey]?.[tf];
-                      return <td key={tf} style={{ fontWeight: 700 }}>{v === null || v === undefined ? "—" : `${v >= 0 ? "+" : ""}${v}%`}</td>;
-                    })}
-                  </tr>
-                ))}
-                {(relPerf?.stocks || []).map((row: any) => (
-                  <tr key={row.symbol}>
-                    <td style={{ fontWeight: 700, color: isDark ? "#C4B5FD" : "#5B21B6" }}>{row.symbol}</td>
-                    {["1W", "1M", "3M", "6M", "1Y", "3Y", "5Y"].map((tf) => {
-                      const sv = row.returns?.[tf];
-                      const nv = relPerf?.benchmarks?.NIFTY_50?.[tf];
-                      if (sv === null || sv === undefined) return <td key={tf}>—</td>;
-                      const beatsNifty = nv !== null && nv !== undefined ? sv >= nv : sv >= 0;
-                      return (
-                        <td key={tf} style={{ color: beatsNifty ? "#059669" : "#E11D48", fontWeight: 700 }}>
-                          {sv >= 0 ? "+" : ""}{sv}%
-                        </td>
-                      );
-                    })}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <div className="cha-table-scroll">
+              <table className="cha-table cha-table-sticky">
+                <thead>
+                  <tr><th>Ticker</th>{["1W", "1M", "3M", "6M", "1Y", "3Y", "5Y"].map((tf) => <th key={tf}>{tf}</th>)}</tr>
+                </thead>
+                <tbody>
+                  {["NIFTY_50", "SENSEX"].map((bKey) => (
+                    <tr key={bKey} style={{ background: isDark ? "#171430" : "#F5F3FF" }}>
+                      <td
+                        style={{
+                          fontWeight: 800,
+                          color: isDark ? "#A78BFA" : "#4C1D95",
+                          background: isDark ? "#171430" : "#F5F3FF",
+                        }}
+                      >
+                        {bKey.replace("_", " ")}
+                      </td>
+                      {["1W", "1M", "3M", "6M", "1Y", "3Y", "5Y"].map((tf) => {
+                        const v = relPerf?.benchmarks?.[bKey]?.[tf];
+                        return <td key={tf} style={{ fontWeight: 700 }}>{v === null || v === undefined ? "—" : `${v >= 0 ? "+" : ""}${v}%`}</td>;
+                      })}
+                    </tr>
+                  ))}
+                  {(relPerf?.stocks || []).map((row: any) => (
+                    <tr key={row.symbol}>
+                      <td style={{ fontWeight: 700, color: isDark ? "#C4B5FD" : "#5B21B6" }}>{row.symbol}</td>
+                      {["1W", "1M", "3M", "6M", "1Y", "3Y", "5Y"].map((tf) => {
+                        const sv = row.returns?.[tf];
+                        const nv = relPerf?.benchmarks?.NIFTY_50?.[tf];
+                        if (sv === null || sv === undefined) return <td key={tf}>—</td>;
+                        const beatsNifty = nv !== null && nv !== undefined ? sv >= nv : sv >= 0;
+                        return (
+                          <td key={tf} style={{ color: beatsNifty ? "#059669" : "#E11D48", fontWeight: 700 }}>
+                            {sv >= 0 ? "+" : ""}{sv}%
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
 
