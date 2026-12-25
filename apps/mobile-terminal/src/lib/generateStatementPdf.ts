@@ -116,7 +116,7 @@ export function generateStatementPdf(opts: StatementOptions) {
       : aggressivenessScore >= 58
       ? "#d97706"
       : aggressivenessScore >= 38
-      ? "#0284c7"
+      ? "#5b21b6"
       : "#059669";
 
   // Sector Allocation Breakdown
@@ -244,60 +244,147 @@ export function generateStatementPdf(opts: StatementOptions) {
       <style>
         @page { size: A4 portrait; margin: 8mm; }
         * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
-        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif; margin: 0; padding: 10px 12px; color: #0f172a; background: #ffffff; }
-        .topbar { display: flex; justify-content: space-between; align-items: center; border-bottom: 3px solid #0f172a; padding-bottom: 10px; margin-bottom: 12px; }
+        body {
+          font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+          margin: 0;
+          padding: 10px 12px;
+          color: #0f172a;
+          background: #ffffff;
+        }
+        /* Paynext-Style Gradient Header Banner */
+        .topbar {
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          background: linear-gradient(135deg, #1e1b4b 0%, #3b0764 48%, #5b21b6 100%);
+          color: #ffffff;
+          border-radius: 12px;
+          padding: 14px 16px;
+          margin-bottom: 12px;
+          box-shadow: 0 6px 20px rgba(30, 27, 75, 0.16);
+        }
         .brand { display: flex; align-items: center; gap: 12px; }
-        .logo { width: 46px; height: 46px; border-radius: 10px; object-fit: cover; border: 1.5px solid #059669; }
-        .brand-name { font-size: 18px; font-weight: 900; letter-spacing: 0.06em; color: #0f172a; line-height: 1.1; }
-        .brand-tag { font-size: 9px; font-weight: 700; letter-spacing: 0.14em; color: #059669; margin-top: 2px; text-transform: uppercase; }
-        .brand-sub { font-size: 10px; color: #475569; margin-top: 2px; }
-        .meta { text-align: right; font-size: 9.5px; color: #334155; line-height: 1.5; }
+        .logo {
+          width: 46px;
+          height: 46px;
+          border-radius: 10px;
+          object-fit: cover;
+          border: 1.5px solid rgba(255, 255, 255, 0.4);
+          background: #ffffff;
+        }
+        .brand-name { font-size: 18px; font-weight: 900; letter-spacing: 0.04em; color: #ffffff; line-height: 1.1; }
+        .brand-tag { font-size: 9px; font-weight: 700; letter-spacing: 0.14em; color: #ddd6fe; margin-top: 2px; text-transform: uppercase; }
+        .brand-sub { font-size: 10px; color: #ede9fe; margin-top: 2px; }
+        .meta { text-align: right; font-size: 9.5px; color: #ede9fe; line-height: 1.55; }
+        .meta strong { color: #ffffff; }
+
+        /* Crisp Fintech KPI Cards */
         .kpi-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 10px; }
-        .kpi { background: #f8fafc; border: 1px solid #cbd5e1; border-top: 3px solid #0f172a; border-radius: 6px; padding: 8px 10px; }
-        .kpi.accent-green { border-top-color: #059669; background: #f0fdf4; }
-        .kpi.accent-red { border-top-color: #dc2626; background: #fef2f2; }
-        .kpi.accent-blue { border-top-color: #0284c7; background: #f0f9ff; }
-        .kpi label { display: block; font-size: 8px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em; color: #475569; margin-bottom: 2px; }
-        .kpi .val { font-size: 13px; font-weight: 800; font-variant-numeric: tabular-nums; }
+        .kpi {
+          background: #ffffff;
+          border: 1px solid #ddd6fe;
+          border-top: 3px solid #5b21b6;
+          border-radius: 10px;
+          padding: 9px 11px;
+        }
+        .kpi.accent-green { border-top-color: #059669; background: #f0fdf4; border-color: #bbf7d0; }
+        .kpi.accent-red { border-top-color: #dc2626; background: #fef2f2; border-color: #fecaca; }
+        .kpi.accent-blue { border-top-color: #6d28d9; background: #f5f3ff; border-color: #ddd6fe; }
+        .kpi label { display: block; font-size: 8px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em; color: #5b21b6; margin-bottom: 2px; }
+        .kpi.accent-green label { color: #047857; }
+        .kpi.accent-red label { color: #b91c1c; }
+        .kpi .val { font-size: 13px; font-weight: 800; font-variant-numeric: tabular-nums; color: #1e1b4b; }
         .kpi .hint { font-size: 8px; color: #475569; margin-top: 2px; line-height: 1.3; }
+
+        /* Soft Lavender Analytics Cards */
         .analytics-grid { display: grid; grid-template-columns: 1fr; gap: 10px; margin-bottom: 12px; page-break-inside: avoid; }
-        .card { border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px 12px; background: #f8fafc; }
-        .card-title { font-size: 9.5px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em; color: #0f172a; border-bottom: 1px solid #e2e8f0; padding-bottom: 4px; margin-bottom: 7px; }
+        .card {
+          border: 1px solid #ddd6fe;
+          border-radius: 10px;
+          padding: 11px 13px;
+          background: #f5f3ff;
+        }
+        .card-title {
+          font-size: 9.5px;
+          font-weight: 800;
+          text-transform: uppercase;
+          letter-spacing: 0.06em;
+          color: #4c1d95;
+          border-bottom: 1px solid #ddd6fe;
+          padding-bottom: 4px;
+          margin-bottom: 8px;
+        }
         .alpha-box { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 8px; }
-        .mini-stat { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 6px; padding: 6px 8px; }
-        .mini-stat label { display: block; font-size: 7.5px; text-transform: uppercase; font-weight: 700; color: #64748b; }
-        .mini-stat strong { font-size: 11.5px; font-variant-numeric: tabular-nums; }
-        .meter-track { height: 10px; background: linear-gradient(90deg, #10b981 0%, #3b82f6 40%, #f59e0b 70%, #ef4444 100%); border-radius: 5px; position: relative; margin: 7px 0 4px; }
-        .meter-pin { position: absolute; top: -3px; width: 4px; height: 16px; background: #0f172a; border: 1px solid #ffffff; border-radius: 2px; }
-        .meter-labels { display: flex; justify-content: space-between; font-size: 8px; color: #64748b; font-weight: 600; }
+        .mini-stat {
+          background: #ffffff;
+          border: 1px solid #ddd6fe;
+          border-radius: 8px;
+          padding: 6px 8px;
+        }
+        .mini-stat label { display: block; font-size: 7.5px; text-transform: uppercase; font-weight: 700; color: #6d28d9; }
+        .mini-stat strong { font-size: 11.5px; font-variant-numeric: tabular-nums; color: #1e1b4b; }
+        .meter-track { height: 10px; background: linear-gradient(90deg, #10b981 0%, #6d28d9 45%, #f59e0b 75%, #ef4444 100%); border-radius: 999px; position: relative; margin: 7px 0 4px; }
+        .meter-pin { position: absolute; top: -3px; width: 4px; height: 16px; background: #1e1b4b; border: 1.5px solid #ffffff; border-radius: 2px; }
+        .meter-labels { display: flex; justify-content: space-between; font-size: 8px; color: #475569; font-weight: 600; }
+
         .sec-row { margin-bottom: 6px; }
-        .sec-top { display: flex; justify-content: space-between; font-size: 8.8px; margin-bottom: 2px; gap: 6px; }
+        .sec-top { display: flex; justify-content: space-between; font-size: 8.8px; margin-bottom: 2px; gap: 6px; color: #1e1b4b; }
         .sec-syms { color: #64748b; font-size: 8px; }
-        .sec-trend { color: #0369a1; font-weight: 700; font-size: 8px; }
-        .sec-track { height: 6px; background: #e2e8f0; border-radius: 3px; overflow: hidden; }
-        .sec-fill { height: 100%; background: linear-gradient(90deg, #0284c7, #059669); border-radius: 3px; }
-        .section-head { display: flex; justify-content: space-between; align-items: center; margin: 12px 0 5px; padding-bottom: 3px; border-bottom: 1.5px solid #cbd5e1; page-break-after: avoid; }
-        .section-head h2 { margin: 0; font-size: 10px; font-weight: 800; letter-spacing: 0.05em; text-transform: uppercase; color: #0f172a; }
-        .section-head span { font-size: 8px; color: #475569; font-weight: 600; }
-        table { width: 100%; border-collapse: collapse; font-size: 8.5px; margin-bottom: 10px; page-break-inside: auto; }
+        .sec-trend { color: #5b21b6; font-weight: 700; font-size: 8px; }
+        .sec-track { height: 6px; background: #e2e8f0; border-radius: 999px; overflow: hidden; }
+        .sec-fill { height: 100%; background: linear-gradient(90deg, #4c1d95, #7c3aed); border-radius: 999px; }
+
+        .section-head {
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          margin: 12px 0 6px;
+          padding-bottom: 4px;
+          border-bottom: 2px solid #5b21b6;
+          page-break-after: avoid;
+        }
+        .section-head h2 { margin: 0; font-size: 10px; font-weight: 800; letter-spacing: 0.05em; text-transform: uppercase; color: #1e1b4b; }
+        .section-head span { font-size: 8px; color: #5b21b6; font-weight: 600; }
+
+        table { width: 100%; border-collapse: collapse; font-size: 8.5px; margin-bottom: 10px; page-break-inside: auto; border-radius: 8px; overflow: hidden; }
         tr { page-break-inside: avoid; }
-        thead th { background: #0f172a; color: #f8fafc; padding: 4px 5px; font-size: 7.5px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; text-align: left; border: 1px solid #0f172a; }
+        thead th {
+          background: #1e1b4b;
+          color: #f5f3ff;
+          padding: 5px 6px;
+          font-size: 7.5px;
+          font-weight: 700;
+          letter-spacing: 0.04em;
+          text-transform: uppercase;
+          text-align: left;
+          border: 1px solid #1e1b4b;
+        }
         thead th.num { text-align: right; }
-        tbody td { padding: 4px 5px; border: 1px solid #e2e8f0; vertical-align: middle; }
-        tbody tr.alt { background: #f8fafc; }
+        tbody td { padding: 4.5px 6px; border: 1px solid #e2e8f0; vertical-align: middle; }
+        tbody tr.alt { background: #f5f3ff; }
         .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
         .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 8px; color: #334155; white-space: nowrap; }
-        .sym { font-weight: 800; color: #0369a1; font-size: 8.8px; }
+        .sym { font-weight: 800; color: #5b21b6; font-size: 8.8px; }
         .sub { font-size: 7.5px; color: #64748b; margin-top: 1px; }
         .bold { font-weight: 800; }
         .pos { color: #047857 !important; }
         .neg { color: #b91c1c !important; }
-        .pill { display: inline-block; padding: 1px 4px; border-radius: 3px; font-size: 7.2px; font-weight: 800; }
+        .pill { display: inline-block; padding: 1px 6px; border-radius: 999px; font-size: 7.2px; font-weight: 800; }
         .pill-sell { background: #fef3c7; color: #92400e; border: 1px solid #f59e0b; }
-        .pill-buy { background: #d1fae5; color: #065f46; border: 1px solid #10b981; }
-        tfoot td { background: #f1f5f9; font-weight: 800; padding: 4px 5px; border: 1px solid #cbd5e1; font-size: 8.5px; }
+        .pill-buy { background: #ede9fe; color: #4c1d95; border: 1px solid #a78bfa; }
+        tfoot td { background: #ede9fe; color: #1e1b4b; font-weight: 800; padding: 5px 6px; border: 1px solid #c4b5fd; font-size: 8.5px; }
+
         .tax-summary { display: grid; grid-template-columns: repeat(2, 1fr); gap: 7px; margin-bottom: 8px; page-break-inside: avoid; }
-        .footer { margin-top: 10px; padding-top: 6px; border-top: 1px solid #cbd5e1; display: flex; justify-content: space-between; font-size: 7.5px; color: #64748b; }
+        .footer {
+          margin-top: 10px;
+          padding-top: 6px;
+          border-top: 1.5px solid #ddd6fe;
+          display: flex;
+          justify-content: space-between;
+          font-size: 7.5px;
+          color: #475569;
+        }
+        .footer strong { color: #4c1d95; }
         @media print { body { padding: 0; } }
       </style>
     </head>
