@@ -183,7 +183,64 @@ export default function SuperAdminPortal() {
 
   const fmtInr = (v: number) =>
     `₹${Number(v || 0).toLocaleString("en-IN", { maximumFractionDigits: 0 })}`;
+  
+  const calcHoldingDays = (row: any): number => {
+    const raw = row?.opened_at || row?.trade_date || row?.created_at;
+    if (!raw) return 30;
+    const diff = Math.round((Date.now() - new Date(raw).getTime()) / 86400000);
+    return Math.max(1, diff);
+  };
 
+  const calcCagrPct = (invested: number, current: number, days: number): number => {
+    if (!invested || invested <= 0 || !current || current <= 0) return 0;
+    const years = Math.max(days / 365, 1 / 365);
+    const val = (Math.pow(current / invested, 1 / years) - 1) * 100;
+    return Number.isFinite(val) ? Number(val.toFixed(2)) : 0;
+  };
+
+  // Approx XIRR using Newton-Raphson on BUY/SELL cashflows + current value as terminal inflow
+  const calcSimpleXirrPct = (txns: any[], fallbackInvested: number, currentVal: number, days: number): number => {
+    const flows: { amt: number; t: number }[] = [];
+    const nowMs = Date.now();
+    (txns || []).forEach((tx: any) => {
+      const dStr = tx.trade_date || tx.executed_at;
+      const tMs = dStr ? new Date(dStr).getTime() : nowMs - days * 86400000;
+      const yearsAgo = (nowMs - tMs) / (365 * 86400000);
+      const tType = String(tx.trade_type || tx.action || "").toUpperCase();
+      const qty = Number(tx.qty_sold ?? tx.quantity ?? 0);
+      const price = Number(tx.sell_price ?? tx.avg_buy_price ?? 0);
+      if (qty > 0 && price > 0) {
+        if (tType.includes("SELL") || tType.includes("EXIT")) {
+          flows.push({ amt: qty * price, t: -yearsAgo });
+        } else {
+          flows.push({ amt: -(qty * price), t: -yearsAgo });
+        }
+      }
+    });
+    if (flows.length === 0 && fallbackInvested > 0) {
+      flows.push({ amt: -fallbackInvested, t: -(Math.max(days, 1) / 365) });
+    }
+    flows.push({ amt: Math.max(0, currentVal), t: 0 });
+    if (flows.length < 2) return 0;
+
+    let rate = 0.15;
+    for (let i = 0; i < 25; i++) {
+      let f = 0;
+      let df = 0;
+      for (const fl of flows) {
+        const denom = Math.pow(1 + rate, -fl.t);
+        if (!Number.isFinite(denom) || denom === 0) continue;
+        f += fl.amt / denom;
+        df += (fl.t * fl.amt) / (denom * (1 + rate));
+      }
+      if (Math.abs(df) < 1e-8) break;
+      const next = rate - f / df;
+      if (!Number.isFinite(next) || next <= -0.99 || next > 50) break;
+      if (Math.abs(next - rate) < 1e-5) return Number((next * 100).toFixed(2));
+      rate = next;
+    }
+    return calcCagrPct(fallbackInvested, currentVal, days);
+  };
   const runUniversalSearch = useCallback(async () => {
     setSearchLoading(true);
     try {
@@ -1326,37 +1383,85 @@ export default function SuperAdminPortal() {
                 {/* RIGHT CONTENT PANEL */}
                 <div style={{ display: "flex", flexDirection: "column", gap: 14, minWidth: 0 }}>
                   {clientSubTab === "PNL" && (
-                    <div className="sa-card" style={{ margin: 0 }}>
-                      <div className="sa-label" style={{ marginBottom: 10 }}>
-                        Reports P&amp;L — {selectedClient ? selectedClient.full_name : "All Clients Comparison"}
-                      </div>
-                      <table className="sa-table">
-                        <thead>
-                          <tr>
-                            <th>Client / Account</th>
-                            <th className="sa-num">Invested</th>
-                            <th className="sa-num">Current Value</th>
-                            <th className="sa-num">Open P&amp;L</th>
-                            <th className="sa-num">Booked P&amp;L</th>
-                            <th className="sa-num">P&amp;L %</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {filteredClientsList.map((c: any) => (
-                            <tr key={c.profile_id || c.email} onClick={() => openClientDetail(c)} style={{ cursor: "pointer" }}>
-                              <td><strong className="sa-blue">{c.full_name}</strong><div className="sa-sub">{c.email}</div></td>
-                              <td className="sa-num">{fmtInr(c.invested)}</td>
-                              <td className="sa-num">{fmtInr(c.current)}</td>
-                              <td className={`sa-num ${(c.pnl || 0) >= 0 ? "sa-pos" : "sa-neg"}`}>{fmtInr(c.pnl)}</td>
-                              <td className="sa-num">{fmtInr(c.realized_pnl || 0)}</td>
-                              <td className={`sa-num ${(c.pnl_pct || 0) >= 0 ? "sa-pos" : "sa-neg"}`}><strong>{c.pnl_pct}%</strong></td>
+                    <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+                      <div className="sa-card" style={{ margin: 0 }}>
+                        <div className="sa-label" style={{ marginBottom: 10 }}>
+                          Reports P&amp;L — All Clients Overview
+                        </div>
+                        <table className="sa-table">
+                          <thead>
+                            <tr>
+                              <th>Client / Account</th>
+                              <th className="sa-num">Invested</th>
+                              <th className="sa-num">Current Value</th>
+                              <th className="sa-num">Open P&amp;L</th>
+                              <th className="sa-num">Booked P&amp;L</th>
+                              <th className="sa-num">Absolute %</th>
                             </tr>
-                          ))}
-                        </tbody>
-                      </table>
+                          </thead>
+                          <tbody>
+                            {filteredClientsList.map((c: any) => (
+                              <tr key={c.profile_id || c.email} onClick={() => openClientDetail(c)} style={{ cursor: "pointer" }}>
+                                <td><strong className="sa-blue">{c.full_name}</strong><div className="sa-sub">{c.email}</div></td>
+                                <td className="sa-num">{fmtInr(c.invested)}</td>
+                                <td className="sa-num">{fmtInr(c.current)}</td>
+                                <td className={`sa-num ${(c.pnl || 0) >= 0 ? "sa-pos" : "sa-neg"}`}>{fmtInr(c.pnl)}</td>
+                                <td className="sa-num">{fmtInr(c.realized_pnl || 0)}</td>
+                                <td className={`sa-num ${(c.pnl_pct || 0) >= 0 ? "sa-pos" : "sa-neg"}`}><strong>{c.pnl_pct}%</strong></td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+
+                      {selectedHoldings.length > 0 && (
+                        <div className="sa-card" style={{ margin: 0 }}>
+                          <div className="sa-label" style={{ marginBottom: 10 }}>
+                            Stock-Wise P&amp;L, Shares, Rate &amp; CAGR — {selectedClient?.full_name}
+                          </div>
+                          <table className="sa-table">
+                            <thead>
+                              <tr>
+                                <th>Symbol</th>
+                                <th className="sa-num">Shares (Qty)</th>
+                                <th className="sa-num">Avg Rate</th>
+                                <th className="sa-num">Live Rate (CMP)</th>
+                                <th className="sa-num">Invested</th>
+                                <th className="sa-num">Current</th>
+                                <th className="sa-num">Absolute P&amp;L</th>
+                                <th className="sa-num">CAGR %</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {selectedHoldings.map((h: any) => {
+                                const days = calcHoldingDays(h);
+                                const cagr = calcCagrPct(Number(h.invested_value || 0), Number(h.current_value || 0), days);
+                                const pnlVal = Number(h.pnl || 0);
+                                const pnlPct = Number(h.pnl_pct || 0);
+                                return (
+                                  <tr key={h.id || h.symbol}>
+                                    <td><strong className="sa-blue">{h.symbol}</strong><div className="sa-sub">~{days}d held</div></td>
+                                    <td className="sa-num"><strong>{h.quantity}</strong></td>
+                                    <td className="sa-num">₹{Number(h.avg_buy_price || 0).toFixed(2)}</td>
+                                    <td className="sa-num">₹{Number(h.cmp || h.avg_buy_price || 0).toFixed(2)}</td>
+                                    <td className="sa-num">{fmtInr(h.invested_value)}</td>
+                                    <td className="sa-num"><strong>{fmtInr(h.current_value)}</strong></td>
+                                    <td className={`sa-num ${pnlVal >= 0 ? "sa-pos" : "sa-neg"}`}>
+                                      <strong>{pnlVal >= 0 ? "+" : ""}{fmtInr(pnlVal)}</strong>
+                                      <div className="sa-sub">{pnlPct >= 0 ? "+" : ""}{pnlPct.toFixed(2)}%</div>
+                                    </td>
+                                    <td className={`sa-num ${cagr >= 0 ? "sa-pos" : "sa-neg"}`}>
+                                      <strong>{cagr >= 0 ? "+" : ""}{cagr}%</strong>
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
                     </div>
                   )}
-
                   {clientSubTab === "VALUATION" && (
                     <div className="sa-card" style={{ margin: 0 }}>
                       <div className="sa-label" style={{ marginBottom: 10 }}>
@@ -1444,60 +1549,118 @@ export default function SuperAdminPortal() {
                     </div>
                   )}
 
-                  {clientSubTab === "PORTFOLIO_SUMMARY" && (
-                    <div className="sa-card" style={{ margin: 0 }}>
-                      <div className="sa-label" style={{ marginBottom: 10 }}>
-                        Cross-Client Share Comparison ({filteredClientsList.length} Accounts)
+                  {clientSubTab === "PORTFOLIO_SUMMARY" && (() => {
+                    const partialWithdrawals = allClientTxns.filter((tx: any) => {
+                      const t = String(tx.trade_type || tx.action || "").toUpperCase();
+                      return t.includes("SELL") || t.includes("TRIM") || t.includes("EXIT");
+                    });
+                    const totalInv = Number(selectedClient?.invested || 0);
+                    const totalCur = Number(selectedClient?.current || 0);
+                    const absRetPct = totalInv > 0 ? Number((((totalCur - totalInv) / totalInv) * 100).toFixed(2)) : 0;
+                    const avgDays = selectedHoldings.length
+                      ? Math.round(selectedHoldings.reduce((s: number, h: any) => s + calcHoldingDays(h), 0) / selectedHoldings.length)
+                      : 30;
+                    const estXirr = selectedClient
+                      ? calcSimpleXirrPct(allClientTxns, totalInv, totalCur, avgDays)
+                      : 0;
+
+                    return (
+                      <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+                        {selectedClient && (
+                          <div className="sa-grid-4">
+                            <div className="sa-card" style={{ margin: 0 }}>
+                              <div className="sa-label">Partial Withdrawals</div>
+                              <div className="sa-val sa-amber">{partialWithdrawals.length} Times</div>
+                            </div>
+                            <div className="sa-card" style={{ margin: 0 }}>
+                              <div className="sa-label">Absolute Return</div>
+                              <div className={`sa-val ${absRetPct >= 0 ? "sa-pos" : "sa-neg"}`}>
+                                {absRetPct >= 0 ? "+" : ""}{absRetPct}%
+                              </div>
+                            </div>
+                            <div className="sa-card" style={{ margin: 0 }}>
+                              <div className="sa-label">Estimated XIRR</div>
+                              <div className={`sa-val ${estXirr >= 0 ? "sa-pos" : "sa-neg"}`}>
+                                {estXirr >= 0 ? "+" : ""}{estXirr}%
+                              </div>
+                            </div>
+                            <div className="sa-card" style={{ margin: 0 }}>
+                              <div className="sa-label">Avg Holding Duration</div>
+                              <div className="sa-val sa-blue">~{avgDays} Days</div>
+                            </div>
+                          </div>
+                        )}
+
+                        <div className="sa-card" style={{ margin: 0 }}>
+                          <div className="sa-label" style={{ marginBottom: 10 }}>
+                            Cross-Client Share Comparison ({filteredClientsList.length} Accounts)
+                          </div>
+                          <table className="sa-table">
+                            <thead>
+                              <tr><th>Client</th><th>Firm</th><th className="sa-num">Corpus</th><th className="sa-num">Deployed</th><th className="sa-num">Cash</th><th className="sa-num">Abs %</th><th className="sa-num">Breaches</th></tr>
+                            </thead>
+                            <tbody>
+                              {filteredClientsList.map((c: any) => (
+                                <tr key={c.profile_id || c.email} onClick={() => openClientDetail(c)} style={{ cursor: "pointer" }}>
+                                  <td><strong className="sa-blue">{c.full_name}</strong></td>
+                                  <td>{c.firm_name || "Cha-AI Internal"}</td>
+                                  <td className="sa-num">{fmtInr(c.corpus)}</td>
+                                  <td className="sa-num">{fmtInr(c.invested)}</td>
+                                  <td className="sa-num">{fmtInr(c.cash)}</td>
+                                  <td className={`sa-num ${(c.pnl_pct || 0) >= 0 ? "sa-pos" : "sa-neg"}`}><strong>{c.pnl_pct}%</strong></td>
+                                  <td className="sa-num"><span className={c.breaches?.length ? "sa-neg" : "sa-pos"}>{c.breaches?.length || 0}</span></td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
                       </div>
-                      <table className="sa-table">
-                        <thead>
-                          <tr><th>Client</th><th>Firm</th><th className="sa-num">Corpus</th><th className="sa-num">Deployed</th><th className="sa-num">Cash</th><th className="sa-num">Breaches</th></tr>
-                        </thead>
-                        <tbody>
-                          {filteredClientsList.map((c: any) => (
-                            <tr key={c.profile_id || c.email} onClick={() => openClientDetail(c)} style={{ cursor: "pointer" }}>
-                              <td><strong className="sa-blue">{c.full_name}</strong></td>
-                              <td>{c.firm_name || "Cha-AI Internal"}</td>
-                              <td className="sa-num">{fmtInr(c.corpus)}</td>
-                              <td className="sa-num">{fmtInr(c.invested)}</td>
-                              <td className="sa-num">{fmtInr(c.cash)}</td>
-                              <td className="sa-num"><span className={c.breaches?.length ? "sa-neg" : "sa-pos"}>{c.breaches?.length || 0}</span></td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
+                    );
+                  })()}
 
                   {clientSubTab === "FUND_SUMMARY" && (
                     <div className="sa-card" style={{ margin: 0 }}>
                       <div className="sa-label" style={{ marginBottom: 10 }}>
-                        Fund Summary — Share Additions, Trims &amp; Changes {selectedClient ? `(${selectedClient.full_name})` : ""}
+                        Fund Summary — Share Additions, Withdrawals, XIRR &amp; Absolute Return {selectedClient ? `(${selectedClient.full_name})` : ""}
                       </div>
                       {selectedHoldings.length === 0 ? (
                         <div className="sa-sub">Select a client on the left sidebar to view per-share addition/reduction history.</div>
                       ) : (
-                        selectedHoldings.map((h: any) => (
-                          <div key={h.id || h.symbol} style={{ border: "1px solid var(--border)", borderRadius: 10, padding: 12, marginBottom: 10, background: "var(--card-alt)" }}>
-                            <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 700, marginBottom: 6, flexWrap: "wrap", gap: 6 }}>
-                              <span className="sa-blue">{h.symbol} — Current Qty: {h.quantity}</span>
-                              <span>Avg Buy: ₹{h.avg_buy_price} | Sold: {h.sold_qty || 0}</span>
+                        selectedHoldings.map((h: any) => {
+                          const txns = Array.isArray(h.transactions) ? h.transactions : [];
+                          const withdrawCount = txns.filter((tx: any) => {
+                            const t = String(tx.trade_type || tx.action || "").toUpperCase();
+                            return t.includes("SELL") || t.includes("TRIM") || t.includes("EXIT");
+                          }).length;
+                          const days = calcHoldingDays(h);
+                          const absPct = Number(h.pnl_pct || 0);
+                          const shareXirr = calcSimpleXirrPct(txns, Number(h.invested_value || 0), Number(h.current_value || 0), days);
+                          return (
+                            <div key={h.id || h.symbol} style={{ border: "1px solid var(--border)", borderRadius: 10, padding: 12, marginBottom: 10, background: "var(--card-alt)" }}>
+                              <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 700, marginBottom: 8, flexWrap: "wrap", gap: 6 }}>
+                                <span className="sa-blue">{h.symbol} — Current Qty: {h.quantity}</span>
+                                <span style={{ fontSize: 11.5 }}>
+                                  Withdrawals: <strong className="sa-amber">{withdrawCount}</strong> • Sold: <strong>{h.sold_qty || 0}</strong> • Abs:{" "}
+                                  <strong className={absPct >= 0 ? "sa-pos" : "sa-neg"}>{absPct >= 0 ? "+" : ""}{absPct.toFixed(2)}%</strong> • XIRR:{" "}
+                                  <strong className={shareXirr >= 0 ? "sa-pos" : "sa-neg"}>{shareXirr >= 0 ? "+" : ""}{shareXirr}%</strong>
+                                </span>
+                              </div>
+                              <table className="sa-table">
+                                <thead><tr><th>Date</th><th>Action</th><th className="sa-num">Qty</th><th className="sa-num">Price</th></tr></thead>
+                                <tbody>
+                                  {txns.map((tx: any, i: number) => (
+                                    <tr key={tx.id || i}>
+                                      <td>{tx.trade_date || String(tx.executed_at || "").slice(0, 10)}</td>
+                                      <td style={{ fontWeight: 700 }}>{tx.trade_type || tx.action}</td>
+                                      <td className="sa-num">{tx.qty_sold ?? tx.quantity}</td>
+                                      <td className="sa-num">₹{tx.sell_price || tx.avg_buy_price}</td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
                             </div>
-                            <table className="sa-table">
-                              <thead><tr><th>Date</th><th>Action</th><th className="sa-num">Qty</th><th className="sa-num">Price</th></tr></thead>
-                              <tbody>
-                                {(h.transactions || []).map((tx: any, i: number) => (
-                                  <tr key={tx.id || i}>
-                                    <td>{tx.trade_date || String(tx.executed_at || "").slice(0, 10)}</td>
-                                    <td style={{ fontWeight: 700 }}>{tx.trade_type || tx.action}</td>
-                                    <td className="sa-num">{tx.qty_sold}</td>
-                                    <td className="sa-num">₹{tx.sell_price || tx.avg_buy_price}</td>
-                                  </tr>
-                                ))}
-                              </tbody>
-                            </table>
-                          </div>
-                        ))
+                          );
+                        })
                       )}
                     </div>
                   )}
