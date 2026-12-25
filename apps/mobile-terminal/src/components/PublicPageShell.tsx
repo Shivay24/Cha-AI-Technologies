@@ -38,7 +38,7 @@ export function PublicPageShell({
             <a href="/contact" style={{ color: "#EDE9FE", textDecoration: "none" }}>Contact</a>
           </nav>
 
-          <a href="/" style={{ padding: "8px 16px", borderRadius: 999, background: "#FFFFFF", color: "#4C1D95", fontSize: 12.5, fontWeight: 700, textDecoration: "none" }}>
+          <a href="/login" style={{ padding: "8px 16px", borderRadius: 999, background: "#FFFFFF", color: "#4C1D95", fontSize: 12.5, fontWeight: 700, textDecoration: "none" }}>
             Portal Login
           </a>
         </header>
