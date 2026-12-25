@@ -2,8 +2,9 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Forensic Terminal",
-  description: "Personal Bloomberg-style Quantitative & Forensic Research Terminal",
+  title: "Cha-AI Technologies | Shadow-System",
+  description:
+    "Institutional research, as simple as a cup of tea. B2B2C Wealth-Tech & Portfolio Analytics Infrastructure for PMS desks, MFDs, and wealth firms.",
   icons: {
     icon: "/favicon.ico",
   },
@@ -15,10 +16,8 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en" className="dark">
-      <body className="bg-[#0A0E17] text-zinc-100 antialiased min-h-screen">
-        {children}
-      </body>
+    <html lang="en">
+      <body className="antialiased min-h-screen">{children}</body>
     </html>
   );
 }
