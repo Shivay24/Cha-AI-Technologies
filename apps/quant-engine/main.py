@@ -640,10 +640,16 @@ async def fetch_market_regime_and_sectors() -> Dict[str, Any]:
         sec_results = await asyncio.gather(*[_fetch_sector(k, v) for k, v in SECTOR_INDICES.items()])
         sector_matrix = [s for s in sec_results if s is not None]
 
-    # 3. Auto-fetch EOD FII/DII Cash Flow (NSE API -> Google News RSS Fallback -> Supabase Latest Non-Zero)
-    fii_dii_latest = {"date": datetime.now(IST).strftime("%Y-%m-%d"), "fii_net_cr": 0.0, "dii_net_cr": 0.0, "source": "Awaiting EOD"}
+    # 3. Auto-fetch EOD FII/DII Cash Flow (NSE Official API -> Supabase Latest Valid Trading Day)
+    fii_dii_latest = {
+        "flow_date": "",
+        "date": "",
+        "fii_net_cr": 0.0,
+        "dii_net_cr": 0.0,
+        "source": "Awaiting NSE EOD",
+    }
 
-    # Tier A: NSE India API
+    # Tier A: NSE India Official API (strictly uses exact date from NSE payload)
     try:
         nse_headers = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
@@ -651,7 +657,7 @@ async def fetch_market_regime_and_sectors() -> Dict[str, Any]:
             "Accept-Language": "en-US,en;q=0.9",
             "Referer": "https://www.nseindia.com/reports/fii-dii",
         }
-        async with httpx.AsyncClient(timeout=7.0, headers=nse_headers, follow_redirects=True) as nse_cli:
+        async with httpx.AsyncClient(timeout=8.0, headers=nse_headers, follow_redirects=True) as nse_cli:
             await nse_cli.get("https://www.nseindia.com")
             fr = await nse_cli.get("https://www.nseindia.com/api/fiidiiTradeReact")
             if fr.status_code == 200 and fr.text.strip().startswith("["):
@@ -666,62 +672,21 @@ async def fetch_market_regime_and_sectors() -> Dict[str, Any]:
                         fii_val = net
                     elif "DII" in cat:
                         dii_val = net
-                if fii_val != 0.0 or dii_val != 0.0:
-                    try:
-                        parsed_dt = datetime.strptime(raw_date, "%d-%b-%Y").strftime("%Y-%m-%d")
-                    except Exception:
-                        parsed_dt = datetime.now(IST).strftime("%Y-%m-%d")
+
+                if raw_date and (fii_val != 0.0 or dii_val != 0.0):
+                    parsed_dt = datetime.strptime(raw_date, "%d-%b-%Y").strftime("%Y-%m-%d")
                     fii_dii_latest = {
                         "flow_date": parsed_dt,
                         "date": parsed_dt,
                         "fii_net_cr": round(fii_val, 2),
                         "dii_net_cr": round(dii_val, 2),
-                        "source": "NSE_LIVE_API",
+                        "source": "NSE_OFFICIAL",
                     }
     except Exception:
         pass
 
-    # Tier B: Broader Google News India RSS Parser (safe html.parser fallback)
-    if fii_dii_latest["fii_net_cr"] == 0.0 and fii_dii_latest["dii_net_cr"] == 0.0:
-        try:
-            rss_url = "https://news.google.com/rss/search?q=(FII+OR+FPI)+DII+crore+when:3d&hl=en-IN&gl=IN&ceid=IN:en"
-            async with httpx.AsyncClient(timeout=8.0, headers={"User-Agent": "Mozilla/5.0"}, follow_redirects=True) as g_cli:
-                gr = await g_cli.get(rss_url)
-                if gr.status_code == 200:
-                    soup = BeautifulSoup(gr.text, "html.parser")
-                    for item in soup.find_all("item")[:15]:
-                        txt = item.title.get_text(" ", strip=True) if item.title else ""
-                        fii_m = re.search(
-                            r"(?:FIIs?|FPIs?)\s+(?:net\s+)?(buy|bought|purchase|purchased|sell|sold|offload|offloaded|inflow|outflow|dump|dumped)[^0-9\-₹Rs]*?(?:Rs\.?|₹|INR)?\s*([\d,]+(?:\.\d+)?)\s*(?:cr|crore|crores)",
-                            txt,
-                            re.I,
-                        )
-                        dii_m = re.search(
-                            r"DIIs?\s+(?:net\s+)?(buy|bought|purchase|purchased|sell|sold|offload|offloaded|inflow|outflow|pump|pumped)[^0-9\-₹Rs]*?(?:Rs\.?|₹|INR)?\s*([\d,]+(?:\.\d+)?)\s*(?:cr|crore|crores)",
-                            txt,
-                            re.I,
-                        )
-                        if fii_m and dii_m:
-                            f_word = fii_m.group(1).lower()
-                            d_word = dii_m.group(1).lower()
-                            f_dir = -1 if any(w in f_word for w in ("sell", "sold", "offload", "outflow", "dump")) else 1
-                            d_dir = -1 if any(w in d_word for w in ("sell", "sold", "offload", "outflow")) else 1
-                            f_amt = _num(fii_m.group(2)) * f_dir
-                            d_amt = _num(dii_m.group(2)) * d_dir
-                            if f_amt != 0.0 or d_amt != 0.0:
-                                today_ist = datetime.now(IST).strftime("%Y-%m-%d")
-                                fii_dii_latest = {
-                                    "flow_date": today_ist,
-                                    "date": today_ist,
-                                    "fii_net_cr": round(f_amt, 2),
-                                    "dii_net_cr": round(d_amt, 2),
-                                    "source": "NEWS_EOD_FALLBACK",
-                                }
-                                break
-        except Exception:
-            pass
-    # Persist valid non-zero data to Supabase, or load latest non-zero session
-    if fii_dii_latest["fii_net_cr"] != 0.0 or fii_dii_latest["dii_net_cr"] != 0.0:
+    # Persist ONLY official NSE data (with its exact trading date), else load last valid trading day from Supabase
+    if fii_dii_latest["source"] == "NSE_OFFICIAL" and fii_dii_latest["date"]:
         try:
             await _sb_request(
                 "POST",
@@ -741,10 +706,19 @@ async def fetch_market_regime_and_sectors() -> Dict[str, Any]:
             rows = await _sb_request(
                 "GET",
                 "institutional_flows",
-                params={"select": "*", "or": "(fii_net_cr.neq.0,dii_net_cr.neq.0)", "order": "flow_date.desc", "limit": "1"},
+                params={
+                    "select": "*",
+                    "or": "(fii_net_cr.neq.0,dii_net_cr.neq.0)",
+                    "order": "flow_date.desc",
+                    "limit": "1",
+                },
             )
             if rows:
-                fii_dii_latest = {**rows[0], "date": rows[0].get("flow_date")}
+                fii_dii_latest = {
+                    **rows[0],
+                    "date": rows[0].get("flow_date"),
+                    "source": "LAST_TRADING_DAY_DB",
+                }
         except Exception:
             pass
 
@@ -754,7 +728,6 @@ async def fetch_market_regime_and_sectors() -> Dict[str, Any]:
         "sector_matrix": sector_matrix,
         "updated_at_ist": datetime.now(IST).strftime("%d %b %Y, %I:%M %p IST"),
     }
-
 # ==========================================
 # PHASE 1: GOOGLE AUTHENTICATOR (/admin) CONTROL PANEL
 # ==========================================
