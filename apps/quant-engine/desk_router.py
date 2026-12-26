@@ -111,3 +111,41 @@ async def add_desk_client(payload: DeskClientPayload):
     if not rows:
         raise HTTPException(status_code=500, detail="Failed to create desk client")
     return {"status": "created", "client": rows[0]}
+
+@router.patch("/clients/{client_id}/status")
+async def toggle_desk_client_status(
+    client_id: str,
+    desk_owner_id: str = Query(...),
+    is_active: bool = Query(...),
+):
+    if _sb_request is None:
+        raise HTTPException(status_code=500, detail="Desk DB not initialized")
+    rows = await _sb_request(
+        "PATCH",
+        "desk_clients",
+        params={"id": f"eq.{client_id}", "desk_owner_id": f"eq.{desk_owner_id}"},
+        json_body={"is_active": is_active},
+        prefer="return=representation",
+    )
+    if not rows:
+        raise HTTPException(status_code=404, detail="Client not found for this firm")
+    return {"status": "updated", "client": rows[0]}
+
+
+@router.post("/clients/{client_id}/unbind-device")
+async def unbind_desk_client_device(
+    client_id: str,
+    desk_owner_id: str = Query(...),
+):
+    if _sb_request is None:
+        raise HTTPException(status_code=500, detail="Desk DB not initialized")
+    rows = await _sb_request(
+        "PATCH",
+        "desk_clients",
+        params={"id": f"eq.{client_id}", "desk_owner_id": f"eq.{desk_owner_id}"},
+        json_body={"trusted_device_id": None},
+        prefer="return=representation",
+    )
+    if not rows:
+        raise HTTPException(status_code=404, detail="Client not found for this firm")
+    return {"status": "unbound", "client": rows[0]}
