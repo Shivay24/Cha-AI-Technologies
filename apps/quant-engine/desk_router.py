@@ -149,3 +149,91 @@ async def unbind_desk_client_device(
     if not rows:
         raise HTTPException(status_code=404, detail="Client not found for this firm")
     return {"status": "unbound", "client": rows[0]}
+class DeskHoldingPayload(BaseModel):
+    symbol: str
+    quantity: int
+    avg_buy_price: float
+    stop_loss: float = 0.0
+    target_price: float = 0.0
+
+
+@router.get("/clients/{client_id}/holdings")
+async def get_desk_client_holdings(client_id: str, desk_owner_id: str = Query(...)):
+    if _sb_request is None:
+        raise HTTPException(status_code=500, detail="Desk DB not initialized")
+    # Verify client belongs to this firm
+    owner_check = await _sb_request(
+        "GET",
+        "desk_clients",
+        params={"id": f"eq.{client_id}", "desk_owner_id": f"eq.{desk_owner_id}", "select": "id"},
+    )
+    if not owner_check:
+        raise HTTPException(status_code=404, detail="Client not found for this firm")
+    rows = await _sb_request(
+        "GET",
+        "pms_positions",
+        params={"owner_id": f"eq.{client_id}", "status": "eq.OPEN", "order": "opened_at.desc", "select": "*"},
+    )
+    return {"holdings": rows or []}
+
+
+@router.post("/clients/{client_id}/holdings")
+async def add_desk_client_holding(
+    client_id: str,
+    payload: DeskHoldingPayload,
+    desk_owner_id: str = Query(...),
+):
+    if _sb_request is None:
+        raise HTTPException(status_code=500, detail="Desk DB not initialized")
+    owner_check = await _sb_request(
+        "GET",
+        "desk_clients",
+        params={"id": f"eq.{client_id}", "desk_owner_id": f"eq.{desk_owner_id}", "select": "id"},
+    )
+    if not owner_check:
+        raise HTTPException(status_code=404, detail="Client not found for this firm")
+    body = {
+        "owner_id": client_id,
+        "symbol": payload.symbol.replace(".NS", "").strip().upper(),
+        "quantity": payload.quantity,
+        "avg_buy_price": payload.avg_buy_price,
+        "stop_loss": payload.stop_loss,
+        "target_price": payload.target_price,
+        "status": "OPEN",
+    }
+    rows = await _sb_request("POST", "pms_positions", json_body=body, prefer="return=representation")
+    return {"status": "added", "holding": rows[0] if rows else body}
+
+
+@router.patch("/clients/{client_id}/holdings/{holding_id}")
+async def update_desk_client_holding(
+    client_id: str,
+    holding_id: str,
+    payload: DeskHoldingPayload,
+    desk_owner_id: str = Query(...),
+):
+    if _sb_request is None:
+        raise HTTPException(status_code=500, detail="Desk DB not initialized")
+    owner_check = await _sb_request(
+        "GET",
+        "desk_clients",
+        params={"id": f"eq.{client_id}", "desk_owner_id": f"eq.{desk_owner_id}", "select": "id"},
+    )
+    if not owner_check:
+        raise HTTPException(status_code=404, detail="Client not found for this firm")
+    rows = await _sb_request(
+        "PATCH",
+        "pms_positions",
+        params={"id": f"eq.{holding_id}", "owner_id": f"eq.{client_id}"},
+        json_body={
+            "symbol": payload.symbol.replace(".NS", "").strip().upper(),
+            "quantity": payload.quantity,
+            "avg_buy_price": payload.avg_buy_price,
+            "stop_loss": payload.stop_loss,
+            "target_price": payload.target_price,
+        },
+        prefer="return=representation",
+    )
+    if not rows:
+        raise HTTPException(status_code=404, detail="Holding not found")
+    return {"status": "updated", "holding": rows[0]}
