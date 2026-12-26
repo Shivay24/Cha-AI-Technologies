@@ -44,7 +44,7 @@ jobs:
         with:
           packages: 'platform-tools platforms;android-34 build-tools;34.0.0'
 
-      - name: Sync Capacitor Android project & Configure Cha-AI PMS Tech + Firebase
+      - name: Sync Capacitor Android project & Configure Cha-AI Tech + Firebase
         env:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
@@ -62,8 +62,8 @@ jobs:
             sed -i 's/gradle-[0-9.]*-bin\.zip/gradle-8.7-bin.zip/g' android/gradle/wrapper/gradle-wrapper.properties
           fi
           if [ -f "android/app/src/main/res/values/strings.xml" ]; then
-            sed -i 's/<string name="app_name">.*<\/string>/<string name="app_name">Cha-AI PMS Tech<\/string>/g' android/app/src/main/res/values/strings.xml
-            sed -i 's/<string name="title_activity_main">.*<\/string>/<string name="title_activity_main">Cha-AI PMS Tech<\/string>/g' android/app/src/main/res/values/strings.xml
+            sed -i 's/<string name="app_name">.*<\/string>/<string name="app_name">Cha-AI Tech<\/string>/g' android/app/src/main/res/values/strings.xml
+            sed -i 's/<string name="title_activity_main">.*<\/string>/<string name="title_activity_main">Cha-AI Tech<\/string>/g' android/app/src/main/res/values/strings.xml
           fi
           if [ -f "android/app/src/main/AndroidManifest.xml" ]; then
             sed -i '/android.permission.INTERNET/a \    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" \/>\n    <uses-permission android:name="android.permission.VIBRATE" \/>\n    <uses-permission android:name="android.permission.WAKE_LOCK" \/>' android/app/src/main/AndroidManifest.xml
@@ -79,7 +79,7 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: cha-ai-pms-tech-debug
+          name: cha-ai-tech-debug
           path: apps/mobile-terminal/android/app/build/outputs/apk/debug/app-debug.apk
           retention-days: 14
 
