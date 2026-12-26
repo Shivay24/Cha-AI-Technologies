@@ -33,7 +33,7 @@ export function PublicPageShell({
             <a href="/products" style={{ color: "#EDE9FE", textDecoration: "none" }}>Products</a>
             <a href="/pricing" style={{ color: "#EDE9FE", textDecoration: "none" }}>Pricing</a>
             <a href="/market-insights" style={{ color: "#EDE9FE", textDecoration: "none" }}>Insights</a>
-            <a href="/learn/nism-pms" style={{ color: "#EDE9FE", textDecoration: "none" }}>NISM Hub</a>
+            <a href="/nism-pms" style={{ color: "#EDE9FE", textDecoration: "none" }}>NISM Hub</a>
             <a href="/compliance" style={{ color: "#EDE9FE", textDecoration: "none" }}>Compliance</a>
             <a href="/contact" style={{ color: "#EDE9FE", textDecoration: "none" }}>Contact</a>
           </nav>
