@@ -2,7 +2,7 @@ import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
   appId: 'com.chaai.forensicterminal',
-  appName: 'Cha-AI PMS Tech',
+  appName: 'Cha-AI Technologies',
   webDir: 'out',
   server: {
     url: 'https://cha-ai-technologies.pages.dev',
