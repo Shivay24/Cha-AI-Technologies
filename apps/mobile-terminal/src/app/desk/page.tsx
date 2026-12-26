@@ -1,82 +1,147 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import Link from "next/link";
 import GlobalFooter from "@/components/GlobalFooter";
+
+const ENGINE_URL = "https://cha-ai-technologies.onrender.com";
+const DEFAULT_OWNER_ID = "00000000-0000-0000-0000-000000000001";
 
 type DeskTab = "OVERVIEW" | "CLIENTS" | "BRANDING" | "COMPLIANCE";
 
 interface DeskClient {
   id: string;
-  name: string;
+  client_code?: string;
+  full_name: string;
   email: string;
-  aumLakhs: number;
-  riskTag: "Conservative" | "Moderate" | "Growth";
-  holdingsCount: number;
-  lastReport: string;
+  aum_lakhs: number;
+  risk_tag: "Conservative" | "Moderate" | "Growth";
+  holdings_count?: number;
+  last_report_date?: string | null;
 }
-
-const INITIAL_CLIENTS: DeskClient[] = [
-  {
-    id: "C-101",
-    name: "Rajesh Malhotra",
-    email: "r.malhotra@example.com",
-    aumLakhs: 48.5,
-    riskTag: "Growth",
-    holdingsCount: 14,
-    lastReport: "20 Dec 2026",
-  },
-  {
-    id: "C-102",
-    name: "Simranjit Kaur",
-    email: "simran.k@example.com",
-    aumLakhs: 22.0,
-    riskTag: "Moderate",
-    holdingsCount: 9,
-    lastReport: "18 Dec 2026",
-  },
-];
 
 export default function PartnerDeskPortalPage() {
   const [activeTab, setActiveTab] = useState<DeskTab>("OVERVIEW");
-  const [clients, setClients] = useState<DeskClient[]>(INITIAL_CLIENTS);
+  const [deskOwnerId, setDeskOwnerId] = useState<string>(DEFAULT_OWNER_ID);
+  const [clients, setClients] = useState<DeskClient[]>([]);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
   // Add client form
   const [cName, setCName] = useState("");
   const [cEmail, setCEmail] = useState("");
   const [cAum, setCAum] = useState("");
-  const [cRisk, setCRisk] = useState<DeskClient["riskTag"]>("Moderate");
+  const [cRisk, setCRisk] = useState<DeskClient["risk_tag"]>("Moderate");
+  const [addingClient, setAddingClient] = useState(false);
 
   // White-label settings
-  const [deskName, setDeskName] = useState("Apex Wealth & Research Desk");
+  const [deskName, setDeskName] = useState("Partner Research Desk");
   const [regType, setRegType] = useState<"MFD" | "RIA" | "RA" | "PMS">("MFD");
-  const [regNumber, setRegNumber] = useState("ARN-123456");
+  const [regNumber, setRegNumber] = useState("");
+  const [savingBrand, setSavingBrand] = useState(false);
   const [brandSaved, setBrandSaved] = useState(false);
 
-  const totalAum = clients.reduce((sum, c) => sum + c.aumLakhs, 0);
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      try {
+        const raw = localStorage.getItem("CHA_AI_SAVED_PROFILE");
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed?.owner_id) setDeskOwnerId(parsed.owner_id);
+        }
+      } catch {}
+    }
+  }, []);
 
-  const handleAddClient = (e: React.FormEvent) => {
+  const fetchDeskData = useCallback(async (ownerId: string) => {
+    setLoading(true);
+    setStatusMsg(null);
+    try {
+      const [bRes, cRes] = await Promise.all([
+        fetch(`${ENGINE_URL}/desk/branding?desk_owner_id=${encodeURIComponent(ownerId)}`),
+        fetch(`${ENGINE_URL}/desk/clients?desk_owner_id=${encodeURIComponent(ownerId)}`),
+      ]);
+      if (bRes.ok) {
+        const bData = await bRes.json();
+        const b = bData.branding;
+        if (b) {
+          if (b.desk_name) setDeskName(b.desk_name);
+          if (b.reg_type) setRegType(b.reg_type);
+          if (b.reg_number !== undefined) setRegNumber(b.reg_number || "");
+        }
+      }
+      if (cRes.ok) {
+        const cData = await cRes.json();
+        setClients(Array.isArray(cData.clients) ? cData.clients : []);
+      }
+    } catch (e: any) {
+      setStatusMsg(`Sync error: ${e.message}`);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchDeskData(deskOwnerId);
+  }, [deskOwnerId, fetchDeskData]);
+
+  const totalAum = clients.reduce((sum, c) => sum + Number(c.aum_lakhs || 0), 0);
+
+  const handleAddClient = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!cName.trim() || !cEmail.trim()) return;
-    const next: DeskClient = {
-      id: `C-${100 + clients.length + 1}`,
-      name: cName.trim(),
-      email: cEmail.trim(),
-      aumLakhs: Number(cAum) || 0,
-      riskTag: cRisk,
-      holdingsCount: 0,
-      lastReport: "Pending",
-    };
-    setClients([next, ...clients]);
-    setCName("");
-    setCEmail("");
-    setCAum("");
+    setAddingClient(true);
+    setStatusMsg(null);
+    try {
+      const res = await fetch(`${ENGINE_URL}/desk/clients`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          desk_owner_id: deskOwnerId,
+          full_name: cName.trim(),
+          email: cEmail.trim().toLowerCase(),
+          aum_lakhs: Number(cAum) || 0,
+          risk_tag: cRisk,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      if (data.client) {
+        setClients((prev) => [data.client, ...prev]);
+      }
+      setCName("");
+      setCEmail("");
+      setCAum("");
+    } catch (err: any) {
+      setStatusMsg(`Add Client Error: ${err.message}`);
+    } finally {
+      setAddingClient(false);
+    }
   };
 
-  const handleSaveBranding = (e: React.FormEvent) => {
+  const handleSaveBranding = async (e: React.FormEvent) => {
     e.preventDefault();
-    setBrandSaved(true);
-    setTimeout(() => setBrandSaved(false), 1800);
+    setSavingBrand(true);
+    setStatusMsg(null);
+    try {
+      const res = await fetch(`${ENGINE_URL}/desk/branding`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          desk_owner_id: deskOwnerId,
+          desk_name: deskName.trim() || "Partner Research Desk",
+          reg_type: regType,
+          reg_number: regNumber.trim(),
+        }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      setBrandSaved(true);
+      setTimeout(() => setBrandSaved(false), 1800);
+    } catch (err: any) {
+      setStatusMsg(`Save Branding Error: ${err.message}`);
+    } finally {
+      setSavingBrand(false);
+    }
   };
 
   return (
@@ -197,6 +262,12 @@ export default function PartnerDeskPortalPage() {
           gap: 18,
         }}
       >
+        {statusMsg && (
+          <div style={{ background: "#FEF2F2", border: "1px solid #FECACA", color: "#B91C1C", padding: "10px 14px", borderRadius: 12, fontSize: 12.5, fontWeight: 600 }}>
+            {statusMsg}
+          </div>
+        )}
+
         {/* KPI Ribbon */}
         <section
           style={{
@@ -206,10 +277,10 @@ export default function PartnerDeskPortalPage() {
           }}
         >
           {[
-            ["Total Clients", `${clients.length}`, "Active isolated profiles"],
-            ["Tracked Portfolio Value", `₹${totalAum.toFixed(1)} L`, "Analytics only (non-custodial)"],
-            ["License Tag", `${regType} • ${regNumber}`, "Feature-gated workspace"],
-            ["PDF X-Rays (MTD)", `${clients.length * 2}`, "White-label branded exports"],
+            ["Total Clients", loading ? "..." : `${clients.length}`, "Active isolated profiles"],
+            ["Tracked Portfolio Value", loading ? "..." : `₹${totalAum.toFixed(1)} L`, "Analytics only (non-custodial)"],
+            ["License Tag", `${regType}${regNumber ? ` • ${regNumber}` : ""}`, "Feature-gated workspace"],
+            ["PDF X-Rays (MTD)", `${clients.length}`, "White-label branded exports"],
           ].map(([label, val, sub]) => (
             <div
               key={label}
@@ -280,8 +351,9 @@ export default function PartnerDeskPortalPage() {
               >
                 Configure White-Label PDF
               </button>
-              <Link
-                href="/nism-pms"
+              <button
+                type="button"
+                onClick={() => fetchDeskData(deskOwnerId)}
                 style={{
                   padding: "10px 16px",
                   borderRadius: 10,
@@ -290,11 +362,11 @@ export default function PartnerDeskPortalPage() {
                   color: "#334155",
                   fontWeight: 700,
                   fontSize: 12.5,
-                  textDecoration: "none",
+                  cursor: "pointer",
                 }}
               >
-                Open NISM &amp; PMS Hub
-              </Link>
+                ↻ Refresh Desk
+              </button>
             </div>
           </section>
         )}
@@ -339,7 +411,7 @@ export default function PartnerDeskPortalPage() {
               />
               <select
                 value={cRisk}
-                onChange={(e) => setCRisk(e.target.value as DeskClient["riskTag"])}
+                onChange={(e) => setCRisk(e.target.value as DeskClient["risk_tag"])}
                 style={{ padding: "9px 12px", borderRadius: 10, border: "1px solid #CBD5E1", fontSize: 13 }}
               >
                 <option value="Conservative">Conservative</option>
@@ -348,6 +420,7 @@ export default function PartnerDeskPortalPage() {
               </select>
               <button
                 type="submit"
+                disabled={addingClient}
                 style={{
                   padding: "9px 14px",
                   borderRadius: 10,
@@ -359,7 +432,7 @@ export default function PartnerDeskPortalPage() {
                   cursor: "pointer",
                 }}
               >
-                + Add Client
+                {addingClient ? "Saving..." : "+ Add Client"}
               </button>
             </form>
 
@@ -374,7 +447,7 @@ export default function PartnerDeskPortalPage() {
               <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5 }}>
                 <thead>
                   <tr style={{ background: "#F5F3FF", color: "#4C1D95", textAlign: "left" }}>
-                    <th style={{ padding: 12 }}>ID</th>
+                    <th style={{ padding: 12 }}>Code</th>
                     <th style={{ padding: 12 }}>Client Name</th>
                     <th style={{ padding: 12 }}>Email</th>
                     <th style={{ padding: 12 }}>Tracked Value</th>
@@ -384,38 +457,46 @@ export default function PartnerDeskPortalPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {clients.map((c) => (
-                    <tr key={c.id} style={{ borderTop: "1px solid #F1F5F9" }}>
-                      <td style={{ padding: 12, fontWeight: 700, color: "#6D28D9" }}>{c.id}</td>
-                      <td style={{ padding: 12, fontWeight: 700 }}>{c.name}</td>
-                      <td style={{ padding: 12, color: "#475569" }}>{c.email}</td>
-                      <td style={{ padding: 12, fontWeight: 700 }}>₹{c.aumLakhs.toFixed(1)} L</td>
-                      <td style={{ padding: 12 }}>
-                        <span style={{ background: "#EDE9FE", color: "#5B21B6", padding: "2px 8px", borderRadius: 999, fontSize: 11, fontWeight: 700 }}>
-                          {c.riskTag}
-                        </span>
-                      </td>
-                      <td style={{ padding: 12, color: "#64748B" }}>{c.lastReport}</td>
-                      <td style={{ padding: 12, textAlign: "right" }}>
-                        <button
-                          type="button"
-                          onClick={() => alert(`Opening white-label Portfolio X-Ray for ${c.name}`)}
-                          style={{
-                            padding: "5px 10px",
-                            borderRadius: 8,
-                            border: "1px solid #A78BFA",
-                            background: "#F5F3FF",
-                            color: "#5B21B6",
-                            fontSize: 11,
-                            fontWeight: 700,
-                            cursor: "pointer",
-                          }}
-                        >
-                          Export X-Ray
-                        </button>
+                  {clients.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} style={{ padding: 20, textAlign: "center", color: "#64748B" }}>
+                        {loading ? "Loading clients..." : "No clients added yet. Use the form above to onboard your first client."}
                       </td>
                     </tr>
-                  ))}
+                  ) : (
+                    clients.map((c) => (
+                      <tr key={c.id} style={{ borderTop: "1px solid #F1F5F9" }}>
+                        <td style={{ padding: 12, fontWeight: 700, color: "#6D28D9" }}>{c.client_code || c.id.slice(0, 6)}</td>
+                        <td style={{ padding: 12, fontWeight: 700 }}>{c.full_name}</td>
+                        <td style={{ padding: 12, color: "#475569" }}>{c.email}</td>
+                        <td style={{ padding: 12, fontWeight: 700 }}>₹{Number(c.aum_lakhs || 0).toFixed(1)} L</td>
+                        <td style={{ padding: 12 }}>
+                          <span style={{ background: "#EDE9FE", color: "#5B21B6", padding: "2px 8px", borderRadius: 999, fontSize: 11, fontWeight: 700 }}>
+                            {c.risk_tag}
+                          </span>
+                        </td>
+                        <td style={{ padding: 12, color: "#64748B" }}>{c.last_report_date || "Pending"}</td>
+                        <td style={{ padding: 12, textAlign: "right" }}>
+                          <button
+                            type="button"
+                            onClick={() => alert(`Opening white-label Portfolio X-Ray for ${c.full_name}`)}
+                            style={{
+                              padding: "5px 10px",
+                              borderRadius: 8,
+                              border: "1px solid #A78BFA",
+                              background: "#F5F3FF",
+                              color: "#5B21B6",
+                              fontSize: 11,
+                              fontWeight: 700,
+                              cursor: "pointer",
+                            }}
+                          >
+                            Export X-Ray
+                          </button>
+                        </td>
+                      </tr>
+                    ))
+                  )}
                 </tbody>
               </table>
             </div>
@@ -473,6 +554,7 @@ export default function PartnerDeskPortalPage() {
             </div>
             <button
               type="submit"
+              disabled={savingBrand}
               style={{
                 alignSelf: "flex-start",
                 padding: "10px 18px",
@@ -485,7 +567,7 @@ export default function PartnerDeskPortalPage() {
                 cursor: "pointer",
               }}
             >
-              {brandSaved ? "✓ Settings Saved" : "Save Desk Branding"}
+              {savingBrand ? "Saving..." : brandSaved ? "✓ Settings Saved" : "Save Desk Branding"}
             </button>
           </form>
         )}
