@@ -1249,7 +1249,74 @@ export default function ChaAiTechnologiesWorkstation() {
   };
 
   const enableNativePhonePush = async () => {
-    if (typeof window === "undefined" || !("serviceWorker" in navigator) || !("PushManager" in window)) {
+    if (typeof window === "undefined") return;
+
+    const cap = (window as any).Capacitor;
+    // 1. Native Android APK Path (Firebase FCM via Capacitor)
+    if (cap?.isNativePlatform?.()) {
+      setPushStatus("SUBSCRIBING");
+      setAlertMsg(null);
+      try {
+        const { PushNotifications } = await import("@capacitor/push-notifications");
+
+        // Ensure Android 13+ notification channel matches notification_service.py
+        await PushNotifications.createChannel({
+          id: "cha_ai_max_sound_v2",
+          name: "Cha-AI High Priority Alerts",
+          description: "Institutional CIO & Portfolio Alerts",
+          importance: 5,
+          sound: "default",
+          vibration: true,
+        });
+
+        let permStatus = await PushNotifications.checkPermissions();
+        if (permStatus.receive === "prompt") {
+          permStatus = await PushNotifications.requestPermissions();
+        }
+        if (permStatus.receive !== "granted") {
+          setPushStatus("IDLE");
+          setAlertMsg("Notification permission denied. Enable it in Android App Settings.");
+          return;
+        }
+
+        // Attach listeners once before registering
+        await PushNotifications.removeAllListeners();
+        await PushNotifications.addListener("registration", async (token) => {
+          try {
+            await fetch(`${ENGINE_URL}/push/fcm-register`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                token: token.value,
+                owner_id: activeOwnerId,
+                device_id: getOrCreateDeviceId(),
+              }),
+            });
+            localStorage.setItem("CHA_AI_ANDROID_FCM", token.value);
+            setPushStatus("ACTIVE");
+            setAlertMsg(null);
+            pushLog("FCM_OK :: ANDROID NATIVE PUSH ARMED");
+          } catch (err: any) {
+            setPushStatus("IDLE");
+            setAlertMsg(`FCM Sync Error: ${err.message}`);
+          }
+        });
+
+        await PushNotifications.addListener("registrationError", (err) => {
+          setPushStatus("IDLE");
+          setAlertMsg(`FCM Registration Error: ${JSON.stringify(err)}`);
+        });
+
+        await PushNotifications.register();
+      } catch (e: any) {
+        setPushStatus("IDLE");
+        setAlertMsg(`Native Push Error: ${e?.message || "Check @capacitor/push-notifications"}`);
+      }
+      return;
+    }
+
+    // 2. Web Browser / PWA Fallback (Web Push)
+    if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
       setPushStatus("UNSUPPORTED");
       setAlertMsg("Browser Push not supported here.");
       return;
@@ -1288,7 +1355,6 @@ export default function ChaAiTechnologiesWorkstation() {
       setAlertMsg(`Push Setup Error: ${e.message}`);
     }
   };
-
   const resolveAnyStock = async (rawSymbol: string): Promise<StockRow | null> => {
     const sym = rawSymbol.replace(".NS", "").trim().toUpperCase();
     const existing = allStocks.find((s) => s.symbol === sym);
