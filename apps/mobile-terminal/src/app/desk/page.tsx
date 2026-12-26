@@ -78,12 +78,35 @@ export default function PartnerDeskPortalPage() {
   const [loading, setLoading] = useState<boolean>(true);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
+  // Client Share Buy / Add Form
+  const [buySym, setBuySym] = useState("");
+  const [buyQty, setBuyQty] = useState("");
+  const [buyPrice, setBuyPrice] = useState("");
+  const [buySl, setBuySl] = useState("");
+  const [buyTgt, setBuyTgt] = useState("");
+  const [showBuyForm, setShowBuyForm] = useState(false);
+
+  // Client Share Trim / Partial Sell / Edit Modal
+  const [editPos, setEditPos] = useState<HoldingItem | null>(null);
+  const [trimQty, setTrimQty] = useState("");
+  const [trimPrice, setTrimPrice] = useState("");
+  const [editSl, setEditSl] = useState("");
+  const [editTgt, setEditTgt] = useState("");
+
   // Alerts
   const [alerts, setAlerts] = useState<any[]>([]);
   const [sourceCounts, setSourceCounts] = useState<Record<string, number>>({});
   const [alertSector, setAlertSector] = useState("ALL");
   const [alertSearch, setAlertSearch] = useState("");
   const [aiSummaryMap, setAiSummaryMap] = useState<Record<string, any>>({});
+
+  // Full News & MF Check Modal
+  const [infoModal, setInfoModal] = useState<{
+    type: "NEWS" | "MF_CHECK";
+    symbol: string;
+    loading: boolean;
+    data: any;
+  } | null>(null);
 
   // Institutional
   const [instData, setInstData] = useState<any>(null);
@@ -92,7 +115,7 @@ export default function PartnerDeskPortalPage() {
   const [smCap, setSmCap] = useState("ALL");
   const [smStyle, setSmStyle] = useState("ALL");
   const [smVol, setSmVol] = useState(true);
-  const [mfCategory, setMfCategory] = useState("Mid Cap MFs");
+  const [mfCategory, setMfCategory] = useState("MIDCAP");
   const [smData, setSmData] = useState<any>(null);
   const [smSearchSymbol, setSmSearchSymbol] = useState("");
 
@@ -115,44 +138,55 @@ export default function PartnerDeskPortalPage() {
     }
   }, []);
 
-  const fetchDeskData = useCallback(async (ownerId: string) => {
-    if (!ownerId) return;
-    setLoading(true);
-    try {
-      const [bRes, cRes] = await Promise.all([
-        fetch(`${ENGINE_URL}/desk/branding?desk_owner_id=${encodeURIComponent(ownerId)}`),
-        fetch(`${ENGINE_URL}/desk/clients?desk_owner_id=${encodeURIComponent(ownerId)}`),
-      ]);
-      if (bRes.ok) {
-        const b = (await bRes.json()).branding;
-        if (b) {
-          if (b.desk_name) setDeskName(b.desk_name);
-          if (b.reg_type) setRegType(b.reg_type);
-          setRegNumber(b.reg_number || "");
-          if (b.feature_flags) setFlags({ ...DEFAULT_FLAGS, ...b.feature_flags });
-        }
-      }
-      if (cRes.ok) {
-        const list = (await cRes.json()).clients || [];
-        setClients(list);
-        if (list.length > 0 && !selectedClientId) setSelectedClientId(list[0].id);
-      }
-    } catch (e: any) {
-      setStatusMsg(`Sync error: ${e.message}`);
-    } finally {
-      setLoading(false);
-    }
-  }, [selectedClientId]);
+  const notify = (msg: string) => {
+    setStatusMsg(msg);
+    setTimeout(() => setStatusMsg(null), 3500);
+  };
 
-  const fetchClientHoldings = useCallback(async (clientId: string) => {
-    if (!clientId || !deskOwnerId) return;
-    try {
-      const res = await fetch(
-        `${ENGINE_URL}/desk/clients/${clientId}/holdings?desk_owner_id=${encodeURIComponent(deskOwnerId)}`
-      );
-      if (res.ok) setClientHoldings((await res.json()).holdings || []);
-    } catch {}
-  }, [deskOwnerId]);
+  const fetchDeskData = useCallback(
+    async (ownerId: string) => {
+      if (!ownerId) return;
+      setLoading(true);
+      try {
+        const [bRes, cRes] = await Promise.all([
+          fetch(`${ENGINE_URL}/desk/branding?desk_owner_id=${encodeURIComponent(ownerId)}`),
+          fetch(`${ENGINE_URL}/desk/clients?desk_owner_id=${encodeURIComponent(ownerId)}`),
+        ]);
+        if (bRes.ok) {
+          const b = (await bRes.json()).branding;
+          if (b) {
+            if (b.desk_name) setDeskName(b.desk_name);
+            if (b.reg_type) setRegType(b.reg_type);
+            setRegNumber(b.reg_number || "");
+            if (b.feature_flags) setFlags({ ...DEFAULT_FLAGS, ...b.feature_flags });
+          }
+        }
+        if (cRes.ok) {
+          const list = (await cRes.json()).clients || [];
+          setClients(list);
+          if (list.length > 0 && !selectedClientId) setSelectedClientId(list[0].id);
+        }
+      } catch (e: any) {
+        notify(`Sync error: ${e.message}`);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [selectedClientId]
+  );
+
+  const fetchClientHoldings = useCallback(
+    async (clientId: string) => {
+      if (!clientId || !deskOwnerId) return;
+      try {
+        const res = await fetch(
+          `${ENGINE_URL}/desk/clients/${clientId}/holdings?desk_owner_id=${encodeURIComponent(deskOwnerId)}`
+        );
+        if (res.ok) setClientHoldings((await res.json()).holdings || []);
+      } catch {}
+    },
+    [deskOwnerId]
+  );
 
   const fetchAlerts = useCallback(async () => {
     try {
@@ -178,9 +212,12 @@ export default function PartnerDeskPortalPage() {
 
   const fetchSmartMoney = useCallback(async () => {
     try {
-      const res = await fetch(
-        `${ENGINE_URL}/smart-money/overlap?cap=${encodeURIComponent(smCap)}&style=${encodeURIComponent(smStyle)}&volatility=${smVol}`
-      );
+      const qs = new URLSearchParams({
+        category: smCap,
+        style: smStyle,
+        with_volatility: smVol ? "true" : "false",
+      });
+      const res = await fetch(`${ENGINE_URL}/smart-money/overlap?${qs.toString()}`);
       if (res.ok) setSmData(await res.json());
     } catch {}
   }, [smCap, smStyle, smVol]);
@@ -199,9 +236,121 @@ export default function PartnerDeskPortalPage() {
     if (activeTab === "SMART_MONEY") fetchSmartMoney();
   }, [activeTab, fetchAlerts, fetchInstitutional, fetchSmartMoney, instData]);
 
-  const handleCheckMf = (symbol: string) => {
-    setSmSearchSymbol(symbol.replace(".NS", "").trim().toUpperCase());
-    setActiveTab("SMART_MONEY");
+  // Client Share Actions: Buy / Add, Trim / Partial Sell, Update SL/Target, Full Exit
+  const handleAddClientStock = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedClientId || !buySym.trim() || !buyQty || !buyPrice) return;
+    try {
+      const res = await fetch(
+        `${ENGINE_URL}/desk/clients/${selectedClientId}/holdings?desk_owner_id=${encodeURIComponent(deskOwnerId)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            symbol: buySym.trim().toUpperCase(),
+            quantity: Number(buyQty),
+            avg_buy_price: Number(buyPrice),
+            stop_loss: Number(buySl) || 0,
+            target_price: Number(buyTgt) || 0,
+          }),
+        }
+      );
+      if (res.ok) {
+        notify(`Added ${buyQty} shares of ${buySym.toUpperCase()}.`);
+        setBuySym(""); setBuyQty(""); setBuyPrice(""); setBuySl(""); setBuyTgt("");
+        setShowBuyForm(false);
+        fetchClientHoldings(selectedClientId);
+      } else {
+        notify("Failed to add stock.");
+      }
+    } catch (err: any) {
+      notify(`Error: ${err.message}`);
+    }
+  };
+
+  const handlePartialSell = async () => {
+    if (!editPos || !trimQty || !trimPrice) return;
+    try {
+      const res = await fetch(`${ENGINE_URL}/portfolio/partial-sell/${editPos.id}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sell_qty: Number(trimQty),
+          sell_price: Number(trimPrice),
+          note: `${deskName} Partial Sell`,
+        }),
+      });
+      if (!res.ok) throw new Error(await res.text());
+      notify(`Sold ${trimQty} shares of ${editPos.symbol}`);
+      setEditPos(null);
+      fetchClientHoldings(selectedClientId);
+    } catch (e: any) {
+      notify(`Sell Error: ${e.message}`);
+    }
+  };
+
+  const handleUpdateLevels = async () => {
+    if (!editPos) return;
+    try {
+      const res = await fetch(`${ENGINE_URL}/portfolio/update/${editPos.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          stop_loss: editSl !== "" ? Number(editSl) : undefined,
+          target_price: editTgt !== "" ? Number(editTgt) : undefined,
+        }),
+      });
+      if (!res.ok) throw new Error(await res.text());
+      notify(`Updated SL/Target for ${editPos.symbol}`);
+      setEditPos(null);
+      fetchClientHoldings(selectedClientId);
+    } catch (e: any) {
+      notify(`Update Error: ${e.message}`);
+    }
+  };
+
+  const handleFullExit = async (pos: HoldingItem) => {
+    const exitP = prompt(
+      `Exit price for FULL EXIT of ${pos.symbol} (${pos.quantity} qty):`,
+      String(pos.cmp || pos.avg_buy_price)
+    );
+    if (!exitP) return;
+    try {
+      const res = await fetch(
+        `${ENGINE_URL}/portfolio/close/${pos.id}?exit_price=${Number(exitP)}`,
+        { method: "DELETE" }
+      );
+      if (!res.ok) throw new Error(await res.text());
+      notify(`Exited full position: ${pos.symbol}`);
+      fetchClientHoldings(selectedClientId);
+    } catch (e: any) {
+      notify(`Exit Error: ${e.message}`);
+    }
+  };
+
+  // Alert Actions: Check MF Modal, Full News Modal, AI Summary, Dismiss
+  const openAlertMfCheck = async (symbol: string) => {
+    const clean = symbol.replace(".NS", "").trim().toUpperCase();
+    setInfoModal({ type: "MF_CHECK", symbol: clean, loading: true, data: null });
+    try {
+      const res = await fetch(`${ENGINE_URL}/smart-money/check/${clean}`);
+      const data = await res.json();
+      setInfoModal({ type: "MF_CHECK", symbol: clean, loading: false, data });
+    } catch {
+      setInfoModal({ type: "MF_CHECK", symbol: clean, loading: false, data: { fund_count: 0, funds: [] } });
+    }
+  };
+
+  const openAlertFullNews = async (symbol: string) => {
+    const clean = symbol.replace(".NS", "").trim().toUpperCase();
+    setInfoModal({ type: "NEWS", symbol: clean, loading: true, data: null });
+    try {
+      const res = await fetch(`${ENGINE_URL}/alerts/${clean}/full-news`);
+      const data = await res.json();
+      setInfoModal({ type: "NEWS", symbol: clean, loading: false, data: data.articles || [] });
+    } catch {
+      setInfoModal({ type: "NEWS", symbol: clean, loading: false, data: [] });
+    }
   };
 
   const handleDismissAlert = async (alertId?: string) => {
@@ -275,14 +424,22 @@ export default function PartnerDeskPortalPage() {
     return matchSearch && matchSector;
   });
 
-  const smRows = (smData?.rows || smData?.overlap || smData?.stocks || []).filter((r: any) => {
+  const smRows = (smData?.overlap || []).filter((r: any) => {
     const q = smSearchSymbol.trim().toLowerCase();
-    return (
-      !q ||
-      String(r.symbol || r.stock || "").toLowerCase().includes(q) ||
-      String(r.fund_name || r.schemes || "").toLowerCase().includes(q)
+    if (!q) return true;
+    const symMatch = String(r.symbol || "").toLowerCase().includes(q);
+    const fundMatch = (r.funds || []).some((f: any) =>
+      String(f?.fund_name || "").toLowerCase().includes(q)
     );
+    return symMatch || fundMatch;
   });
+
+  const volTagColor = (tag?: string) => {
+    if (tag === "CALM_COMPOUNDER") return "#059669";
+    if (tag === "MODERATE_SWING") return "#B45309";
+    if (tag === "HIGH_BETA_WILD") return "#E11D48";
+    return "#64748B";
+  };
 
   const visibleTabs: DeskTab[] = (
     [
@@ -295,7 +452,7 @@ export default function PartnerDeskPortalPage() {
 
   return (
     <div style={{ minHeight: "100vh", display: "flex", flexDirection: "column", background: "linear-gradient(180deg, #F5F3FF 0%, #FFFFFF 38%, #F8FAFC 100%)", fontFamily: "'Inter', ui-sans-serif, system-ui, sans-serif", color: "#0F172A" }}>
-      {/* Header (No Branding Tab — Auto-Loaded) */}
+      {/* Header */}
       <header style={{ background: "linear-gradient(135deg, #1E1B4B 0%, #3B0764 48%, #5B21B6 100%)", color: "#FFFFFF", padding: "14px 24px" }}>
         <div style={{ maxWidth: 1320, margin: "0 auto", display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
@@ -339,7 +496,7 @@ export default function PartnerDeskPortalPage() {
           </div>
         )}
 
-        {/* ==================== CLIENTS TAB (SUPER ADMIN LAYOUT) ==================== */}
+        {/* ==================== CLIENTS TAB ==================== */}
         {activeTab === "CLIENTS" && flags.clients && (
           <section style={{ display: "flex", flexDirection: "column", gap: 14 }}>
             <div style={{ background: "#FFFFFF", border: "1px solid #E2E8F0", borderRadius: 14, padding: 14, display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center" }}>
@@ -361,7 +518,7 @@ export default function PartnerDeskPortalPage() {
             </div>
 
             <div style={{ display: "grid", gridTemplateColumns: "240px 1fr", gap: 16, alignItems: "start" }}>
-              {/* Left Sidebar: Client Reports + Select Client */}
+              {/* Left Sidebar */}
               <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
                 <div style={{ background: "#FFFFFF", border: "1px solid #E2E8F0", borderRadius: 14, padding: 12 }}>
                   <div style={{ fontSize: 10.5, fontWeight: 800, color: "#6D28D9", marginBottom: 8, textTransform: "uppercase" }}>Client Reports</div>
@@ -409,7 +566,7 @@ export default function PartnerDeskPortalPage() {
                 </div>
               </div>
 
-              {/* Right Content: Overview + Stock-wise P&L */}
+              {/* Right Content */}
               <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
                 <div style={{ background: "#FFFFFF", border: "1px solid #E2E8F0", borderRadius: 14, padding: 16, overflowX: "auto" }}>
                   <div style={{ fontSize: 11, fontWeight: 800, color: "#4C1D95", marginBottom: 10, textTransform: "uppercase" }}>
@@ -444,9 +601,32 @@ export default function PartnerDeskPortalPage() {
 
                 {selectedClient && (
                   <div style={{ background: "#FFFFFF", border: "1px solid #E2E8F0", borderRadius: 14, padding: 16, overflowX: "auto" }}>
-                    <div style={{ fontSize: 11, fontWeight: 800, color: "#4C1D95", marginBottom: 10, textTransform: "uppercase" }}>
-                      Stock-Wise P&amp;L, Shares &amp; Rate — {selectedClient.full_name}
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 12 }}>
+                      <div style={{ fontSize: 11, fontWeight: 800, color: "#4C1D95", textTransform: "uppercase" }}>
+                        Stock-Wise P&amp;L, Shares &amp; Rate — {selectedClient.full_name}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowBuyForm((v) => !v)}
+                        style={{ padding: "6px 12px", borderRadius: 8, border: "none", background: "linear-gradient(135deg, #4C1D95, #7C3AED)", color: "#FFFFFF", fontSize: 11.5, fontWeight: 700, cursor: "pointer" }}
+                      >
+                        {showBuyForm ? "Cancel" : "+ Buy / Add Share"}
+                      </button>
                     </div>
+
+                    {showBuyForm && (
+                      <form onSubmit={handleAddClientStock} style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(110px, 1fr))", gap: 8, marginBottom: 14, background: "#F5F3FF", padding: 12, borderRadius: 10, border: "1px solid #C4B5FD" }}>
+                        <input required placeholder="Symbol (e.g. TCS)" value={buySym} onChange={(e) => setBuySym(e.target.value.toUpperCase())} style={{ padding: 7, borderRadius: 8, border: "1px solid #CBD5E1", fontSize: 12 }} />
+                        <input required type="number" placeholder="Qty" value={buyQty} onChange={(e) => setBuyQty(e.target.value)} style={{ padding: 7, borderRadius: 8, border: "1px solid #CBD5E1", fontSize: 12 }} />
+                        <input required type="number" step="0.01" placeholder="Buy Price ₹" value={buyPrice} onChange={(e) => setBuyPrice(e.target.value)} style={{ padding: 7, borderRadius: 8, border: "1px solid #CBD5E1", fontSize: 12 }} />
+                        <input type="number" step="0.01" placeholder="SL ₹" value={buySl} onChange={(e) => setBuySl(e.target.value)} style={{ padding: 7, borderRadius: 8, border: "1px solid #CBD5E1", fontSize: 12 }} />
+                        <input type="number" step="0.01" placeholder="Target ₹" value={buyTgt} onChange={(e) => setBuyTgt(e.target.value)} style={{ padding: 7, borderRadius: 8, border: "1px solid #CBD5E1", fontSize: 12 }} />
+                        <button type="submit" style={{ padding: 7, borderRadius: 8, border: "none", background: "#059669", color: "#FFFFFF", fontSize: 12, fontWeight: 700, cursor: "pointer" }}>
+                          Save Buy
+                        </button>
+                      </form>
+                    )}
+
                     <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5 }}>
                       <thead>
                         <tr style={{ color: "#64748B", borderBottom: "1px solid #E2E8F0", textAlign: "right" }}>
@@ -454,11 +634,13 @@ export default function PartnerDeskPortalPage() {
                           <th style={{ padding: 8 }}>Shares (Qty)</th>
                           <th style={{ padding: 8 }}>Avg Rate</th>
                           <th style={{ padding: 8 }}>Invested</th>
+                          <th style={{ padding: 8 }}>SL / Target</th>
+                          <th style={{ padding: 8 }}>Actions</th>
                         </tr>
                       </thead>
                       <tbody>
                         {clientHoldings.length === 0 ? (
-                          <tr><td colSpan={4} style={{ padding: 16, textAlign: "center", color: "#64748B" }}>No holdings logged for this client.</td></tr>
+                          <tr><td colSpan={6} style={{ padding: 16, textAlign: "center", color: "#64748B" }}>No holdings logged for this client. Click &quot;+ Buy / Add Share&quot; above.</td></tr>
                         ) : (
                           clientHoldings.map((h) => (
                             <tr key={h.id} style={{ borderBottom: "1px solid #F1F5F9", textAlign: "right" }}>
@@ -466,6 +648,29 @@ export default function PartnerDeskPortalPage() {
                               <td style={{ padding: 8 }}>{h.quantity}</td>
                               <td style={{ padding: 8 }}>₹{Number(h.avg_buy_price).toFixed(2)}</td>
                               <td style={{ padding: 8, fontWeight: 700 }}>₹{(h.quantity * h.avg_buy_price).toLocaleString("en-IN")}</td>
+                              <td style={{ padding: 8, fontSize: 11.5, color: "#64748B" }}>₹{h.stop_loss || 0} / ₹{h.target_price || 0}</td>
+                              <td style={{ padding: 8, whiteSpace: "nowrap" }}>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditPos(h);
+                                    setTrimQty("");
+                                    setTrimPrice(String(h.cmp || h.avg_buy_price || ""));
+                                    setEditSl(String(h.stop_loss || ""));
+                                    setEditTgt(String(h.target_price || ""));
+                                  }}
+                                  style={{ padding: "4px 9px", borderRadius: 6, border: "1px solid #FCD34D", background: "#FFFBEB", color: "#B45309", fontSize: 11, fontWeight: 700, cursor: "pointer" }}
+                                >
+                                  Trim / Edit
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleFullExit(h)}
+                                  style={{ padding: "4px 9px", borderRadius: 6, border: "1px solid #FECDD3", background: "#FFF1F2", color: "#BE123C", fontSize: 11, fontWeight: 700, cursor: "pointer", marginLeft: 5 }}
+                                >
+                                  Exit
+                                </button>
+                              </td>
                             </tr>
                           ))
                         )}
@@ -478,7 +683,7 @@ export default function PartnerDeskPortalPage() {
           </section>
         )}
 
-        {/* ==================== ALERTS TAB (WITH CHECK MF PER LINE) ==================== */}
+        {/* ==================== ALERTS TAB ==================== */}
         {activeTab === "ALERTS" && flags.alerts && (
           <section style={{ display: "flex", flexDirection: "column", gap: 12 }}>
             <div style={{ background: "#FFFFFF", border: "1px solid #DDD6FE", borderRadius: 14, padding: 12, display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
@@ -515,12 +720,19 @@ export default function PartnerDeskPortalPage() {
                     <strong style={{ color: "#5B21B6", fontSize: 14.5 }}>{a.symbol} • {a.verdict}</strong>
                     <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                       {flags.check_mf && (
-                        <button type="button" onClick={() => handleCheckMf(a.symbol)} style={{ padding: "5px 10px", borderRadius: 8, border: "1px solid #7C3AED", background: "#EDE9FE", color: "#4C1D95", fontSize: 11, fontWeight: 700, cursor: "pointer" }}>
+                        <button type="button" onClick={() => openAlertMfCheck(a.symbol)} style={{ padding: "5px 10px", borderRadius: 8, border: "1px solid #7C3AED", background: "#EDE9FE", color: "#4C1D95", fontSize: 11, fontWeight: 700, cursor: "pointer" }}>
                           Check MF
                         </button>
                       )}
-                      <button type="button" onClick={() => handleAiSummary(a)} style={{ padding: "5px 10px", borderRadius: 8, border: "1px solid #A78BFA", background: "#F5F3FF", color: "#5B21B6", fontSize: 11, fontWeight: 700, cursor: "pointer" }}>AI Summary</button>
-                      <button type="button" onClick={() => handleDismissAlert(a.id)} style={{ padding: "5px 10px", borderRadius: 8, border: "1px solid #FECDD3", background: "#FFF1F2", color: "#BE123C", fontSize: 11, fontWeight: 700, cursor: "pointer" }}>Dismiss</button>
+                      <button type="button" onClick={() => handleAiSummary(a)} style={{ padding: "5px 10px", borderRadius: 8, border: "1px solid #A78BFA", background: "#F5F3FF", color: "#5B21B6", fontSize: 11, fontWeight: 700, cursor: "pointer" }}>
+                        AI Summary
+                      </button>
+                      <button type="button" onClick={() => openAlertFullNews(a.symbol)} style={{ padding: "5px 10px", borderRadius: 8, border: "1px solid #CBD5E1", background: "#FFFFFF", color: "#334155", fontSize: 11, fontWeight: 700, cursor: "pointer" }}>
+                        Full News
+                      </button>
+                      <button type="button" onClick={() => handleDismissAlert(a.id)} style={{ padding: "5px 10px", borderRadius: 8, border: "1px solid #FECDD3", background: "#FFF1F2", color: "#BE123C", fontSize: 11, fontWeight: 700, cursor: "pointer" }}>
+                        Dismiss
+                      </button>
                     </div>
                   </div>
                   <div style={{ fontSize: 12.5, color: "#334155", whiteSpace: "pre-line" }}>{a.catalyst_thesis}</div>
@@ -535,27 +747,59 @@ export default function PartnerDeskPortalPage() {
           </section>
         )}
 
-        {/* ==================== INSTITUTIONAL TAB ==================== */}
+        {/* ==================== INSTITUTIONAL TAB (WITH SECTOR ROTATION) ==================== */}
         {activeTab === "INSTITUTIONAL" && flags.institutional && (
           <section style={{ display: "flex", flexDirection: "column", gap: 14 }}>
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 12 }}>
               <div style={{ background: "#FFFFFF", border: "1px solid #E2E8F0", borderRadius: 14, padding: 16 }}>
                 <div style={{ fontSize: 10.5, fontWeight: 700, color: "#6D28D9" }}>INDIA VIX</div>
-                <div style={{ fontSize: 22, fontWeight: 800 }}>{instData?.india_vix?.value ?? "--"}</div>
+                <div style={{ fontSize: 22, fontWeight: 800, marginTop: 4 }}>{instData?.india_vix?.value ?? "--"}</div>
+                <div style={{ fontSize: 11, color: "#64748B" }}>{instData?.india_vix?.regime ?? "NORMAL"}</div>
               </div>
               <div style={{ background: "#FFFFFF", border: "1px solid #E2E8F0", borderRadius: 14, padding: 16 }}>
                 <div style={{ fontSize: 10.5, fontWeight: 700, color: "#6D28D9" }}>FII NET CASH</div>
-                <div style={{ fontSize: 22, fontWeight: 800, color: (instData?.fii_dii?.fii_net_cr ?? 0) >= 0 ? "#059669" : "#E11D48" }}>₹{instData?.fii_dii?.fii_net_cr ?? 0} Cr</div>
+                <div style={{ fontSize: 22, fontWeight: 800, color: (instData?.fii_dii?.fii_net_cr ?? 0) >= 0 ? "#059669" : "#E11D48", marginTop: 4 }}>₹{instData?.fii_dii?.fii_net_cr ?? 0} Cr</div>
               </div>
               <div style={{ background: "#FFFFFF", border: "1px solid #E2E8F0", borderRadius: 14, padding: 16 }}>
                 <div style={{ fontSize: 10.5, fontWeight: 700, color: "#6D28D9" }}>DII NET CASH</div>
-                <div style={{ fontSize: 22, fontWeight: 800, color: (instData?.fii_dii?.dii_net_cr ?? 0) >= 0 ? "#059669" : "#E11D48" }}>₹{instData?.fii_dii?.dii_net_cr ?? 0} Cr</div>
+                <div style={{ fontSize: 22, fontWeight: 800, color: (instData?.fii_dii?.dii_net_cr ?? 0) >= 0 ? "#059669" : "#E11D48", marginTop: 4 }}>₹{instData?.fii_dii?.dii_net_cr ?? 0} Cr</div>
               </div>
+            </div>
+
+            <div style={{ background: "#FFFFFF", border: "1px solid #E2E8F0", borderRadius: 14, padding: 16, overflowX: "auto" }}>
+              <div style={{ fontSize: 11, fontWeight: 800, color: "#4C1D95", marginBottom: 10, textTransform: "uppercase" }}>
+                NSE Sector Rotation Matrix (% Returns)
+              </div>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5 }}>
+                <thead>
+                  <tr style={{ background: "#F5F3FF", color: "#4C1D95" }}>
+                    <th style={{ padding: 10, textAlign: "left" }}>Sector</th>
+                    {["1D", "1W", "1M", "3M", "6M", "1Y", "3Y"].map((tf) => (
+                      <th key={tf} style={{ padding: 10, textAlign: "right" }}>{tf}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {(instData?.sector_matrix || []).map((row: any) => (
+                    <tr key={row.sector} style={{ borderTop: "1px solid #F1F5F9" }}>
+                      <td style={{ padding: 10, fontWeight: 700, color: "#5B21B6" }}>{row.sector}</td>
+                      {["1D", "1W", "1M", "3M", "6M", "1Y", "3Y"].map((tf) => {
+                        const val = Number(row[tf] ?? 0);
+                        return (
+                          <td key={tf} style={{ padding: 10, textAlign: "right", fontWeight: 700, color: val >= 0 ? "#059669" : "#E11D48" }}>
+                            {val >= 0 ? `+${val}%` : `${val}%`}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           </section>
         )}
 
-        {/* ==================== SMART MONEY TAB (COUNTS + DIRECT FUNDS TABLE) ==================== */}
+        {/* ==================== SMART MONEY TAB (EXACT SUPER ADMIN VIEW) ==================== */}
         {activeTab === "SMART_MONEY" && flags.smart_money && (
           <section style={{ display: "flex", flexDirection: "column", gap: 14 }}>
             <div style={{ background: "#FFFFFF", border: "1px solid #E2E8F0", borderRadius: 16, padding: 18, display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
@@ -584,59 +828,64 @@ export default function PartnerDeskPortalPage() {
 
             <div style={{ background: "#FFFFFF", border: "1px solid #E2E8F0", borderRadius: 16, padding: 18 }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 14 }}>
-                <div style={{ fontSize: 13, fontWeight: 800, color: "#5B21B6", textTransform: "uppercase" }}>MF Category Explorer</div>
-                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                  <input
-                    value={smSearchSymbol}
-                    onChange={(e) => setSmSearchSymbol(e.target.value)}
-                    placeholder="Filter stock or fund name..."
-                    style={{ padding: "7px 12px", borderRadius: 10, border: "1px solid #CBD5E1", fontSize: 12.5 }}
-                  />
-                  <select value={mfCategory} onChange={(e) => setMfCategory(e.target.value)} style={{ padding: "8px 12px", borderRadius: 10, border: "1px solid #CBD5E1", fontSize: 12.5 }}>
-                    <option value="Mid Cap MFs">Mid Cap MFs</option>
-                    <option value="Small Cap MFs">Small Cap MFs</option>
-                    <option value="Flexi Cap MFs">Flexi Cap MFs</option>
-                  </select>
-                </div>
+                <input
+                  value={smSearchSymbol}
+                  onChange={(e) => setSmSearchSymbol(e.target.value)}
+                  placeholder="Search stock or fund..."
+                  style={{ flex: "1 1 220px", maxWidth: 320, padding: "8px 12px", borderRadius: 10, border: "1px solid #CBD5E1", fontSize: 12.5 }}
+                />
+                <span style={{ fontSize: 12, fontWeight: 700, color: "#64748B" }}>
+                  {smRows.length} / {(smData?.overlap || []).length}
+                </span>
               </div>
 
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: 12, marginBottom: 16 }}>
-                {[
-                  ["Unique Stocks", smData?.summary?.unique_stocks ?? 591, "#5B21B6"],
-                  ["Mid-Cap MFs", smData?.summary?.midcap_count ?? 216, "#059669"],
-                  ["Small-Cap MFs", smData?.summary?.smallcap_count ?? 477, "#C2410C"],
-                  ["Both Mid & Small", smData?.summary?.overlap_count ?? 102, "#0F172A"],
-                ].map(([lbl, num, clr]) => (
-                  <div key={String(lbl)} style={{ border: "1px solid #E2E8F0", borderRadius: 12, padding: 14 }}>
-                    <div style={{ fontSize: 10.5, fontWeight: 700, color: "#64748B", textTransform: "uppercase" }}>{lbl}</div>
-                    <div style={{ fontSize: 24, fontWeight: 800, color: String(clr), marginTop: 4 }}>{num}</div>
-                  </div>
-                ))}
-              </div>
-
-              {/* Direct Funds / Overlapping Stocks Table */}
               <div style={{ overflowX: "auto" }}>
                 <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5 }}>
                   <thead>
-                    <tr style={{ background: "#F5F3FF", color: "#4C1D95", textAlign: "left" }}>
-                      <th style={{ padding: 10 }}>Stock / Ticker</th>
-                      <th style={{ padding: 10 }}>Mutual Funds Holding</th>
-                      <th style={{ padding: 10 }}>Category / Style</th>
-                      <th style={{ padding: 10, textAlign: "right" }}>MF Count</th>
+                    <tr style={{ background: "#F5F3FF", color: "#4C1D95" }}>
+                      <th style={{ padding: 10, textAlign: "left" }}>Symbol</th>
+                      <th style={{ padding: 10, textAlign: "right" }}>Funds</th>
+                      <th style={{ padding: 10, textAlign: "right" }}>G / M / V</th>
+                      <th style={{ padding: 10, textAlign: "right" }}>Avg Wt %</th>
+                      <th style={{ padding: 10, textAlign: "left" }}>Conviction</th>
+                      <th style={{ padding: 10, textAlign: "right" }}>ATR %</th>
+                      <th style={{ padding: 10, textAlign: "left" }}>Vol Tag</th>
+                      <th style={{ padding: 10, textAlign: "center" }}>Check</th>
                     </tr>
                   </thead>
                   <tbody>
                     {smRows.length === 0 ? (
-                      <tr><td colSpan={4} style={{ padding: 16, textAlign: "center", color: "#64748B" }}>No matching funds found for current filter.</td></tr>
+                      <tr><td colSpan={8} style={{ padding: 18, textAlign: "center", color: "#64748B" }}>No matching stocks found.</td></tr>
                     ) : (
-                      smRows.slice(0, 50).map((row: any, i: number) => (
-                        <tr key={row.symbol || i} style={{ borderTop: "1px solid #F1F5F9" }}>
-                          <td style={{ padding: 10, fontWeight: 700, color: "#5B21B6" }}>{row.symbol || row.stock}</td>
-                          <td style={{ padding: 10, color: "#334155" }}>{Array.isArray(row.funds) ? row.funds.join(", ") : row.fund_name || row.schemes || "—"}</td>
-                          <td style={{ padding: 10 }}>{row.cap || row.category || mfCategory} • {row.style || smStyle}</td>
-                          <td style={{ padding: 10, textAlign: "right", fontWeight: 700 }}>{row.fund_count ?? row.count ?? 1}</td>
-                        </tr>
-                      ))
+                      smRows.map((row: any) => {
+                        const v = row.volatility || {};
+                        return (
+                          <tr key={row.symbol} style={{ borderTop: "1px solid #F1F5F9" }}>
+                            <td style={{ padding: 10, fontWeight: 700, color: "#5B21B6" }}>{row.symbol}</td>
+                            <td style={{ padding: 10, textAlign: "right", fontWeight: 700 }}>{row.fund_count}</td>
+                            <td style={{ padding: 10, textAlign: "right" }}>
+                              <span style={{ color: "#059669", fontWeight: 700 }}>{row.growth_count}</span>
+                              {" / "}
+                              <span style={{ color: "#5B21B6", fontWeight: 700 }}>{row.momentum_count}</span>
+                              {" / "}
+                              <span style={{ color: "#B45309", fontWeight: 700 }}>{row.value_count}</span>
+                            </td>
+                            <td style={{ padding: 10, textAlign: "right" }}>{row.avg_weight_pct}%</td>
+                            <td style={{ padding: 10, fontWeight: 700, fontSize: 11 }}>{row.conviction_badge}</td>
+                            <td style={{ padding: 10, textAlign: "right" }}>{v.atr_pct_14d != null ? `${v.atr_pct_14d}%` : "—"}</td>
+                            <td style={{ padding: 10, fontWeight: 700, fontSize: 11, color: volTagColor(v.vol_tag) }}>{v.vol_tag || "—"}</td>
+                            <td style={{ padding: 10, textAlign: "center" }}>
+                              <button
+                                type="button"
+                                onClick={() => openAlertMfCheck(row.symbol)}
+                                style={{ padding: "4px 10px", borderRadius: 999, border: "1px solid #CBD5E1", background: "#FFFFFF", color: "#0F172A", fontSize: 11, fontWeight: 700, cursor: "pointer" }}
+                              >
+                                Details
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })
                     )}
                   </tbody>
                 </table>
@@ -645,6 +894,100 @@ export default function PartnerDeskPortalPage() {
           </section>
         )}
       </main>
+
+      {/* MODAL 1: Trim / Partial Sell / Edit SL & Target */}
+      {editPos && (
+        <div onClick={() => setEditPos(null)} style={{ position: "fixed", inset: 0, zIndex: 70, background: "rgba(15,23,42,0.7)", display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}>
+          <div onClick={(e) => e.stopPropagation()} style={{ width: "100%", maxWidth: 460, background: "#FFFFFF", borderRadius: 16, padding: 20 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
+              <strong style={{ fontSize: 15, color: "#1E1B4B" }}>Manage {editPos.symbol} ({editPos.quantity} qty)</strong>
+              <button onClick={() => setEditPos(null)} style={{ border: "none", background: "none", fontSize: 16, cursor: "pointer" }}>✕</button>
+            </div>
+            <div style={{ borderTop: "1px solid #E2E8F0", paddingTop: 12, marginBottom: 14 }}>
+              <div style={{ fontSize: 11, fontWeight: 800, color: "#B45309", marginBottom: 8, textTransform: "uppercase" }}>Partial Sell / Trim</div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 10 }}>
+                <input type="number" placeholder="Qty to sell" value={trimQty} onChange={(e) => setTrimQty(e.target.value)} style={{ padding: 8, borderRadius: 8, border: "1px solid #CBD5E1" }} />
+                <input type="number" step="0.01" placeholder="Sell price ₹" value={trimPrice} onChange={(e) => setTrimPrice(e.target.value)} style={{ padding: 8, borderRadius: 8, border: "1px solid #CBD5E1" }} />
+              </div>
+              <button onClick={handlePartialSell} style={{ width: "100%", padding: 9, borderRadius: 8, border: "1px solid #FCD34D", background: "#FFFBEB", color: "#B45309", fontWeight: 700, cursor: "pointer" }}>
+                Execute Trim / Partial Sell
+              </button>
+            </div>
+            <div style={{ borderTop: "1px solid #E2E8F0", paddingTop: 12 }}>
+              <div style={{ fontSize: 11, fontWeight: 800, color: "#5B21B6", marginBottom: 8, textTransform: "uppercase" }}>Update SL / Target</div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 10 }}>
+                <input type="number" step="0.01" placeholder="Stop Loss ₹" value={editSl} onChange={(e) => setEditSl(e.target.value)} style={{ padding: 8, borderRadius: 8, border: "1px solid #CBD5E1" }} />
+                <input type="number" step="0.01" placeholder="Target ₹" value={editTgt} onChange={(e) => setEditTgt(e.target.value)} style={{ padding: 8, borderRadius: 8, border: "1px solid #CBD5E1" }} />
+              </div>
+              <button onClick={handleUpdateLevels} style={{ width: "100%", padding: 9, borderRadius: 8, border: "none", background: "linear-gradient(135deg, #4C1D95, #7C3AED)", color: "#FFFFFF", fontWeight: 700, cursor: "pointer" }}>
+                Save SL / Target
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 2: Smart Money MF Overlap Details & Full News */}
+      {infoModal && (
+        <div onClick={() => setInfoModal(null)} style={{ position: "fixed", inset: 0, zIndex: 70, background: "rgba(15,23,42,0.7)", display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}>
+          <div onClick={(e) => e.stopPropagation()} style={{ width: "100%", maxWidth: 560, maxHeight: "82vh", overflowY: "auto", background: "#FFFFFF", borderRadius: 16, padding: 20 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", borderBottom: "1px solid #E2E8F0", paddingBottom: 10, marginBottom: 12 }}>
+              <strong style={{ fontSize: 15, color: "#1E1B4B" }}>
+                {infoModal.symbol} — {infoModal.type === "MF_CHECK" ? "Smart Money MF Overlap" : "Full News Feed"}
+              </strong>
+              <button onClick={() => setInfoModal(null)} style={{ border: "none", background: "none", fontSize: 16, cursor: "pointer" }}>✕</button>
+            </div>
+            {infoModal.loading ? (
+              <div style={{ textAlign: "center", padding: "24px 0", color: "#64748B" }}>Loading...</div>
+            ) : infoModal.type === "MF_CHECK" ? (
+              <div>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 8, marginBottom: 14 }}>
+                  {[
+                    ["Funds", infoModal.data?.fund_count ?? 0, "#0F172A"],
+                    ["Growth", infoModal.data?.growth_count ?? 0, "#059669"],
+                    ["Momentum", infoModal.data?.momentum_count ?? 0, "#5B21B6"],
+                    ["Value", infoModal.data?.value_count ?? 0, "#B45309"],
+                  ].map(([lbl, num, clr]) => (
+                    <div key={String(lbl)} style={{ border: "1px solid #E2E8F0", borderRadius: 10, padding: 10 }}>
+                      <div style={{ fontSize: 10, fontWeight: 700, color: "#6D28D9", textTransform: "uppercase" }}>{lbl}</div>
+                      <div style={{ fontSize: 20, fontWeight: 800, color: String(clr) }}>{num}</div>
+                    </div>
+                  ))}
+                </div>
+                {(infoModal.data?.funds || []).length > 0 && (
+                  <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5 }}>
+                    <thead>
+                      <tr style={{ background: "#F5F3FF", color: "#4C1D95", textAlign: "left" }}>
+                        <th style={{ padding: 8 }}>Fund Name</th>
+                        <th style={{ padding: 8 }}>Style</th>
+                        <th style={{ padding: 8, textAlign: "right" }}>Wt %</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {infoModal.data.funds.map((f: any, i: number) => (
+                        <tr key={i} style={{ borderTop: "1px solid #F1F5F9" }}>
+                          <td style={{ padding: 8, fontWeight: 700 }}>{f.fund_name}</td>
+                          <td style={{ padding: 8 }}>{f.style}</td>
+                          <td style={{ padding: 8, textAlign: "right" }}>{f.weight_pct}%</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            ) : (
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                {(infoModal.data || []).map((art: any, idx: number) => (
+                  <a key={idx} href={art.link} target="_blank" rel="noreferrer" style={{ textDecoration: "none", color: "#0F172A", border: "1px solid #E2E8F0", borderRadius: 10, padding: 10, background: "#F8FAFC" }}>
+                    <div style={{ color: "#4C1D95", fontWeight: 700, fontSize: 12.5 }}>{art.title}</div>
+                    <div style={{ color: "#64748B", fontSize: 10.5, marginTop: 3 }}>{art.published}</div>
+                  </a>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       <GlobalFooter theme="light" />
     </div>
