@@ -3503,3 +3503,5 @@ from smart_money import router as smart_money_router, init_smart_money_deps
 
 init_smart_money_deps(sb_request_fn=_sb_request)
 app.include_router(smart_money_router)
+from desk_router import router as desk_router
+app.include_router(desk_router)
