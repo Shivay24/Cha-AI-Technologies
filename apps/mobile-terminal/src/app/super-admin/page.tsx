@@ -3,7 +3,7 @@
 import React, { useState, useEffect, useCallback } from "react";
 import { generateStatementPdf } from "@/lib/generateStatementPdf";
 import GlobalFooter from "@/components/GlobalFooter";
-
+import { SuperAdminTier2Tab } from "@/components/SuperAdminTier2Tab";
 const ENGINE_URL =
   process.env.NEXT_PUBLIC_QUANT_ENGINE_URL || "https://cha-ai-technologies.onrender.com";
 
@@ -21,6 +21,7 @@ type AdminTab =
   | "COMPLIANCE"
   | "HEALTH"
   | "SECURITY"
+  | "TIER2"
   | "SYSTEM";
 
 type ClientSubTab =
@@ -1141,6 +1142,7 @@ export default function SuperAdminPortal() {
               ["COMPLIANCE", "Compliance"],
               ["HEALTH", "Health Check"],
               ["SECURITY", "Security"],
+              ["TIER2", "Tier-2"],
               ["SYSTEM", "System"],
             ] as [AdminTab, string][]
           ).map(([id, label]) => (
@@ -2170,6 +2172,9 @@ export default function SuperAdminPortal() {
             </div>
           </div>
         )}
+
+        {/* [TIER-2] MFD / PARTNER DESKS & FEATURE GATES */}
+        {tab === "TIER2" && <SuperAdminTier2Tab />}
 
         {/* [S5] SYSTEM */}
         {tab === "SYSTEM" && (
