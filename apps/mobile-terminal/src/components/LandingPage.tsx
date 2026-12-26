@@ -44,7 +44,7 @@ export default function LandingPage({ onOpenLogin }: LandingPageProps) {
             <a href="/products" style={{ color: "#ede9fe", textDecoration: "none" }}>Products</a>
             <a href="/pricing" style={{ color: "#ede9fe", textDecoration: "none" }}>Pricing</a>
             <a href="/market-insights" style={{ color: "#ede9fe", textDecoration: "none" }}>Insights</a>
-            <a href="/learn/nism-pms" style={{ color: "#ede9fe", textDecoration: "none" }}>NISM Hub</a>
+            <a href="/nism-pms" style={{ color: "#ede9fe", textDecoration: "none" }}>NISM Hub</a>
             <a href="/compliance" style={{ color: "#ede9fe", textDecoration: "none" }}>Compliance</a>
             <a href="/contact" style={{ color: "#ede9fe", textDecoration: "none" }}>Contact</a>
           </nav>
