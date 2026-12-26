@@ -19,6 +19,15 @@ interface DeskClient {
   last_report_date?: string | null;
 }
 
+interface HoldingItem {
+  id: string;
+  symbol: string;
+  quantity: number;
+  avg_buy_price: number;
+  stop_loss?: number;
+  target_price?: number;
+}
+
 export default function PartnerDeskPortalPage() {
   const [activeTab, setActiveTab] = useState<DeskTab>("CLIENTS");
   const [deskOwnerId, setDeskOwnerId] = useState<string>("");
@@ -33,6 +42,17 @@ export default function PartnerDeskPortalPage() {
   const [cRisk, setCRisk] = useState<DeskClient["risk_tag"]>("Moderate");
   const [addingClient, setAddingClient] = useState(false);
 
+  // Client Holdings Editor Modal
+  const [managingClient, setManagingClient] = useState<DeskClient | null>(null);
+  const [clientHoldings, setClientHoldings] = useState<HoldingItem[]>([]);
+  const [holdingsLoading, setHoldingsLoading] = useState(false);
+  const [hSymbol, setHSymbol] = useState("");
+  const [hQty, setHQty] = useState("");
+  const [hPrice, setHPrice] = useState("");
+  const [hSl, setHSl] = useState("");
+  const [hTgt, setHTgt] = useState("");
+  const [editingHoldingId, setEditingHoldingId] = useState<string | null>(null);
+
   // Branding
   const [deskName, setDeskName] = useState("Partner Research Desk");
   const [regType, setRegType] = useState<"MFD" | "RIA" | "RA" | "PMS">("MFD");
@@ -40,11 +60,14 @@ export default function PartnerDeskPortalPage() {
   const [savingBrand, setSavingBrand] = useState(false);
   const [brandSaved, setBrandSaved] = useState(false);
 
-  // Alerts tab (Sources + Sector + Search)
+  // Alerts tab
   const [alerts, setAlerts] = useState<any[]>([]);
   const [sourceCounts, setSourceCounts] = useState<Record<string, number>>({});
   const [alertSector, setAlertSector] = useState<string>("ALL");
   const [alertSearch, setAlertSearch] = useState<string>("");
+  const [aiSummaryMap, setAiSummaryMap] = useState<Record<string, any>>({});
+  const [newsModalData, setNewsModalData] = useState<{ symbol: string; articles: any[] } | null>(null);
+  const [alertLoadingKey, setAlertLoadingKey] = useState<string>("");
 
   // Institutional tab
   const [instData, setInstData] = useState<any>(null);
@@ -149,6 +172,7 @@ export default function PartnerDeskPortalPage() {
     if (activeTab === "SMART_MONEY") fetchSmartMoney();
   }, [activeTab, fetchAlerts, fetchInstitutional, fetchSmartMoney, instData]);
 
+  // Client CRUD
   const handleAddClient = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!cName.trim() || !cEmail.trim()) return;
@@ -184,9 +208,7 @@ export default function PartnerDeskPortalPage() {
         `${ENGINE_URL}/desk/clients/${c.id}/status?desk_owner_id=${encodeURIComponent(deskOwnerId)}&is_active=${nextState}`,
         { method: "PATCH" }
       );
-      if (res.ok) {
-        setClients((prev) => prev.map((x) => (x.id === c.id ? { ...x, is_active: nextState } : x)));
-      }
+      if (res.ok) setClients((prev) => prev.map((x) => (x.id === c.id ? { ...x, is_active: nextState } : x)));
     } catch {}
   };
 
@@ -196,12 +218,108 @@ export default function PartnerDeskPortalPage() {
         `${ENGINE_URL}/desk/clients/${c.id}/unbind-device?desk_owner_id=${encodeURIComponent(deskOwnerId)}`,
         { method: "POST" }
       );
+      if (res.ok) setStatusMsg(`Device unbound for ${c.full_name}. They must log in again.`);
+    } catch {}
+  };
+
+  // Client Holdings Editor
+  const openHoldingsModal = async (c: DeskClient) => {
+    setManagingClient(c);
+    setEditingHoldingId(null);
+    setHSymbol(""); setHQty(""); setHPrice(""); setHSl(""); setHTgt("");
+    setHoldingsLoading(true);
+    try {
+      const res = await fetch(`${ENGINE_URL}/desk/clients/${c.id}/holdings?desk_owner_id=${encodeURIComponent(deskOwnerId)}`);
       if (res.ok) {
-        setStatusMsg(`Device unbound for ${c.full_name}. They must log in again.`);
+        const d = await res.json();
+        setClientHoldings(Array.isArray(d.holdings) ? d.holdings : []);
+      } else {
+        setClientHoldings([]);
+      }
+    } catch {
+      setClientHoldings([]);
+    } finally {
+      setHoldingsLoading(false);
+    }
+  };
+
+  const handleSaveHolding = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!managingClient || !hSymbol.trim() || !hQty || !hPrice) return;
+    const body = {
+      symbol: hSymbol.trim().toUpperCase(),
+      quantity: Number(hQty),
+      avg_buy_price: Number(hPrice),
+      stop_loss: Number(hSl) || 0,
+      target_price: Number(hTgt) || 0,
+    };
+    try {
+      const url = editingHoldingId
+        ? `${ENGINE_URL}/desk/clients/${managingClient.id}/holdings/${editingHoldingId}?desk_owner_id=${encodeURIComponent(deskOwnerId)}`
+        : `${ENGINE_URL}/desk/clients/${managingClient.id}/holdings?desk_owner_id=${encodeURIComponent(deskOwnerId)}`;
+      const res = await fetch(url, {
+        method: editingHoldingId ? "PATCH" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (res.ok) {
+        setHSymbol(""); setHQty(""); setHPrice(""); setHSl(""); setHTgt("");
+        setEditingHoldingId(null);
+        await openHoldingsModal(managingClient);
       }
     } catch {}
   };
 
+  const startEditHoldingRow = (h: HoldingItem) => {
+    setEditingHoldingId(h.id);
+    setHSymbol(h.symbol);
+    setHQty(String(h.quantity));
+    setHPrice(String(h.avg_buy_price));
+    setHSl(String(h.stop_loss || ""));
+    setHTgt(String(h.target_price || ""));
+  };
+
+  // Alert Actions (Dismiss / AI Summary / Full News)
+  const handleDismissAlert = async (alertId?: string) => {
+    if (!alertId) return;
+    setAlerts((prev) => prev.filter((a) => a.id !== alertId));
+    try {
+      await fetch(`${ENGINE_URL}/alerts/${alertId}`, { method: "DELETE" });
+    } catch {}
+  };
+
+  const handleAiSummary = async (a: any) => {
+    const key = a.id || a.symbol;
+    setAlertLoadingKey(`ai_${key}`);
+    try {
+      const res = await fetch(`${ENGINE_URL}/alerts/${a.symbol}/ai-summary`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ catalyst_thesis: a.catalyst_thesis || "" }),
+      });
+      if (res.ok) {
+        const d = await res.json();
+        setAiSummaryMap((prev) => ({ ...prev, [key]: d.summary }));
+      }
+    } finally {
+      setAlertLoadingKey("");
+    }
+  };
+
+  const handleFullNews = async (symbol: string) => {
+    setAlertLoadingKey(`news_${symbol}`);
+    try {
+      const res = await fetch(`${ENGINE_URL}/alerts/${symbol}/full-news`);
+      if (res.ok) {
+        const d = await res.json();
+        setNewsModalData({ symbol, articles: d.articles || [] });
+      }
+    } finally {
+      setAlertLoadingKey("");
+    }
+  };
+
+  // Co-Branded PDF Export (Firm + Cha-AI Technologies + Disclaimer)
   const exportClientPdf = (c: DeskClient) => {
     const win = window.open("", "_blank", "width=840,height=920");
     if (!win) {
@@ -213,36 +331,43 @@ export default function PartnerDeskPortalPage() {
       <!DOCTYPE html>
       <html>
         <head>
-          <title>${deskName} - ${c.full_name} Portfolio X-Ray</title>
+          <title>${deskName} x Cha-AI Technologies - ${c.full_name}</title>
           <style>
-            body { font-family: Arial, sans-serif; color: #0f172a; padding: 36px; }
-            .hdr { display: flex; justify-content: space-between; border-bottom: 2px solid #5b21b6; padding-bottom: 14px; margin-bottom: 24px; }
+            body { font-family: Arial, sans-serif; color: #0f172a; padding: 36px; line-height: 1.5; }
+            .hdr { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #5b21b6; padding-bottom: 14px; margin-bottom: 24px; }
             .kpi { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 24px; }
             .box { border: 1px solid #cbd5e1; border-radius: 10px; padding: 14px; }
             .lbl { font-size: 11px; color: #64748b; text-transform: uppercase; font-weight: bold; }
-            .val { font-size: 20px; color: #1e1b4b; font-weight: bold; margin-top: 4px; }
-            .ftr { margin-top: 40px; border-top: 1px solid #e2e8f0; padding-top: 12px; font-size: 11px; color: #64748b; }
+            .val { font-size: 19px; color: #1e1b4b; font-weight: bold; margin-top: 4px; }
+            .ftr { margin-top: 48px; border-top: 1px solid #cbd5e1; padding-top: 14px; font-size: 11px; color: #475569; }
+            .ftr strong { color: #4c1d95; }
           </style>
         </head>
         <body>
           <div class="hdr">
             <div>
               <h2 style="margin:0;color:#4c1d95;">${deskName}</h2>
-              <div style="font-size:12px;color:#475569;">${regType} ${regNumber ? "• " + regNumber : ""}</div>
+              <div style="font-size:12px;color:#475569;">${regType}${regNumber ? " • " + regNumber : ""}</div>
             </div>
             <div style="text-align:right;font-size:12px;">
               <div><strong>Client Portfolio Report</strong></div>
-              <div>Date: ${today}</div>
+              <div>Generated: ${today}</div>
+              <div style="font-size:10.5px;color:#6d28d9;font-weight:bold;margin-top:2px;">Powered by Cha-AI Technologies</div>
             </div>
           </div>
           <h3 style="margin-top:0;">Client: ${c.full_name} (${c.client_code || c.id.slice(0, 6)})</h3>
           <div class="kpi">
             <div class="box"><div class="lbl">Tracked Value</div><div class="val">₹${Number(c.aum_lakhs || 0).toFixed(1)} L</div></div>
             <div class="box"><div class="lbl">Risk Profile</div><div class="val">${c.risk_tag}</div></div>
-            <div class="box"><div class="lbl">Status</div><div class="val">${c.is_active === false ? "Suspended" : "Active"}</div></div>
+            <div class="box"><div class="lbl">Account Status</div><div class="val">${c.is_active === false ? "Suspended" : "Active"}</div></div>
           </div>
           <div class="ftr">
-            Powered by Cha-AI Technologies • Analytics & reporting tool only. Not investment advice or trade execution.
+            <div><strong>${deskName}</strong> ${regNumber ? `(${regType}: ${regNumber})` : ""} &nbsp;|&nbsp; Technology Partner: <strong>Cha-AI Technologies</strong></div>
+            <p style="margin:6px 0 0;font-size:10.5px;color:#64748b;">
+              <strong>Disclaimer:</strong> This report is generated strictly for informational, analytics, and portfolio tracking purposes only.
+              Cha-AI Technologies is a technology and research analytics platform — it does not execute trades, pool client funds, or provide SEBI-registered investment advice.
+              Investments in securities market are subject to market risks; read all related documents carefully before investing.
+            </p>
           </div>
           <script>window.onload = function() { window.print(); };</script>
         </body>
@@ -296,12 +421,12 @@ export default function PartnerDeskPortalPage() {
       <header style={{ background: "linear-gradient(135deg, #1E1B4B 0%, #3B0764 48%, #5B21B6 100%)", color: "#FFFFFF", padding: "14px 24px" }}>
         <div style={{ maxWidth: 1280, margin: "0 auto", display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 14 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <img src="/icon-512.png" alt="Cha-AI Tech" style={{ width: 34, height: 34, borderRadius: 8, objectFit: "cover", border: "1px solid rgba(255,255,255,0.3)" }} />
+            <img src="/icon-512.png" alt="Cha-AI Technologies" style={{ width: 34, height: 34, borderRadius: 8, objectFit: "cover", border: "1px solid rgba(255,255,255,0.3)" }} />
             <div>
               <div style={{ fontWeight: 800, fontSize: 15 }}>
                 {deskName} <span style={{ fontSize: 10, background: "rgba(255,255,255,0.18)", padding: "2px 8px", borderRadius: 999, marginLeft: 6 }}>TIER 2 • {regType}</span>
               </div>
-              <div style={{ fontSize: 10.5, color: "#DDD6FE" }}>Partner Admin Portal • Powered by Cha-AI Tech</div>
+              <div style={{ fontSize: 10.5, color: "#DDD6FE" }}>Partner Admin Portal • Powered by Cha-AI Technologies</div>
             </div>
           </div>
 
@@ -398,6 +523,7 @@ export default function PartnerDeskPortalPage() {
                           </span>
                         </td>
                         <td style={{ padding: 12, textAlign: "right", display: "flex", justifyContent: "flex-end", gap: 6, flexWrap: "wrap" }}>
+                          <button type="button" onClick={() => openHoldingsModal(c)} style={{ padding: "5px 10px", borderRadius: 8, border: "1px solid #7C3AED", background: "#EDE9FE", color: "#4C1D95", fontSize: 11, fontWeight: 700, cursor: "pointer" }}>Edit Stocks</button>
                           <button type="button" onClick={() => exportClientPdf(c)} style={{ padding: "5px 10px", borderRadius: 8, border: "1px solid #A78BFA", background: "#F5F3FF", color: "#5B21B6", fontSize: 11, fontWeight: 700, cursor: "pointer" }}>Export PDF</button>
                           <button type="button" onClick={() => handleUnbindDevice(c)} style={{ padding: "5px 10px", borderRadius: 8, border: "1px solid #CBD5E1", background: "#FFFFFF", color: "#334155", fontSize: 11, fontWeight: 700, cursor: "pointer" }}>Unbind</button>
                           <button type="button" onClick={() => handleToggleClientStatus(c)} style={{ padding: "5px 10px", borderRadius: 8, border: "1px solid #FECDD3", background: c.is_active === false ? "#ECFDF5" : "#FFF1F2", color: c.is_active === false ? "#047857" : "#BE123C", fontSize: 11, fontWeight: 700, cursor: "pointer" }}>
@@ -413,10 +539,9 @@ export default function PartnerDeskPortalPage() {
           </section>
         )}
 
-        {/* ==================== ALERTS TAB ==================== */}
+        {/* ==================== ALERTS TAB (AI SUMMARY + FULL NEWS + DISMISS) ==================== */}
         {activeTab === "ALERTS" && (
           <section style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-            {/* Source Telemetry Ribbon */}
             <div style={{ background: "#FFFFFF", border: "1px solid #DDD6FE", borderRadius: 14, padding: 14, display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
               <span style={{ fontSize: 11, fontWeight: 800, color: "#5B21B6", marginRight: 6 }}>LIVE NEWS SOURCES:</span>
               {Object.keys(sourceCounts).length === 0 ? (
@@ -430,7 +555,6 @@ export default function PartnerDeskPortalPage() {
               )}
             </div>
 
-            {/* Sector Filter & Search */}
             <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
               <input value={alertSearch} onChange={(e) => setAlertSearch(e.target.value)} placeholder="Search ticker, company, or news..." style={{ flex: 1, minWidth: 220, padding: "9px 12px", borderRadius: 10, border: "1px solid #CBD5E1", fontSize: 13 }} />
               <select value={alertSector} onChange={(e) => setAlertSector(e.target.value)} style={{ padding: "9px 12px", borderRadius: 10, border: "1px solid #CBD5E1", fontSize: 13 }}>
@@ -445,15 +569,38 @@ export default function PartnerDeskPortalPage() {
             </div>
 
             <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-              {filteredAlerts.map((a, idx) => (
-                <div key={a.id || idx} style={{ background: "#FFFFFF", border: "1px solid #E2E8F0", borderRadius: 14, padding: 14 }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
-                    <strong style={{ color: "#5B21B6", fontSize: 14.5 }}>{a.symbol} • {a.verdict}</strong>
-                    <span style={{ fontSize: 11, color: "#64748B", fontWeight: 600 }}>{a.forensic_badge}</span>
+              {filteredAlerts.map((a, idx) => {
+                const key = a.id || a.symbol || String(idx);
+                const summary = aiSummaryMap[key];
+                return (
+                  <div key={key} style={{ background: "#FFFFFF", border: "1px solid #E2E8F0", borderRadius: 14, padding: 14, display: "flex", flexDirection: "column", gap: 8 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+                      <div>
+                        <strong style={{ color: "#5B21B6", fontSize: 14.5 }}>{a.symbol} • {a.verdict}</strong>
+                        <span style={{ fontSize: 11, color: "#64748B", fontWeight: 600, marginLeft: 8 }}>{a.forensic_badge}</span>
+                      </div>
+                      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                        <button type="button" onClick={() => handleAiSummary(a)} style={{ padding: "5px 10px", borderRadius: 8, border: "1px solid #A78BFA", background: "#F5F3FF", color: "#5B21B6", fontSize: 11, fontWeight: 700, cursor: "pointer" }}>
+                          {alertLoadingKey === `ai_${key}` ? "Loading..." : "AI Summary"}
+                        </button>
+                        <button type="button" onClick={() => handleFullNews(a.symbol)} style={{ padding: "5px 10px", borderRadius: 8, border: "1px solid #CBD5E1", background: "#FFFFFF", color: "#334155", fontSize: 11, fontWeight: 700, cursor: "pointer" }}>
+                          {alertLoadingKey === `news_${a.symbol}` ? "Loading..." : "Full News"}
+                        </button>
+                        <button type="button" onClick={() => handleDismissAlert(a.id)} style={{ padding: "5px 10px", borderRadius: 8, border: "1px solid #FECDD3", background: "#FFF1F2", color: "#BE123C", fontSize: 11, fontWeight: 700, cursor: "pointer" }}>
+                          Dismiss
+                        </button>
+                      </div>
+                    </div>
+                    <div style={{ fontSize: 12.5, color: "#334155", whiteSpace: "pre-line" }}>{a.catalyst_thesis}</div>
+                    {summary && (
+                      <div style={{ background: "#ECFDF5", border: "1px solid #6EE7B7", borderRadius: 10, padding: 10, fontSize: 12, color: "#065F46" }}>
+                        <strong>AI Verdict ({summary.impact_tag}):</strong> {summary.one_line_verdict}
+                        <div style={{ marginTop: 4 }}>{summary.what_actually_happened}</div>
+                      </div>
+                    )}
                   </div>
-                  <div style={{ fontSize: 12.5, color: "#334155", marginTop: 6, whiteSpace: "pre-line" }}>{a.catalyst_thesis}</div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </section>
         )}
@@ -503,7 +650,6 @@ export default function PartnerDeskPortalPage() {
         {/* ==================== SMART MONEY TAB (RESTRICTED VIEW) ==================== */}
         {activeTab === "SMART_MONEY" && (
           <section style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-            {/* 1) Overlap & Volatility Desk — ONLY All Caps, All Styles & Volatility */}
             <div style={{ background: "#FFFFFF", border: "1px solid #E2E8F0", borderRadius: 16, padding: 18, display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
               <div>
                 <div style={{ fontSize: 13, fontWeight: 800, color: "#5B21B6", textTransform: "uppercase" }}>Mutual Fund / Smart Money Overlap &amp; Volatility Desk</div>
@@ -528,9 +674,6 @@ export default function PartnerDeskPortalPage() {
               </div>
             </div>
 
-            {/* 2) Hybrid Holdings Sync section is intentionally HIDDEN for Tier 2 */}
-
-            {/* 3) MF Category Explorer — ONLY MF Style dropdown (no Load/Refresh button) */}
             <div style={{ background: "#FFFFFF", border: "1px solid #E2E8F0", borderRadius: 16, padding: 18 }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 14 }}>
                 <div style={{ fontSize: 13, fontWeight: 800, color: "#5B21B6", textTransform: "uppercase" }}>MF Category Explorer</div>
@@ -584,6 +727,74 @@ export default function PartnerDeskPortalPage() {
               {savingBrand ? "Saving..." : brandSaved ? "✓ Settings Saved" : "Save Desk Branding"}
             </button>
           </form>
+        )}
+
+        {/* ==================== CLIENT HOLDINGS EDITOR MODAL ==================== */}
+        {managingClient && (
+          <div onClick={() => setManagingClient(null)} style={{ position: "fixed", inset: 0, zIndex: 60, background: "rgba(15,23,42,0.7)", display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}>
+            <div onClick={(e) => e.stopPropagation()} style={{ width: "100%", maxWidth: 680, maxHeight: "88vh", overflowY: "auto", background: "#FFFFFF", borderRadius: 16, padding: 20, display: "flex", flexDirection: "column", gap: 14 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <h3 style={{ margin: 0, color: "#1E1B4B" }}>Edit Stocks • {managingClient.full_name}</h3>
+                <button type="button" onClick={() => setManagingClient(null)} style={{ padding: "5px 10px", borderRadius: 8, border: "1px solid #FECDD3", background: "#FFF1F2", color: "#BE123C", fontWeight: 700, cursor: "pointer" }}>Close</button>
+              </div>
+              <form onSubmit={handleSaveHolding} style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(110px, 1fr))", gap: 8 }}>
+                <input required placeholder="SYMBOL" value={hSymbol} onChange={(e) => setHSymbol(e.target.value)} style={{ padding: 8, borderRadius: 8, border: "1px solid #CBD5E1", fontSize: 12.5 }} />
+                <input required type="number" placeholder="Qty" value={hQty} onChange={(e) => setHQty(e.target.value)} style={{ padding: 8, borderRadius: 8, border: "1px solid #CBD5E1", fontSize: 12.5 }} />
+                <input required type="number" step="0.01" placeholder="Price (₹)" value={hPrice} onChange={(e) => setHPrice(e.target.value)} style={{ padding: 8, borderRadius: 8, border: "1px solid #CBD5E1", fontSize: 12.5 }} />
+                <input type="number" step="0.01" placeholder="SL (₹)" value={hSl} onChange={(e) => setHSl(e.target.value)} style={{ padding: 8, borderRadius: 8, border: "1px solid #CBD5E1", fontSize: 12.5 }} />
+                <input type="number" step="0.01" placeholder="Target (₹)" value={hTgt} onChange={(e) => setHTgt(e.target.value)} style={{ padding: 8, borderRadius: 8, border: "1px solid #CBD5E1", fontSize: 12.5 }} />
+                <button type="submit" style={{ padding: 8, borderRadius: 8, border: "none", background: "#5B21B6", color: "#FFFFFF", fontWeight: 700, fontSize: 12, cursor: "pointer" }}>
+                  {editingHoldingId ? "Update" : "+ Add"}
+                </button>
+              </form>
+              {holdingsLoading ? (
+                <div style={{ fontSize: 12.5, color: "#64748B" }}>Loading holdings...</div>
+              ) : (
+                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
+                  <thead>
+                    <tr style={{ background: "#F5F3FF", color: "#4C1D95", textAlign: "left" }}>
+                      <th style={{ padding: 8 }}>Symbol</th>
+                      <th style={{ padding: 8 }}>Qty</th>
+                      <th style={{ padding: 8 }}>Avg Price</th>
+                      <th style={{ padding: 8 }}>SL / Target</th>
+                      <th style={{ padding: 8, textAlign: "right" }}>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {clientHoldings.map((h) => (
+                      <tr key={h.id} style={{ borderTop: "1px solid #F1F5F9" }}>
+                        <td style={{ padding: 8, fontWeight: 700 }}>{h.symbol}</td>
+                        <td style={{ padding: 8 }}>{h.quantity}</td>
+                        <td style={{ padding: 8 }}>₹{h.avg_buy_price}</td>
+                        <td style={{ padding: 8 }}>₹{h.stop_loss || 0} / ₹{h.target_price || 0}</td>
+                        <td style={{ padding: 8, textAlign: "right" }}>
+                          <button type="button" onClick={() => startEditHoldingRow(h)} style={{ padding: "4px 8px", borderRadius: 6, border: "1px solid #A78BFA", background: "#F5F3FF", color: "#5B21B6", fontSize: 11, fontWeight: 700, cursor: "pointer" }}>Edit</button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* ==================== FULL NEWS MODAL ==================== */}
+        {newsModalData && (
+          <div onClick={() => setNewsModalData(null)} style={{ position: "fixed", inset: 0, zIndex: 60, background: "rgba(15,23,42,0.7)", display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}>
+            <div onClick={(e) => e.stopPropagation()} style={{ width: "100%", maxWidth: 620, maxHeight: "82vh", overflowY: "auto", background: "#FFFFFF", borderRadius: 16, padding: 20, display: "flex", flexDirection: "column", gap: 10 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <h3 style={{ margin: 0, color: "#1E1B4B" }}>Full News • {newsModalData.symbol}</h3>
+                <button type="button" onClick={() => setNewsModalData(null)} style={{ padding: "5px 10px", borderRadius: 8, border: "1px solid #FECDD3", background: "#FFF1F2", color: "#BE123C", fontWeight: 700, cursor: "pointer" }}>Close</button>
+              </div>
+              {newsModalData.articles.map((art, i) => (
+                <a key={i} href={art.link} target="_blank" rel="noreferrer" style={{ textDecoration: "none", color: "#0F172A", border: "1px solid #E2E8F0", borderRadius: 10, padding: 10 }}>
+                  <div style={{ fontWeight: 700, fontSize: 12.5, color: "#4C1D95" }}>{art.title}</div>
+                  <div style={{ fontSize: 11.5, color: "#475569", marginTop: 4 }}>{art.summary}</div>
+                </a>
+              ))}
+            </div>
+          </div>
         )}
       </main>
 
