@@ -670,9 +670,20 @@ export default function ChaAiTechnologiesWorkstation() {
       if (!res.ok || !data.authenticated) {
         setLoginError(data.detail || "Invalid Email or Password.");
       } else {
+        const role = String(data.profile?.role || "").toUpperCase();
+        const isFirmDesk = ["DESK", "PARTNER", "MFD", "RIA", "RA", "PMS"].includes(role);
+
         localStorage.setItem("CHA_AI_SAVED_EMAIL", data.profile.email);
         localStorage.setItem("CHA_AI_SAVED_PROFILE", JSON.stringify(data.profile));
         if (isMobileBiometricDevice) localStorage.setItem("CHA_AI_BIO_TRUSTED", "1");
+
+        if (isFirmDesk) {
+          // Tier 2: Registered Firm / Partner Desk
+          window.location.href = "/desk";
+          return;
+        }
+
+        // Tier 3: Client Portal
         setAuthUser(data.profile);
       }
     } catch (err: any) {
@@ -681,7 +692,6 @@ export default function ChaAiTechnologiesWorkstation() {
       setLoginSubmitting(false);
     }
   };
-
   const handleManualLock = () => {
     if (typeof window !== "undefined" && !isMobileBiometricDevice) {
       localStorage.removeItem("CHA_AI_SAVED_EMAIL");
