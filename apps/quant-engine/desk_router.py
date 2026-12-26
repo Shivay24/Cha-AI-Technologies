@@ -4,6 +4,13 @@ from typing import Optional
 
 router = APIRouter(prefix="/desk", tags=["Tier 2 Partner Desk"])
 
+_sb_request = None
+
+
+def init_desk_deps(sb_request_fn):
+    global _sb_request
+    _sb_request = sb_request_fn
+
 
 class DeskBrandingPayload(BaseModel):
     desk_owner_id: str
@@ -25,7 +32,9 @@ class DeskClientPayload(BaseModel):
 
 @router.get("/branding")
 async def get_desk_branding(desk_owner_id: str = Query(...)):
-    rows = await sb_async(
+    if _sb_request is None:
+        raise HTTPException(status_code=500, detail="Desk router DB dependency not initialized")
+    rows = await _sb_request(
         "GET",
         "desk_branding",
         params={"desk_owner_id": f"eq.{desk_owner_id}", "select": "*"},
@@ -47,7 +56,9 @@ async def get_desk_branding(desk_owner_id: str = Query(...)):
 
 @router.post("/branding")
 async def upsert_desk_branding(payload: DeskBrandingPayload):
-    rows = await sb_async(
+    if _sb_request is None:
+        raise HTTPException(status_code=500, detail="Desk router DB dependency not initialized")
+    rows = await _sb_request(
         "POST",
         "desk_branding",
         json_body=payload.model_dump(),
@@ -59,7 +70,9 @@ async def upsert_desk_branding(payload: DeskBrandingPayload):
 
 @router.get("/clients")
 async def list_desk_clients(desk_owner_id: str = Query(...)):
-    rows = await sb_async(
+    if _sb_request is None:
+        raise HTTPException(status_code=500, detail="Desk router DB dependency not initialized")
+    rows = await _sb_request(
         "GET",
         "desk_clients",
         params={
@@ -73,7 +86,9 @@ async def list_desk_clients(desk_owner_id: str = Query(...)):
 
 @router.post("/clients")
 async def add_desk_client(payload: DeskClientPayload):
-    existing = await sb_async(
+    if _sb_request is None:
+        raise HTTPException(status_code=500, detail="Desk router DB dependency not initialized")
+    existing = await _sb_request(
         "GET",
         "desk_clients",
         params={"desk_owner_id": f"eq.{payload.desk_owner_id}", "select": "id"},
@@ -87,7 +102,7 @@ async def add_desk_client(payload: DeskClientPayload):
         "aum_lakhs": payload.aum_lakhs,
         "risk_tag": payload.risk_tag,
     }
-    rows = await sb_async(
+    rows = await _sb_request(
         "POST",
         "desk_clients",
         json_body=body,
