@@ -237,3 +237,47 @@ async def update_desk_client_holding(
     if not rows:
         raise HTTPException(status_code=404, detail="Holding not found")
     return {"status": "updated", "holding": rows[0]}
+
+class DeskFeatureFlagsPayload(BaseModel):
+    plan_name: Optional[str] = None
+    feature_flags: Optional[dict] = None
+
+
+@router.get("/admin/firms")
+async def list_all_tier2_firms(q: str = Query("")):
+    if _sb_request is None:
+        raise HTTPException(status_code=500, detail="Desk DB not initialized")
+    rows = await _sb_request("GET", "desk_branding", params={"select": "*", "order": "updated_at.desc"}) or []
+    search = q.strip().lower()
+    if search:
+        rows = [
+            r for r in rows
+            if search in str(r.get("desk_name") or "").lower()
+            or search in str(r.get("reg_number") or "").lower()
+            or search in str(r.get("owner_email") or "").lower()
+            or search in str(r.get("plan_name") or "").lower()
+        ]
+    return {"firms": rows}
+
+
+@router.patch("/admin/firms/{desk_owner_id}/flags")
+async def update_firm_plan_and_flags(desk_owner_id: str, payload: DeskFeatureFlagsPayload):
+    if _sb_request is None:
+        raise HTTPException(status_code=500, detail="Desk DB not initialized")
+    body = {}
+    if payload.plan_name is not None:
+        body["plan_name"] = payload.plan_name
+    if payload.feature_flags is not None:
+        body["feature_flags"] = payload.feature_flags
+    if not body:
+        return {"status": "no_changes"}
+    rows = await _sb_request(
+        "PATCH",
+        "desk_branding",
+        params={"desk_owner_id": f"eq.{desk_owner_id}"},
+        json_body=body,
+        prefer="return=representation",
+    )
+    if not rows:
+        raise HTTPException(status_code=404, detail="Firm not found")
+    return {"status": "updated", "firm": rows[0]}
