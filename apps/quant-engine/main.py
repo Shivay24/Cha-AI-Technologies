@@ -3507,3 +3507,7 @@ from desk_router import router as desk_router, init_desk_deps
 
 init_desk_deps(sb_request_fn=_sb_request)
 app.include_router(desk_router)
+from auth_router import router as auth_v2_router, init_auth_deps
+
+init_auth_deps(sb_request_fn=_sb_request)
+app.include_router(auth_v2_router)
