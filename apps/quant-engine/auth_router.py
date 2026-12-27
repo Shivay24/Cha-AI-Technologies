@@ -144,6 +144,51 @@ async def strict_login(req: StrictLoginReq, request: Request):
     role = str(prof.get("role") or "GUEST").upper()
     is_desk = role in DESK_ROLES
 
+    effective_desk_owner_id = (
+        prof.get("parent_firm_id") or prof.get("desk_owner_id")
+        if role == "RM"
+        else (prof.get("desk_owner_id") or prof.get("parent_firm_id"))
+    )
+
+    # Mandatory Desk ID check strictly for CLIENT accounts
+    if role == "CLIENT":
+        if not effective_desk_owner_id:
+            raise HTTPException(
+                status_code=403,
+                detail="Client login blocked: no Desk ID (desk_owner_id) is linked to this account.",
+            )
+
+        firm_rows = await sb(
+            "GET",
+            "desk_branding",
+            params={
+                "desk_owner_id": f"eq.{effective_desk_owner_id}",
+                "select": "desk_owner_id,is_paused",
+                "limit": "1",
+            },
+        ) or []
+        if not firm_rows or bool(firm_rows[0].get("is_paused")):
+            raise HTTPException(
+                status_code=403,
+                detail="Client login blocked: linked PMS/MFD firm is inactive or suspended.",
+            )
+
+        client_rows = await sb(
+            "GET",
+            "desk_clients",
+            params={
+                "desk_owner_id": f"eq.{effective_desk_owner_id}",
+                "email": f"ilike.{email_clean}",
+                "select": "id,is_active",
+                "limit": "1",
+            },
+        ) or []
+        if client_rows and client_rows[0].get("is_active") is False:
+            raise HTTPException(
+                status_code=403,
+                detail="Client login blocked: account suspended by the firm.",
+            )
+
     # Tier-2 Desk & RM: STRICT Password + TOTP (No biometric allowed)
     # Only enforce TOTP if totp_enabled is explicitly True AND a secret exists
     if is_desk and bool(prof.get("totp_enabled")) and str(prof.get("totp_secret") or "").strip():
