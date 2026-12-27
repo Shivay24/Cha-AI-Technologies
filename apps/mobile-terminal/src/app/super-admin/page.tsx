@@ -4,24 +4,26 @@ import React, { useState, useEffect, useCallback } from "react";
 import { generateStatementPdf } from "@/lib/generateStatementPdf";
 import GlobalFooter from "@/components/GlobalFooter";
 import { SuperAdminTier2Tab } from "@/components/SuperAdminTier2Tab";
+
 const ENGINE_URL =
   process.env.NEXT_PUBLIC_QUANT_ENGINE_URL || "https://cha-ai-technologies.onrender.com";
+
+const DEFAULT_OWNER_ID = "00000000-0000-0000-0000-000000000001";
 
 type AdminTab =
   | "COMMAND"
   | "CLIENTS"
   | "SEARCH"
   | "RESEARCH"
-  | "SCREENER"
   | "SMART_MONEY"
-  | "WATCHLIST"
-  | "NEWS"
   | "ALERTS"
   | "INSTITUTIONAL"
   | "COMPLIANCE"
   | "HEALTH"
   | "SECURITY"
   | "TIER2"
+  | "MY_PORTFOLIO"
+  | "PROFILE_ADMINS"
   | "SYSTEM";
 
 type ClientSubTab =
@@ -32,6 +34,30 @@ type ClientSubTab =
   | "FUND_SUMMARY"
   | "TRANSACTIONS";
 
+const SUB_ADMIN_PERM_LABELS: { key: string; label: string }[] = [
+  { key: "command", label: "Command Tab" },
+  { key: "clients", label: "Clients Tab" },
+  { key: "search", label: "Search Tab" },
+  { key: "research", label: "Research Desk" },
+  { key: "alerts", label: "Alerts Tab" },
+  { key: "smart_money", label: "Smart Money" },
+  { key: "institutional", label: "Institutional" },
+  { key: "compliance", label: "Compliance" },
+  { key: "health", label: "Health Check" },
+  { key: "security", label: "Security & Pen-Test" },
+  { key: "tier2", label: "Tier-2 Governance" },
+  { key: "my_portfolio", label: "My Portfolio" },
+  { key: "system", label: "System Tab" },
+  { key: "profile", label: "Profile & Admins Tab" },
+  { key: "otp_actions", label: "OTP Step-Up" },
+  { key: "edit_portfolio", label: "Edit Portfolio" },
+];
+
+const EMPTY_SUB_ADMIN_PERMS: Record<string, boolean> = SUB_ADMIN_PERM_LABELS.reduce(
+  (acc, item) => ({ ...acc, [item.key]: false }),
+  {} as Record<string, boolean>
+);
+
 export default function SuperAdminPortal() {
   // Share Management Modal State (Trim / Sell / Update)
   const [editPos, setEditPos] = useState<any | null>(null);
@@ -40,6 +66,16 @@ export default function SuperAdminPortal() {
   const [editSl, setEditSl] = useState("");
   const [editTgt, setEditTgt] = useState("");
 
+  // OTP Step-Up Modal State
+  const [otpModal, setOtpModal] = useState<{
+    open: boolean;
+    purpose: string;
+    title: string;
+    code: string;
+    sending: boolean;
+    onConfirm: (otpCode: string) => Promise<void>;
+  } | null>(null);
+
   // Alerts Modal State (AI Summary, Full News & Check MF)
   const [alertModal, setAlertModal] = useState<{
     type: "SUMMARY" | "NEWS" | "MF_CHECK";
@@ -47,6 +83,14 @@ export default function SuperAdminPortal() {
     loading: boolean;
     data: any;
   } | null>(null);
+
+  // Alerts Rules & Telemetry
+  const [alertRules, setAlertRules] = useState<any[]>([]);
+  const [newRuleName, setNewRuleName] = useState("");
+  const [newRuleType, setNewRuleType] = useState("EXCLUDE_KEYWORD");
+  const [newRulePattern, setNewRulePattern] = useState("");
+  const [resyncingAlerts, setResyncingAlerts] = useState(false);
+  const [newsSourcesMeta, setNewsSourcesMeta] = useState<Record<string, number>>({});
 
   // Smart Money (MF Overlap + Volatility) States
   const [smOverlap, setSmOverlap] = useState<any[]>([]);
@@ -93,6 +137,25 @@ export default function SuperAdminPortal() {
   const [checking, setChecking] = useState(true);
   const [totpCode, setTotpCode] = useState("");
   const [authError, setAuthError] = useState("");
+  const [actorInfo, setActorInfo] = useState<{
+    email: string;
+    role: string;
+    is_sub_admin: boolean;
+    permissions: Record<string, boolean>;
+  }>({
+    email: "super-admin",
+    role: "SUPER_ADMIN",
+    is_sub_admin: false,
+    permissions: {},
+  });
+
+  const canAdmin = useCallback(
+    (permKey: string) => {
+      if (!actorInfo.is_sub_admin) return true;
+      return Boolean(actorInfo.permissions?.[permKey]);
+    },
+    [actorInfo]
+  );
 
   // Default to Paynext Light SaaS Theme
   const [theme, setTheme] = useState<"dark" | "light">("light");
@@ -103,6 +166,9 @@ export default function SuperAdminPortal() {
   const [clientSubTab, setClientSubTab] = useState<ClientSubTab>("PNL");
   const [clientFirmFilter, setClientFirmFilter] = useState<string>("ALL");
   const [clientGlobalSearch, setClientGlobalSearch] = useState<string>("");
+  const [fundHoldersQuery, setFundHoldersQuery] = useState<string>("");
+  const [fundHoldersList, setFundHoldersList] = useState<any[]>([]);
+  const [fundHoldersLoading, setFundHoldersLoading] = useState(false);
   const [txnSearch, setTxnSearch] = useState<string>("");
   const [txnTypeFilter, setTxnTypeFilter] = useState<string>("ALL");
   const [txnDateFrom, setTxnDateFrom] = useState<string>("");
@@ -116,6 +182,12 @@ export default function SuperAdminPortal() {
   const [metaForm, setMetaForm] = useState<any>({});
   const [savingMeta, setSavingMeta] = useState(false);
 
+  // Command breach notice
+  const [breachNoticeMsg, setBreachNoticeMsg] = useState(
+    "Rule breach alert: please review position weights and stop-loss levels."
+  );
+
+  // Research Desk (Model Portfolio + Watchlist + Screener + Dossier)
   const [modelTargets, setModelTargets] = useState<any[]>([]);
   const [newTarget, setNewTarget] = useState({
     symbol: "",
@@ -128,21 +200,55 @@ export default function SuperAdminPortal() {
     client_thesis: "",
     internal_notes: "",
   });
-
-  // Benchmark Test inside Research Desk
+  const [researchBarInput, setResearchBarInput] = useState("");
+  const [watchlist, setWatchlist] = useState<string[]>([]);
+  const [screenerData, setScreenerData] = useState<any[]>([]);
+  const [dossierSym, setDossierSym] = useState("");
+  const [dossierData, setDossierData] = useState<any>(null);
+  const [dossierLoading, setDossierLoading] = useState(false);
+  const [dossierNews, setDossierNews] = useState<any[]>([]);
   const [benchSymbol, setBenchSymbol] = useState("");
   const [benchResult, setBenchResult] = useState<any>(null);
   const [benchLoading, setBenchLoading] = useState(false);
 
-  // Native F1, F5, F6, F7, F8 States
-  const [screenerData, setScreenerData] = useState<any[]>([]);
-  const [watchlist, setWatchlist] = useState<string[]>([]);
-  const [newWatchSym, setNewWatchSym] = useState("");
-  const [newsItems, setNewsItems] = useState<any[]>([]);
+  // My Portfolio (Personal Admin Editable Holdings)
+  const [myPms, setMyPms] = useState<any>(null);
+  const [myPmsLoading, setMyPmsLoading] = useState(false);
+  const [mySym, setMySym] = useState("");
+  const [myQty, setMyQty] = useState("");
+  const [myBuy, setMyBuy] = useState("");
+  const [mySl, setMySl] = useState("");
+  const [myTgt, setMyTgt] = useState("");
+
+  // Alerts & Institutional
   const [alerts, setAlerts] = useState<any[]>([]);
   const [instData, setInstData] = useState<any>(null);
 
+  // Compliance & Violations
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
+  const [violations, setViolations] = useState<any[]>([]);
+  const [compFrom, setCompFrom] = useState("");
+  const [compTo, setCompTo] = useState("");
+
+  // Security & Pen-Test
+  const [securityData, setSecurityData] = useState<any>(null);
+  const [secFirmFilter, setSecFirmFilter] = useState("ALL");
+  const [secClientSearch, setSecClientSearch] = useState("");
+  const [pentestBusy, setPentestBusy] = useState(false);
+
+  // Profile & Multi-Admin
+  const [adminProfileData, setAdminProfileData] = useState<any>(null);
+  const [profName, setProfName] = useState("");
+  const [profEmail, setProfEmail] = useState("");
+  const [profPhone, setProfPhone] = useState("");
+  const [newAdminName, setNewAdminName] = useState("");
+  const [newAdminEmail, setNewAdminEmail] = useState("");
+  const [newAdminPhone, setNewAdminPhone] = useState("");
+  const [newAdminPass, setNewAdminPass] = useState("");
+  const [newAdminPerms, setNewAdminPerms] = useState<Record<string, boolean>>(EMPTY_SUB_ADMIN_PERMS);
+
+  // Universal Search
+  const [searchFirmId, setSearchFirmId] = useState("ALL");
   const [searchQuery, setSearchQuery] = useState("");
   const [searchSymbol, setSearchSymbol] = useState("");
   const [searchDays, setSearchDays] = useState<number>(0);
@@ -155,7 +261,7 @@ export default function SuperAdminPortal() {
 
   const showToast = (msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast(""), 3200);
+    setTimeout(() => setToast(""), 3400);
   };
 
   useEffect(() => {
@@ -182,9 +288,32 @@ export default function SuperAdminPortal() {
     };
   };
 
+  const triggerOtpAction = async (
+    purpose: string,
+    title: string,
+    onConfirm: (otpCode: string) => Promise<void>
+  ) => {
+    setOtpModal({ open: true, purpose, title, code: "", sending: true, onConfirm });
+    try {
+      const res = await fetch(`${ENGINE_URL}/super-admin/api/otp/request`, {
+        method: "POST",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        credentials: "include",
+        body: JSON.stringify({ purpose, target: actorInfo.email || "super-admin" }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (res.ok && d.provider_mode === "FIXED") {
+        showToast("Sandbox OTP ready (use DEV_FIXED_OTP configured in env).");
+      } else if (res.ok) {
+        showToast(`OTP dispatched via ${d.provider_mode}.`);
+      }
+    } catch {}
+    setOtpModal((prev) => (prev ? { ...prev, sending: false } : null));
+  };
+
   const fmtInr = (v: number) =>
     `₹${Number(v || 0).toLocaleString("en-IN", { maximumFractionDigits: 0 })}`;
-  
+
   const calcHoldingDays = (row: any): number => {
     const raw = row?.opened_at || row?.trade_date || row?.created_at;
     if (!raw) return 30;
@@ -199,8 +328,12 @@ export default function SuperAdminPortal() {
     return Number.isFinite(val) ? Number(val.toFixed(2)) : 0;
   };
 
-  // Approx XIRR using Newton-Raphson on BUY/SELL cashflows + current value as terminal inflow
-  const calcSimpleXirrPct = (txns: any[], fallbackInvested: number, currentVal: number, days: number): number => {
+  const calcSimpleXirrPct = (
+    txns: any[],
+    fallbackInvested: number,
+    currentVal: number,
+    days: number
+  ): number => {
     const flows: { amt: number; t: number }[] = [];
     const nowMs = Date.now();
     (txns || []).forEach((tx: any) => {
@@ -242,10 +375,12 @@ export default function SuperAdminPortal() {
     }
     return calcCagrPct(fallbackInvested, currentVal, days);
   };
+
   const runUniversalSearch = useCallback(async () => {
     setSearchLoading(true);
     try {
       const qs = new URLSearchParams();
+      if (searchFirmId && searchFirmId !== "ALL") qs.set("desk_owner_id", searchFirmId);
       if (searchQuery.trim()) qs.set("q", searchQuery.trim());
       if (searchSymbol.trim()) qs.set("symbol", searchSymbol.trim());
       if (searchDays > 0) qs.set("days", String(searchDays));
@@ -264,7 +399,7 @@ export default function SuperAdminPortal() {
       }
     } catch {}
     setSearchLoading(false);
-  }, [searchQuery, searchSymbol, searchDays, searchFrom, searchTo, searchMinDeployed]);
+  }, [searchFirmId, searchQuery, searchSymbol, searchDays, searchFrom, searchTo, searchMinDeployed]);
 
   useEffect(() => {
     if (!authed || tab !== "SEARCH") return;
@@ -291,11 +426,28 @@ export default function SuperAdminPortal() {
       if (res.ok) {
         const data = await res.json();
         setOverview(data);
+        if (data.actor) {
+          setActorInfo({
+            email: data.actor.email || "super-admin",
+            role: data.actor.role || "SUPER_ADMIN",
+            is_sub_admin: Boolean(data.actor.is_sub_admin),
+            permissions: data.actor.permissions || {},
+          });
+        }
         setAuthed(true);
       }
     } catch {}
     setLoading(false);
     setChecking(false);
+  }, []);
+
+  const fetchMyPortfolio = useCallback(async () => {
+    setMyPmsLoading(true);
+    try {
+      const res = await fetch(`${ENGINE_URL}/portfolio/summary?owner_id=${DEFAULT_OWNER_ID}`);
+      if (res.ok) setMyPms(await res.json());
+    } catch {}
+    setMyPmsLoading(false);
   }, []);
 
   const fetchModelTargets = useCallback(async () => {
@@ -313,19 +465,22 @@ export default function SuperAdminPortal() {
 
   const fetchAuditLogs = useCallback(async () => {
     try {
-      const res = await fetch(`${ENGINE_URL}/super-admin/api/audit-logs?limit=60`, {
+      const qs = new URLSearchParams({ limit: "100" });
+      if (compFrom) qs.set("date_from", compFrom);
+      if (compTo) qs.set("date_to", compTo);
+      const res = await fetch(`${ENGINE_URL}/super-admin/api/audit-logs?${qs.toString()}`, {
         headers: authHeaders(),
         credentials: "include",
       });
       if (res.ok) {
         const data = await res.json();
         setAuditLogs(data.logs || []);
+        setViolations(data.violations || []);
       }
     } catch {}
-  }, []);
+  }, [compFrom, compTo]);
 
   const fetchScreener = useCallback(async () => {
-    setLoading(true);
     try {
       const res = await fetch(`${ENGINE_URL}/screen/master`, {
         method: "POST",
@@ -337,8 +492,155 @@ export default function SuperAdminPortal() {
         setScreenerData(d.context_passed || d.passed || d.universe_scanned || []);
       }
     } catch {}
-    setLoading(false);
   }, []);
+
+  const fetchWatchlist = useCallback(async () => {
+    try {
+      const res = await fetch(`${ENGINE_URL}/watchlist`);
+      if (res.ok) {
+        const d = await res.json();
+        setWatchlist(Array.isArray(d.symbols) ? d.symbols : []);
+      }
+    } catch {}
+  }, []);
+
+  const saveWatchlist = async (next: string[]) => {
+    const clean = Array.from(
+      new Set(next.map((x) => x.replace(".NS", "").trim().toUpperCase()).filter(Boolean))
+    );
+    setWatchlist(clean);
+    await fetch(`${ENGINE_URL}/watchlist`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ owner_id: DEFAULT_OWNER_ID, symbols: clean }),
+    });
+    showToast("Watchlist updated.");
+  };
+
+  const openStockDossier = async (symRaw: string) => {
+    const sym = symRaw.replace(".NS", "").trim().toUpperCase();
+    if (!sym) return;
+    setDossierSym(sym);
+    setDossierLoading(true);
+    try {
+      const [sRes, bRes, nRes] = await Promise.allSettled([
+        fetch(`${ENGINE_URL}/stock/single/${encodeURIComponent(sym)}`),
+        fetch(`${ENGINE_URL}/portfolio/relative-performance`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ symbols: [sym] }),
+        }),
+        fetch(`${ENGINE_URL}/alerts/${encodeURIComponent(sym)}/full-news`),
+      ]);
+      if (sRes.status === "fulfilled" && sRes.value.ok) setDossierData(await sRes.value.json());
+      if (bRes.status === "fulfilled" && bRes.value.ok) setBenchResult(await bRes.value.json());
+      if (nRes.status === "fulfilled" && nRes.value.ok) {
+        const nd = await nRes.value.json();
+        setDossierNews(nd.articles || []);
+      }
+    } finally {
+      setDossierLoading(false);
+    }
+  };
+
+  const fetchAlertsAndRules = useCallback(async () => {
+    try {
+      const [aRes, rRes, pRes] = await Promise.allSettled([
+        fetch(`${ENGINE_URL}/alerts`),
+        fetch(`${ENGINE_URL}/super-admin/api/alerts/rules`, {
+          headers: authHeaders(),
+          credentials: "include",
+        }),
+        fetch(`${ENGINE_URL}/news/auto-pulse`),
+      ]);
+      if (aRes.status === "fulfilled" && aRes.value.ok) {
+        setAlerts((await aRes.value.json()).alerts || []);
+      }
+      if (rRes.status === "fulfilled" && rRes.value.ok) {
+        setAlertRules((await rRes.value.json()).rules || []);
+      }
+      if (pRes.status === "fulfilled" && pRes.value.ok) {
+        const pd = await pRes.value.json();
+        setNewsSourcesMeta(pd?.feed_telemetry?.sources || {});
+      }
+    } catch {}
+  }, []);
+
+  const handleResyncAlerts = async () => {
+    setResyncingAlerts(true);
+    try {
+      const res = await fetch(`${ENGINE_URL}/news/auto-pulse?force=true`, { method: "POST" });
+      if (res.ok) {
+        const d = await res.json();
+        setNewsSourcesMeta(d?.feed_telemetry?.sources || {});
+        showToast("Alerts re-synced with live feeds.");
+        fetchAlertsAndRules();
+      }
+    } finally {
+      setResyncingAlerts(false);
+    }
+  };
+
+  const handleAddAlertRule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newRulePattern.trim()) return;
+    const res = await fetch(`${ENGINE_URL}/super-admin/api/alerts/rules`, {
+      method: "POST",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      credentials: "include",
+      body: JSON.stringify({
+        rule_name: newRuleName.trim() || newRulePattern.trim(),
+        rule_type: newRuleType,
+        pattern: newRulePattern.trim(),
+        severity: "MEDIUM",
+        is_active: true,
+      }),
+    });
+    if (res.ok) {
+      setNewRuleName("");
+      setNewRulePattern("");
+      showToast("AI News Filter rule saved.");
+      fetchAlertsAndRules();
+    }
+  };
+
+  const handleDeleteAlertRule = async (id: string) => {
+    const res = await fetch(`${ENGINE_URL}/super-admin/api/alerts/rules/${id}`, {
+      method: "DELETE",
+      headers: authHeaders(),
+      credentials: "include",
+    });
+    if (res.ok) {
+      setAlertRules((prev) => prev.filter((r) => r.id !== id));
+      showToast("Rule deleted.");
+    }
+  };
+
+  const fetchSecurityData = useCallback(async () => {
+    try {
+      const res = await fetch(`${ENGINE_URL}/super-admin/api/security/status`, {
+        headers: authHeaders(),
+        credentials: "include",
+      });
+      if (res.ok) setSecurityData(await res.json());
+    } catch {}
+  }, []);
+
+  const fetchAdminProfileData = useCallback(async () => {
+    try {
+      const res = await fetch(`${ENGINE_URL}/super-admin/api/profile`, {
+        headers: authHeaders(),
+        credentials: "include",
+      });
+      if (res.ok) {
+        const d = await res.json();
+        setAdminProfileData(d);
+        setProfName(d.profile?.full_name || "Super Admin");
+        setProfEmail(d.profile?.email || actorInfo.email);
+        setProfPhone(d.profile?.phone_number || "");
+      }
+    } catch {}
+  }, [actorInfo.email]);
 
   const fetchSmartMoneyOverlap = useCallback(
     async (cat = smCategory, sty = smStyle, vol = smWithVol) => {
@@ -384,20 +686,14 @@ export default function SuperAdminPortal() {
 
   const seedDefaultFunds = async () => {
     try {
-      const res = await fetch(`${ENGINE_URL}/smart-money/funds/seed-defaults`, {
-        method: "POST",
-      });
+      const res = await fetch(`${ENGINE_URL}/smart-money/funds/seed-defaults`, { method: "POST" });
       if (res.ok) {
         const d = await res.json();
         showToast(`Seeded ${d.seeded_count || 15} default MF funds.`);
         fetchSmartMoneyOverlap();
         fetchSmFundsSummary(smFundCat);
-      } else {
-        showToast("Failed to seed default funds.");
       }
-    } catch {
-      showToast("Error seeding funds.");
-    }
+    } catch {}
   };
 
   const runSmAutoSync = async () => {
@@ -412,24 +708,17 @@ export default function SuperAdminPortal() {
       const d = await res.json();
       setSmSyncReport(d);
       if ((d.synced_count || 0) > 0) {
-        showToast(`Synced ${d.synced_count} fund(s).`);
         fetchSmartMoneyOverlap();
         fetchSmFundsSummary(smFundCat);
-      } else {
-        showToast("Auto-sync needs CSV upload fallback.");
       }
-    } catch {
-      showToast("Auto-sync request failed.");
+    } finally {
+      setSmSyncing(false);
     }
-    setSmSyncing(false);
   };
 
   const handleSmCsvUpload = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!csvFile || !csvFundName.trim()) {
-      showToast("Select a CSV/Excel file and enter fund name.");
-      return;
-    }
+    if (!csvFile || !csvFundName.trim()) return;
     setCsvUploading(true);
     try {
       const fd = new FormData();
@@ -441,59 +730,16 @@ export default function SuperAdminPortal() {
         method: "POST",
         body: fd,
       });
-      const d = await res.json();
-      if (!res.ok) throw new Error(d.detail || "Upload failed");
-      showToast(`Uploaded ${d.saved_rows} rows for ${d.fund_name}.`);
-      setCsvFile(null);
-      fetchSmartMoneyOverlap();
-      fetchSmFundsSummary(smFundCat);
-    } catch (err: any) {
-      showToast(`CSV Error: ${err.message}`);
+      if (res.ok) {
+        showToast("CSV uploaded.");
+        setCsvFile(null);
+        fetchSmartMoneyOverlap();
+        fetchSmFundsSummary(smFundCat);
+      }
+    } finally {
+      setCsvUploading(false);
     }
-    setCsvUploading(false);
   };
-
-  const fetchWatchlist = useCallback(async () => {
-    try {
-      const res = await fetch(`${ENGINE_URL}/watchlist`);
-      if (res.ok) {
-        const d = await res.json();
-        setWatchlist(Array.isArray(d.symbols) ? d.symbols : []);
-      }
-    } catch {}
-  }, []);
-
-  const saveWatchlist = async (next: string[]) => {
-    setWatchlist(next);
-    await fetch(`${ENGINE_URL}/watchlist`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ symbols: next }),
-    });
-    showToast("Watchlist updated.");
-  };
-
-  const fetchNews = useCallback(async () => {
-    setLoading(true);
-    try {
-      const res = await fetch(`${ENGINE_URL}/news/auto-pulse`);
-      if (res.ok) {
-        const d = await res.json();
-        setNewsItems(d.raw_headlines || d.stage1_candidates || []);
-      }
-    } catch {}
-    setLoading(false);
-  }, []);
-
-  const fetchAlerts = useCallback(async () => {
-    try {
-      const res = await fetch(`${ENGINE_URL}/alerts`);
-      if (res.ok) {
-        const d = await res.json();
-        setAlerts(d.alerts || []);
-      }
-    } catch {}
-  }, []);
 
   const fetchInstitutional = useCallback(async () => {
     setLoading(true);
@@ -510,34 +756,38 @@ export default function SuperAdminPortal() {
 
   useEffect(() => {
     if (!authed) return;
-    if (tab === "RESEARCH") fetchModelTargets();
+    if (tab === "RESEARCH") {
+      fetchModelTargets();
+      fetchWatchlist();
+      fetchScreener();
+    }
     if (tab === "COMPLIANCE") fetchAuditLogs();
-    if (tab === "SCREENER" && screenerData.length === 0) fetchScreener();
+    if (tab === "SECURITY") fetchSecurityData();
+    if (tab === "PROFILE_ADMINS") fetchAdminProfileData();
+    if (tab === "MY_PORTFOLIO") fetchMyPortfolio();
     if (tab === "SMART_MONEY") {
       if (smOverlap.length === 0) fetchSmartMoneyOverlap();
       if (smFundsSummary.length === 0) fetchSmFundsSummary(smFundCat);
     }
-    if (tab === "WATCHLIST") fetchWatchlist();
-    if (tab === "NEWS" && newsItems.length === 0) fetchNews();
-    if (tab === "ALERTS") fetchAlerts();
+    if (tab === "ALERTS") fetchAlertsAndRules();
     if (tab === "INSTITUTIONAL" && !instData) fetchInstitutional();
   }, [
     authed,
     tab,
     fetchModelTargets,
-    fetchAuditLogs,
+    fetchWatchlist,
     fetchScreener,
+    fetchAuditLogs,
+    fetchSecurityData,
+    fetchAdminProfileData,
+    fetchMyPortfolio,
     fetchSmartMoneyOverlap,
     fetchSmFundsSummary,
-    fetchWatchlist,
-    fetchNews,
-    fetchAlerts,
+    fetchAlertsAndRules,
     fetchInstitutional,
-    screenerData.length,
     smOverlap.length,
     smFundsSummary.length,
     smFundCat,
-    newsItems.length,
     instData,
   ]);
 
@@ -559,6 +809,12 @@ export default function SuperAdminPortal() {
       if (d.token && typeof window !== "undefined") {
         sessionStorage.setItem("CHA_SUPER_ADMIN_TOKEN", d.token);
       }
+      setActorInfo({
+        email: "super-admin",
+        role: d.role || "SUPER_ADMIN",
+        is_sub_admin: Boolean(d.is_sub_admin),
+        permissions: d.permissions || {},
+      });
       setAuthed(true);
       setTotpCode("");
       await fetchOverview();
@@ -583,53 +839,62 @@ export default function SuperAdminPortal() {
         const data = await res.json();
         setClientDetail(data);
         setMetaForm(data.internal_metadata || {});
-      } else {
-        setClientDetail({ holdings: [], internal_metadata: {}, portfolio: { summary: {} } });
       }
-    } catch {
-      setClientDetail({ holdings: [], internal_metadata: {}, portfolio: { summary: {} } });
+    } catch {}
+  };
+
+  const runFundHoldersSearch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!fundHoldersQuery.trim()) return;
+    setFundHoldersLoading(true);
+    try {
+      const qs = new URLSearchParams({ q: fundHoldersQuery.trim() });
+      if (clientFirmFilter !== "ALL") qs.set("desk_owner_id", clientFirmFilter);
+      const res = await fetch(`${ENGINE_URL}/super-admin/api/clients/fund-holders?${qs.toString()}`, {
+        headers: authHeaders(),
+        credentials: "include",
+      });
+      if (res.ok) setFundHoldersList((await res.json()).holders || []);
+    } finally {
+      setFundHoldersLoading(false);
     }
   };
 
   const handlePartialSell = async () => {
     if (!editPos || !trimQty || !trimPrice) return;
-    try {
-      const res = await fetch(`${ENGINE_URL}/portfolio/partial-sell/${editPos.id}`, {
-        method: "POST",
-        headers: authHeaders({ "Content-Type": "application/json" }),
-        body: JSON.stringify({
-          sell_qty: Number(trimQty),
-          sell_price: Number(trimPrice),
-          note: "Super Admin Trim/Sell",
-        }),
-      });
-      if (!res.ok) throw new Error(await res.text());
+    const res = await fetch(`${ENGINE_URL}/portfolio/partial-sell/${editPos.id}`, {
+      method: "POST",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({
+        sell_qty: Number(trimQty),
+        sell_price: Number(trimPrice),
+        note: "Super Admin Trim/Sell",
+      }),
+    });
+    if (res.ok) {
       showToast(`Sold ${trimQty} shares of ${editPos.symbol}`);
       setEditPos(null);
-      if (selectedClient) await openClientDetail(selectedClient);
+      if (tab === "MY_PORTFOLIO") fetchMyPortfolio();
+      else if (selectedClient) await openClientDetail(selectedClient);
       fetchOverview();
-    } catch (e: any) {
-      showToast(`Sell Error: ${e.message}`);
     }
   };
 
   const handleUpdateLevels = async () => {
     if (!editPos) return;
-    try {
-      const res = await fetch(`${ENGINE_URL}/portfolio/update/${editPos.id}`, {
-        method: "PATCH",
-        headers: authHeaders({ "Content-Type": "application/json" }),
-        body: JSON.stringify({
-          stop_loss: editSl !== "" ? Number(editSl) : undefined,
-          target_price: editTgt !== "" ? Number(editTgt) : undefined,
-        }),
-      });
-      if (!res.ok) throw new Error(await res.text());
+    const res = await fetch(`${ENGINE_URL}/portfolio/update/${editPos.id}`, {
+      method: "PATCH",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({
+        stop_loss: editSl !== "" ? Number(editSl) : undefined,
+        target_price: editTgt !== "" ? Number(editTgt) : undefined,
+      }),
+    });
+    if (res.ok) {
       showToast(`Updated SL/Target for ${editPos.symbol}`);
       setEditPos(null);
-      if (selectedClient) await openClientDetail(selectedClient);
-    } catch (e: any) {
-      showToast(`Update Error: ${e.message}`);
+      if (tab === "MY_PORTFOLIO") fetchMyPortfolio();
+      else if (selectedClient) await openClientDetail(selectedClient);
     }
   };
 
@@ -639,17 +904,37 @@ export default function SuperAdminPortal() {
       String(pos.cmp || pos.avg_buy_price)
     );
     if (!exitP) return;
-    try {
-      const res = await fetch(
-        `${ENGINE_URL}/portfolio/close/${pos.id}?exit_price=${Number(exitP)}`,
-        { method: "DELETE", headers: authHeaders() }
-      );
-      if (!res.ok) throw new Error(await res.text());
+    const res = await fetch(`${ENGINE_URL}/portfolio/close/${pos.id}?exit_price=${Number(exitP)}`, {
+      method: "DELETE",
+      headers: authHeaders(),
+    });
+    if (res.ok) {
       showToast(`Exited full position: ${pos.symbol}`);
-      if (selectedClient) await openClientDetail(selectedClient);
+      if (tab === "MY_PORTFOLIO") fetchMyPortfolio();
+      else if (selectedClient) await openClientDetail(selectedClient);
       fetchOverview();
-    } catch (e: any) {
-      showToast(`Exit Error: ${e.message}`);
+    }
+  };
+
+  const handleMyPortfolioBuy = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!mySym.trim() || !myQty || !myBuy) return;
+    const res = await fetch(`${ENGINE_URL}/portfolio/add`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        owner_id: DEFAULT_OWNER_ID,
+        symbol: mySym.trim().toUpperCase(),
+        quantity: Number(myQty),
+        avg_buy_price: Number(myBuy),
+        stop_loss: Number(mySl) || 0,
+        target_price: Number(myTgt) || 0,
+      }),
+    });
+    if (res.ok) {
+      setMySym(""); setMyQty(""); setMyBuy(""); setMySl(""); setMyTgt("");
+      showToast("Added holding to personal admin portfolio.");
+      fetchMyPortfolio();
     }
   };
 
@@ -664,12 +949,7 @@ export default function SuperAdminPortal() {
       const data = await res.json();
       setAlertModal({ type: "SUMMARY", symbol: alert.symbol, loading: false, data: data.summary });
     } catch {
-      setAlertModal({
-        type: "SUMMARY",
-        symbol: alert.symbol,
-        loading: false,
-        data: { overview: "Failed to load AI summary." },
-      });
+      setAlertModal({ type: "SUMMARY", symbol: alert.symbol, loading: false, data: { overview: "Failed." } });
     }
   };
 
@@ -716,37 +996,34 @@ export default function SuperAdminPortal() {
         cash_available: selectedClient.cash,
         unrealized_pnl: selectedClient.pnl,
       },
-      logoUrl:
-        typeof window !== "undefined"
-          ? `${window.location.origin}/icon-512.png`
-          : "/icon-512.png",
+      logoUrl: typeof window !== "undefined" ? `${window.location.origin}/icon-512.png` : "/icon-512.png",
       assumedNiftyCagr: 12.0,
       onPopupBlocked: () => showToast("Popup blocked. Allow popups to download PDF."),
     });
   };
 
-  const saveClientMeta = async () => {
+  const saveClientMetaWithOtp = () => {
     if (!selectedOwnerId) return;
-    setSavingMeta(true);
-    try {
-      const res = await fetch(
-        `${ENGINE_URL}/super-admin/api/client/${selectedOwnerId}/metadata`,
-        {
+    triggerOtpAction("EDIT_PORTFOLIO", `OTP to Save Client Metadata (${selectedClient?.full_name || selectedOwnerId})`, async (otpCode) => {
+      setSavingMeta(true);
+      try {
+        const res = await fetch(`${ENGINE_URL}/super-admin/api/client/${selectedOwnerId}/metadata`, {
           method: "PUT",
           headers: authHeaders({ "Content-Type": "application/json" }),
           credentials: "include",
-          body: JSON.stringify(metaForm),
+          body: JSON.stringify({ ...metaForm, require_otp: true, otp_code: otpCode }),
+        });
+        if (res.ok) {
+          showToast("Client internal metadata saved (OTP verified).");
+          fetchOverview();
+        } else {
+          const err = await res.json().catch(() => ({}));
+          showToast(err.detail || "OTP/Save failed.");
         }
-      );
-      if (res.ok) {
-        showToast("Client internal metadata saved.");
-        fetchOverview();
-      } else {
-        showToast("Failed to save metadata.");
+      } finally {
+        setSavingMeta(false);
       }
-    } finally {
-      setSavingMeta(false);
-    }
+    });
   };
 
   const saveModelTarget = async (e: React.FormEvent) => {
@@ -766,15 +1043,8 @@ export default function SuperAdminPortal() {
     if (res.ok) {
       showToast(`Saved ${newTarget.symbol.toUpperCase()} to Model Portfolio.`);
       setNewTarget({
-        symbol: "",
-        sector: "OTHER",
-        target_weight_pct: "5",
-        rating: "BUY",
-        buy_zone: "",
-        hard_stop_loss: "0",
-        target_1y: "0",
-        client_thesis: "",
-        internal_notes: "",
+        symbol: "", sector: "OTHER", target_weight_pct: "5", rating: "BUY",
+        buy_zone: "", hard_stop_loss: "0", target_1y: "0", client_thesis: "", internal_notes: "",
       });
       fetchModelTargets();
     }
@@ -787,10 +1057,8 @@ export default function SuperAdminPortal() {
       credentials: "include",
     });
     if (res.ok) {
-      showToast(`Removed ${symbol} from Model Portfolio.`);
       setModelTargets((prev) => prev.filter((x) => x.symbol !== symbol));
-    } else {
-      showToast(`Failed to remove ${symbol}.`);
+      showToast(`Removed ${symbol}.`);
     }
   };
 
@@ -806,11 +1074,9 @@ export default function SuperAdminPortal() {
         body: JSON.stringify({ symbols: [clean] }),
       });
       if (res.ok) setBenchResult(await res.json());
-      else showToast("Benchmark test failed.");
-    } catch {
-      showToast("Error reaching benchmark API.");
+    } finally {
+      setBenchLoading(false);
     }
-    setBenchLoading(false);
   };
 
   const dismissAlert = async (id: string) => {
@@ -821,31 +1087,81 @@ export default function SuperAdminPortal() {
     }
   };
 
-  const toggleClientActive = async (profileId: string, nextActive: boolean) => {
-    const res = await fetch(
-      `${ENGINE_URL}/super-admin/api/client/${profileId}/suspend`,
-      {
+  const toggleClientActiveWithOtp = (profileId: string, fullName: string, nextActive: boolean) => {
+    triggerOtpAction(
+      "SUSPEND_ACCOUNT",
+      `OTP to ${nextActive ? "Reactivate" : "Suspend"} ${fullName}`,
+      async (otpCode) => {
+        const res = await fetch(`${ENGINE_URL}/super-admin/api/client/${profileId}/suspend`, {
+          method: "POST",
+          headers: authHeaders({ "Content-Type": "application/json" }),
+          credentials: "include",
+          body: JSON.stringify({ is_active: nextActive, otp_code: otpCode }),
+        });
+        if (res.ok) {
+          showToast(`Account ${nextActive ? "reactivated" : "suspended"}.`);
+          fetchOverview();
+          fetchSecurityData();
+        } else {
+          showToast("OTP verification failed.");
+        }
+      }
+    );
+  };
+
+  const unbindDevicesWithOtp = (profileId: string, label: string) => {
+    triggerOtpAction("FORCE_LOGOUT", `OTP to Force Logout ${label}`, async (otpCode) => {
+      const res = await fetch(`${ENGINE_URL}/super-admin/api/client/${profileId}/unbind-devices`, {
         method: "POST",
         headers: authHeaders({ "Content-Type": "application/json" }),
         credentials: "include",
-        body: JSON.stringify({ is_active: nextActive }),
+        body: JSON.stringify({ otp_code: otpCode }),
+      });
+      if (res.ok) {
+        showToast("Force logout executed & sessions revoked.");
+        fetchOverview();
+        fetchSecurityData();
+      } else {
+        showToast("OTP verification failed.");
       }
-    );
-    if (res.ok) {
-      showToast(`Account ${nextActive ? "reactivated" : "suspended"}.`);
-      fetchOverview();
-    }
+    });
   };
 
-  const unbindDevices = async (profileId: string) => {
-    const res = await fetch(
-      `${ENGINE_URL}/super-admin/api/client/${profileId}/unbind-devices`,
-      { method: "POST", headers: authHeaders(), credentials: "include" }
+  const exportComplianceCsv = () => {
+    const rows = [
+      ["Timestamp", "Actor", "Action", "Target", "Details"],
+      ...auditLogs.map((l: any) => [
+        l.created_at || "",
+        l.actor_email || "",
+        l.action_type || "",
+        l.target_owner_id || "",
+        String(l.details || "").replace(/,/g, ";"),
+      ]),
+    ];
+    const csv = rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(",")).join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `compliance_audit_${compFrom || "all"}_${compTo || "now"}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const exportCompliancePdfPrint = () => {
+    const win = window.open("", "_blank");
+    if (!win) return;
+    const trs = auditLogs
+      .map(
+        (l: any) =>
+          `<tr><td>${String(l.created_at || "").slice(0, 19)}</td><td>${l.actor_email || ""}</td><td>${l.action_type || ""}</td><td>${l.details || ""}</td></tr>`
+      )
+      .join("");
+    win.document.write(
+      `<html><head><title>Compliance Audit Report</title><style>body{font-family:Inter,sans-serif;padding:24px}table{width:100%;border-collapse:collapse;font-size:12px}th,td{border:1px solid #cbd5e1;padding:8px;text-align:left}</style></head><body><h2>Cha-AI Technologies — Compliance Audit Export</h2><p>Range: ${compFrom || "Start"} to ${compTo || "Latest"}</p><table><thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Details</th></tr></thead><tbody>${trs}</tbody></table></body></html>`
     );
-    if (res.ok) {
-      showToast("All trusted devices unbound (force logout).");
-      fetchOverview();
-    }
+    win.document.close();
+    win.print();
   };
 
   const isDark = theme === "dark";
@@ -858,9 +1174,7 @@ export default function SuperAdminPortal() {
       --border-strong: ${isDark ? "#334155" : "#DDD6FE"};
       --text: ${isDark ? "#E2E8F0" : "#0F172A"};
       --muted: ${isDark ? "#94A3B8" : "#475569"};
-      --accent: ${isDark ? "#7C3AED" : "#5B21B6"};
       --accent-grad: linear-gradient(135deg, #4C1D95 0%, #7C3AED 100%);
-      --accent-text: #FFFFFF;
       --blue: ${isDark ? "#C4B5FD" : "#5B21B6"};
       --pos: ${isDark ? "#34D399" : "#059669"};
       --neg: ${isDark ? "#FB7185" : "#E11D48"};
@@ -870,111 +1184,44 @@ export default function SuperAdminPortal() {
       color: var(--text);
       font-family: ${isDark ? "'JetBrains Mono', ui-monospace, monospace" : "'Inter', ui-sans-serif, system-ui, -apple-system, sans-serif"};
       box-sizing: border-box;
-      transition: background 0.2s, color 0.2s;
-      display: flex;
-      flex-direction: column;
+      display: flex; flex-direction: column;
     }
-    .sa-header {
-      position: sticky; top: 0; z-index: 30;
-      background: ${isDark ? "rgba(9, 13, 18, 0.96)" : "linear-gradient(135deg, #1E1B4B 0%, #3B0764 48%, #5B21B6 100%)"};
-      border-bottom: 1px solid ${isDark ? "#1E293B" : "rgba(221, 214, 254, 0.25)"};
-      padding: 14px 24px;
-      box-shadow: 0 8px 24px rgba(30, 27, 75, 0.18);
-    }
-    .sa-header-inner {
-      max-width: 1440px; margin: 0 auto;
-      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px;
-    }
-    .sa-body {
-      flex: 1; max-width: 1440px; width: 100%; margin: 0 auto;
-      padding: 20px 24px; box-sizing: border-box;
-    }
-    .sa-center {
-      min-height: 100vh;
-      background: ${isDark ? "#06090F" : "linear-gradient(135deg, #1E1B4B 0%, #3B0764 48%, #6D28D9 100%)"};
-      color: ${isDark ? "#E2E8F0" : "#0F172A"};
-      display: flex; align-items: center; justify-content: center; padding: 16px;
-      font-family: 'Inter', ui-sans-serif, system-ui, sans-serif;
-    }
-    .sa-auth-box {
-      width: 100%; max-width: 390px;
-      background: ${isDark ? "#0D1526" : "#FFFFFF"};
-      border: 1px solid ${isDark ? "#1E293B" : "#DDD6FE"};
-      border-radius: 20px; padding: 30px;
-      box-shadow: 0 24px 60px rgba(15, 23, 42, 0.32);
-    }
-    .sa-brand { color: #FFFFFF; font-weight: 800; font-size: 16px; letter-spacing: -0.01em; }
+    .sa-header { position: sticky; top: 0; z-index: 30; background: ${isDark ? "rgba(9, 13, 18, 0.96)" : "linear-gradient(135deg, #1E1B4B 0%, #3B0764 48%, #5B21B6 100%)"}; border-bottom: 1px solid ${isDark ? "#1E293B" : "rgba(221, 214, 254, 0.25)"}; padding: 14px 24px; }
+    .sa-header-inner { max-width: 1440px; margin: 0 auto; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; }
+    .sa-body { flex: 1; max-width: 1440px; width: 100%; margin: 0 auto; padding: 20px 24px; box-sizing: border-box; }
+    .sa-center { min-height: 100vh; background: ${isDark ? "#06090F" : "linear-gradient(135deg, #1E1B4B 0%, #3B0764 48%, #6D28D9 100%)"}; color: ${isDark ? "#E2E8F0" : "#0F172A"}; display: flex; align-items: center; justify-content: center; padding: 16px; }
+    .sa-auth-box { width: 100%; max-width: 390px; background: ${isDark ? "#0D1526" : "#FFFFFF"}; border: 1px solid var(--border-strong); border-radius: 20px; padding: 30px; }
+    .sa-brand { color: #FFFFFF; font-weight: 800; font-size: 16px; }
     .sa-sub { color: var(--muted); font-size: 12px; margin-top: 3px; }
     .sa-header-sub { color: #DDD6FE; font-size: 11px; margin-top: 2px; }
-    .sa-input {
-      width: 100%; box-sizing: border-box;
-      background: ${isDark ? "#07090C" : "#F8FAFC"};
-      border: 1px solid ${isDark ? "#334155" : "#CBD5E1"};
-      color: var(--text); border-radius: 10px; padding: 9px 12px; font-size: 12.5px;
-    }
-    .sa-otp {
-      font-size: 26px; letter-spacing: 0.45em; text-align: center;
-      color: ${isDark ? "#C4B5FD" : "#5B21B6"}; font-weight: 800;
-      padding: 12px; margin: 18px 0; font-family: ui-monospace, monospace;
-    }
-    .sa-btn {
-      background: var(--card-alt); color: var(--text);
-      border: 1px solid var(--border); border-radius: 999px;
-      padding: 7px 14px; font-size: 11.5px; font-weight: 700;
-      cursor: pointer; display: inline-flex; align-items: center; gap: 5px; transition: 0.16s;
-    }
-    .sa-btn:hover { border-color: var(--border-strong); }
-    .sa-btn-accent { background: var(--accent-grad); color: #FFFFFF; border-color: transparent; box-shadow: 0 4px 12px rgba(91,33,182,0.22); }
-    .sa-btn-blue { background: ${isDark ? "#2E1065" : "#F5F3FF"}; color: var(--blue); border-color: ${isDark ? "#5B21B6" : "#C4B5FD"}; }
-    .sa-btn-amber { background: ${isDark ? "#451A03" : "#FFFBEB"}; color: var(--amber); border-color: ${isDark ? "#B45309" : "#FCD34D"}; }
-    .sa-btn-red { background: ${isDark ? "#4C0519" : "#FFF1F2"}; color: var(--neg); border-color: ${isDark ? "#9F1239" : "#FECDD3"}; }
-    .sa-header-btn {
-      background: rgba(255,255,255,0.12); color: #FFFFFF;
-      border: 1px solid rgba(255,255,255,0.32); border-radius: 999px;
-      padding: 6px 13px; font-size: 11.5px; font-weight: 700; cursor: pointer;
-    }
+    .sa-input { width: 100%; box-sizing: border-box; background: ${isDark ? "#07090C" : "#F8FAFC"}; border: 1px solid ${isDark ? "#334155" : "#CBD5E1"}; color: var(--text); border-radius: 10px; padding: 9px 12px; font-size: 12.5px; }
+    .sa-otp { font-size: 26px; letter-spacing: 0.45em; text-align: center; color: var(--blue); font-weight: 800; padding: 12px; margin: 18px 0; font-family: ui-monospace, monospace; }
+    .sa-btn { background: var(--card-alt); color: var(--text); border: 1px solid var(--border); border-radius: 999px; padding: 7px 14px; font-size: 11.5px; font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; }
+    .sa-btn-accent { background: var(--accent-grad); color: #FFFFFF; border-color: transparent; }
+    .sa-btn-blue { background: ${isDark ? "#2E1065" : "#F5F3FF"}; color: var(--blue); border-color: #C4B5FD; }
+    .sa-btn-amber { background: ${isDark ? "#451A03" : "#FFFBEB"}; color: var(--amber); border-color: #FCD34D; }
+    .sa-btn-red { background: ${isDark ? "#4C0519" : "#FFF1F2"}; color: var(--neg); border-color: #FECDD3; }
+    .sa-header-btn { background: rgba(255,255,255,0.12); color: #FFFFFF; border: 1px solid rgba(255,255,255,0.32); border-radius: 999px; padding: 6px 13px; font-size: 11.5px; font-weight: 700; cursor: pointer; }
     .sa-tabs { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 18px; }
     .sa-grid-5 { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 16px; }
     .sa-grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); gap: 10px; }
     .sa-grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(235px, 1fr)); gap: 12px; }
-    .sa-clients-layout {
-      display: grid;
-      grid-template-columns: 245px minmax(0, 1fr);
-      gap: 14px;
-      align-items: start;
-    }
-    @media (max-width: 900px) {
-      .sa-clients-layout {
-        grid-template-columns: 1fr;
-      }
-    }
-    .sa-card {
-      background: var(--card); border: 1px solid var(--border);
-      border-radius: 16px; padding: 18px; margin-bottom: 14px; overflow-x: auto;
-      box-shadow: ${isDark ? "none" : "0 8px 26px rgba(30, 27, 75, 0.05)"};
-    }
+    .sa-clients-layout { display: grid; grid-template-columns: 245px minmax(0, 1fr); gap: 14px; align-items: start; }
+    @media (max-width: 900px) { .sa-clients-layout { grid-template-columns: 1fr; } }
+    .sa-card { background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 18px; margin-bottom: 14px; overflow-x: auto; }
     .sa-label { font-size: 10.5px; color: ${isDark ? "#A78BFA" : "#6D28D9"}; text-transform: uppercase; letter-spacing: 0.05em; font-weight: 700; }
     .sa-val { font-size: 21px; font-weight: 800; margin-top: 5px; }
-    .sa-pos { color: var(--pos); }
-    .sa-neg { color: var(--neg); }
-    .sa-blue { color: var(--blue); }
-    .sa-amber { color: var(--amber); }
+    .sa-pos { color: var(--pos); } .sa-neg { color: var(--neg); } .sa-blue { color: var(--blue); } .sa-amber { color: var(--amber); }
     .sa-table { width: 100%; border-collapse: collapse; font-size: 12px; }
-    .sa-table th {
-      text-align: left; padding: 10px 10px;
-      background: ${isDark ? "#0F151E" : "#F5F3FF"};
-      color: ${isDark ? "#94A3B8" : "#4C1D95"};
-      font-size: 10.5px; font-weight: 700; text-transform: uppercase;
-      border-bottom: 1px solid var(--border-strong);
-    }
-    .sa-table td { padding: 10px 10px; border-bottom: 1px solid var(--border); }
+    .sa-table th { text-align: left; padding: 10px; background: ${isDark ? "#0F151E" : "#F5F3FF"}; color: ${isDark ? "#94A3B8" : "#4C1D95"}; font-size: 10.5px; font-weight: 700; text-transform: uppercase; border-bottom: 1px solid var(--border-strong); }
+    .sa-table td { padding: 10px; border-bottom: 1px solid var(--border); }
     .sa-num { text-align: right !important; }
-    .sa-toast { position: fixed; top: 18px; right: 18px; background: var(--accent-grad); color: #FFFFFF; font-weight: 700; font-size: 12px; padding: 10px 16px; border-radius: 10px; z-index: 999; box-shadow: 0 10px 25px rgba(30,27,75,0.28); }
+    .sa-toast { position: fixed; top: 18px; right: 18px; background: var(--accent-grad); color: #FFFFFF; font-weight: 700; font-size: 12px; padding: 10px 16px; border-radius: 10px; z-index: 999; }
     .sa-err { background: #FEF2F2; border: 1px solid #FECACA; color: #B91C1C; padding: 8px 10px; border-radius: 8px; font-size: 11.5px; margin-top: 10px; }
-    .sa-breach { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; background: ${isDark ? "#2A0A0A" : "#FFF1F2"}; border: 1px solid ${isDark ? "#7F1D1D" : "#FECDD3"}; padding: 10px 14px; border-radius: 10px; font-size: 12px; margin-bottom: 8px; }
+    .sa-breach { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; background: ${isDark ? "#2A0A0A" : "#FFF1F2"}; border: 1px solid #FECDD3; padding: 10px 14px; border-radius: 10px; font-size: 12px; margin-bottom: 8px; }
     .sa-chip { display: inline-flex; align-items: center; gap: 6px; background: ${isDark ? "#1E1B4B" : "#F5F3FF"}; border: 1px solid var(--border-strong); color: var(--blue); border-radius: 999px; padding: 6px 13px; font-size: 12px; font-weight: 700; }
     .sa-modal-backdrop { position: fixed; inset: 0; background: rgba(15, 23, 42, 0.72); backdrop-filter: blur(5px); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 1000; }
-    .sa-modal { width: 100%; max-width: 520px; max-height: 84vh; overflow-y: auto; background: var(--card); border: 1px solid var(--border-strong); border-radius: 16px; padding: 20px; box-shadow: 0 24px 60px rgba(30,27,75,0.35); }
+    .sa-modal { width: 100%; max-width: 520px; max-height: 84vh; overflow-y: auto; background: var(--card); border: 1px solid var(--border-strong); border-radius: 16px; padding: 20px; }
     .sa-news-item { display: block; padding: 11px; border-radius: 10px; background: var(--card-alt); border: 1px solid var(--border); margin-bottom: 8px; text-decoration: none; color: inherit; }
   `;
 
@@ -993,11 +1240,7 @@ export default function SuperAdminPortal() {
         <style>{styles}</style>
         <form onSubmit={handleTotpSubmit} className="sa-auth-box">
           <div style={{ display: "flex", flexDirection: "column", alignItems: "center", textAlign: "center", gap: 8, marginBottom: 6 }}>
-            <img
-              src="/icon-512.png"
-              alt="Cha-AI Technologies"
-              style={{ width: 52, height: 52, borderRadius: 12, objectFit: "cover" }}
-            />
+            <img src="/icon-512.png" alt="Cha-AI Technologies" style={{ width: 52, height: 52, borderRadius: 12, objectFit: "cover" }} />
             <div style={{ fontWeight: 800, fontSize: 19, color: isDark ? "#FFFFFF" : "#1E1B4B" }}>
               Cha-AI <span style={{ color: "#6D28D9" }}>Technologies</span>
             </div>
@@ -1014,11 +1257,7 @@ export default function SuperAdminPortal() {
             required
             className="sa-input sa-otp"
           />
-          <button
-            type="submit"
-            className="sa-btn sa-btn-accent"
-            style={{ width: "100%", justifyContent: "center", padding: "12px", borderRadius: 10 }}
-          >
+          <button type="submit" className="sa-btn sa-btn-accent" style={{ width: "100%", justifyContent: "center", padding: "12px", borderRadius: 10 }}>
             Unlock Super Admin
           </button>
         </form>
@@ -1028,10 +1267,28 @@ export default function SuperAdminPortal() {
 
   const agg = overview?.aggregate || {};
   const clients = overview?.clients || [];
+  const top10Firms = overview?.top_10_firms || [];
   const breaches = overview?.breach_queue || [];
   const apiTelemetry = overview?.api_telemetry || {};
   const periods = ["1W", "1M", "3M", "6M", "1Y", "3Y"];
   const selectedHoldings = clientDetail?.holdings || clientDetail?.portfolio?.holdings || [];
+
+  const visibleTabs: ([AdminTab, string, string] | false)[] = [
+    canAdmin("command") && ["COMMAND", "Command", "command"],
+    canAdmin("clients") && ["CLIENTS", "Clients", "clients"],
+    canAdmin("search") && ["SEARCH", "Search", "search"],
+    canAdmin("research") && ["RESEARCH", "Research Desk", "research"],
+    canAdmin("alerts") && ["ALERTS", `Alerts (${alerts.length})`, "alerts"],
+    canAdmin("smart_money") && ["SMART_MONEY", "Smart Money", "smart_money"],
+    canAdmin("institutional") && ["INSTITUTIONAL", "Institutional", "institutional"],
+    canAdmin("compliance") && ["COMPLIANCE", "Compliance", "compliance"],
+    canAdmin("health") && ["HEALTH", "Health Check", "health"],
+    canAdmin("security") && ["SECURITY", "Security", "security"],
+    canAdmin("tier2") && ["TIER2", "Tier-2", "tier2"],
+    canAdmin("my_portfolio") && ["MY_PORTFOLIO", "My Portfolio", "my_portfolio"],
+    canAdmin("system") && ["SYSTEM", "System", "system"],
+    canAdmin("profile") && ["PROFILE_ADMINS", "Profile & Admins", "profile"],
+  ];
 
   const volTagColor = (tag?: string) => {
     if (tag === "CALM_COMPOUNDER") return "sa-pos";
@@ -1045,221 +1302,159 @@ export default function SuperAdminPortal() {
       const q = smSearch.trim().toUpperCase();
       if (q) {
         const symMatch = String(row.symbol || "").toUpperCase().includes(q);
-        const fundMatch = (row.funds || []).some((f: any) =>
-          String(f.fund_name || "").toUpperCase().includes(q)
-        );
+        const fundMatch = (row.funds || []).some((f: any) => String(f.fund_name || "").toUpperCase().includes(q));
         if (!symMatch && !fundMatch) return false;
       }
       if (smConvFilter !== "ALL" && row.conviction_badge !== smConvFilter) return false;
-      if (smVolFilter !== "ALL") {
-        const vTag = row.volatility?.vol_tag || "UNAVAILABLE";
-        if (vTag !== smVolFilter) return false;
-      }
+      if (smVolFilter !== "ALL" && (row.volatility?.vol_tag || "UNAVAILABLE") !== smVolFilter) return false;
       return true;
     })
     .sort((a: any, b: any) => {
       const dir = smSortDir === "asc" ? 1 : -1;
       const getVal = (r: any) => {
         switch (smSortKey) {
-          case "symbol":
-            return String(r.symbol || "");
-          case "fund_count":
-            return Number(r.fund_count || 0);
-          case "gmv":
-            return (
-              Number(r.growth_count || 0) * 100 +
-              Number(r.momentum_count || 0) * 10 +
-              Number(r.value_count || 0)
-            );
-          case "avg_weight_pct":
-            return Number(r.avg_weight_pct || 0);
-          case "conviction_badge":
-            return String(r.conviction_badge || "");
-          case "atr_pct_14d":
-            return r.volatility?.atr_pct_14d ?? -999;
-          case "annual_vol_pct":
-            return r.volatility?.annual_vol_pct ?? -999;
-          case "vol_tag":
-            return String(r.volatility?.vol_tag || "ZZZ");
-          default:
-            return Number(r.fund_count || 0);
+          case "symbol": return String(r.symbol || "");
+          case "fund_count": return Number(r.fund_count || 0);
+          case "avg_weight_pct": return Number(r.avg_weight_pct || 0);
+          default: return Number(r.fund_count || 0);
         }
       };
       const va = getVal(a);
       const vb = getVal(b);
-      if (typeof va === "string" && typeof vb === "string") return va.localeCompare(vb) * dir;
-      return (va > vb ? 1 : va < vb ? -1 : 0) * dir;
+      return typeof va === "string" ? va.localeCompare(vb) * dir : (va > vb ? 1 : va < vb ? -1 : 0) * dir;
     });
 
-  const sortArrow = (key: string) =>
-    smSortKey === key ? (smSortDir === "asc" ? " ▲" : " ▼") : "";
+  const sortArrow = (key: string) => (smSortKey === key ? (smSortDir === "asc" ? " ▲" : " ▼") : "");
+
+  const allFirmsForFilter: { id: string; name: string }[] = Array.from(
+    new Map(
+      clients.map((c: any) => [
+        String(c.desk_owner_id || c.owner_id || "INTERNAL"),
+        String(c.firm_name || "Cha-AI Internal"),
+      ])
+    ).entries()
+  ).map(([id, name]) => ({ id, name }));
+
+  const filteredSecuritySessions = (securityData?.active_sessions || []).filter((s: any) => {
+    const firmOk = secFirmFilter === "ALL" || String(s.desk_owner_id || "") === secFirmFilter;
+    const q = secClientSearch.trim().toLowerCase();
+    const qOk = !q || String(s.email || "").toLowerCase().includes(q) || String(s.role || "").toLowerCase().includes(q);
+    return firmOk && qOk;
+  });
 
   return (
     <div className="sa-root">
       <style>{styles}</style>
       {toast && <div className="sa-toast">{toast}</div>}
 
-      {/* PAYNEXT-STYLE GRADIENT HEADER */}
       <header className="sa-header">
         <div className="sa-header-inner">
           <a href="/" style={{ display: "flex", alignItems: "center", gap: 12, textDecoration: "none", color: "inherit" }}>
-            <img
-              src="/icon-512.png"
-              alt="Cha-AI Technologies"
-              style={{ width: 40, height: 40, borderRadius: 10, objectFit: "cover", border: "1px solid rgba(255,255,255,0.35)" }}
-            />
+            <img src="/icon-512.png" alt="Cha-AI Technologies" style={{ width: 40, height: 40, borderRadius: 10, objectFit: "cover", border: "1px solid rgba(255,255,255,0.35)" }} />
             <div>
-              <div className="sa-brand">Cha-AI Technologies // Super Admin</div>
+              <div className="sa-brand">Cha-AI Technologies // Super Admin {actorInfo.is_sub_admin ? "(Sub-Admin)" : ""}</div>
               <div className="sa-header-sub">Institutional research, as simple as a cup of tea.</div>
             </div>
           </a>
-          <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-            <button onClick={toggleTheme} className="sa-header-btn">
-              {isDark ? "☀ Light SaaS" : "🌙 Dark Pro"}
-            </button>
-            <button onClick={fetchOverview} className="sa-header-btn">
-              {loading ? "Syncing..." : "↻ Refresh"}
-            </button>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <button onClick={toggleTheme} className="sa-header-btn">{isDark ? "☀ Light SaaS" : "🌙 Dark Pro"}</button>
+            <button onClick={fetchOverview} className="sa-header-btn">{loading ? "Syncing..." : "↻ Refresh"}</button>
           </div>
         </div>
       </header>
 
       <div className="sa-body">
-        {/* Native Unified Tab Bar */}
         <div className="sa-tabs">
-          {(
-            [
-              ["COMMAND", "Command"],
-              ["CLIENTS", "Clients"],
-              ["SEARCH", "Search"],
-              ["RESEARCH", "Research Desk"],
-              ["SCREENER", "Screener"],
-              ["SMART_MONEY", "Smart Money"],
-              ["WATCHLIST", "Watchlist"],
-              ["NEWS", "News"],
-              ["ALERTS", `Alerts (${alerts.length})`],
-              ["INSTITUTIONAL", "Institutional"],
-              ["COMPLIANCE", "Compliance"],
-              ["HEALTH", "Health Check"],
-              ["SECURITY", "Security"],
-              ["TIER2", "Tier-2"],
-              ["SYSTEM", "System"],
-            ] as [AdminTab, string][]
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              onClick={() => setTab(id)}
-              className={`sa-btn ${tab === id ? "sa-btn-accent" : ""}`}
-            >
-              {label}
-            </button>
-          ))}
+          {visibleTabs.filter(Boolean).map((item) => {
+            const [id, label] = item as [AdminTab, string, string];
+            return (
+              <button key={id} onClick={() => setTab(id)} className={`sa-btn ${tab === id ? "sa-btn-accent" : ""}`}>
+                {label}
+              </button>
+            );
+          })}
         </div>
 
         {/* [S1] COMMAND */}
-        {tab === "COMMAND" && (
+        {tab === "COMMAND" && canAdmin("command") && (
           <div>
             <div className="sa-grid-5">
-              <div className="sa-card">
-                <div className="sa-label">Total Platform AUM</div>
-                <div className="sa-val sa-blue">{fmtInr(agg.total_aum)}</div>
-              </div>
-              <div className="sa-card">
-                <div className="sa-label">Deployed Capital</div>
-                <div className="sa-val">{fmtInr(agg.total_invested)}</div>
-              </div>
-              <div className="sa-card">
-                <div className="sa-label">Uninvested Cash</div>
-                <div className="sa-val sa-amber">{fmtInr(agg.total_cash)}</div>
-              </div>
-              <div className="sa-card">
-                <div className="sa-label">Open Platform P&amp;L</div>
-                <div className={`sa-val ${(agg.total_open_pnl || 0) >= 0 ? "sa-pos" : "sa-neg"}`}>
-                  {(agg.total_open_pnl || 0) >= 0 ? "+" : ""}{fmtInr(agg.total_open_pnl)}
-                </div>
-              </div>
-              <div className="sa-card">
-                <div className="sa-label">Rule Breaches</div>
-                <div className={`sa-val ${(agg.breach_count || 0) > 0 ? "sa-neg" : "sa-pos"}`}>
-                  {agg.breach_count || 0} Alerts
-                </div>
-              </div>
+              <div className="sa-card"><div className="sa-label">Total Platform AUM</div><div className="sa-val sa-blue">{fmtInr(agg.total_aum)}</div></div>
+              <div className="sa-card"><div className="sa-label">Total Deployed Capital</div><div className="sa-val">{fmtInr(agg.total_invested)}</div></div>
+              <div className="sa-card"><div className="sa-label">Uninvested Cash</div><div className="sa-val sa-amber">{fmtInr(agg.total_cash)}</div></div>
+              <div className="sa-card"><div className="sa-label">Open Platform P&amp;L</div><div className={`sa-val ${(agg.total_open_pnl || 0) >= 0 ? "sa-pos" : "sa-neg"}`}>{(agg.total_open_pnl || 0) >= 0 ? "+" : ""}{fmtInr(agg.total_open_pnl)}</div></div>
+              <div className="sa-card"><div className="sa-label">Rule Breaches</div><div className={`sa-val ${(agg.breach_count || 0) > 0 ? "sa-neg" : "sa-pos"}`}>{agg.breach_count || 0} Alerts</div></div>
             </div>
 
             <div className="sa-card">
-              <div className="sa-label" style={{ marginBottom: 10 }}>Live Rule-Breach &amp; Risk Queue</div>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 10 }}>
+                <div className="sa-label">Live Rule-Breach &amp; Risk Queue</div>
+                {breaches.length > 0 && (
+                  <div style={{ display: "flex", gap: 8, flex: "1 1 320px", maxWidth: 520 }}>
+                    <input className="sa-input" value={breachNoticeMsg} onChange={(e) => setBreachNoticeMsg(e.target.value)} />
+                    <button
+                      onClick={async () => {
+                        const res = await fetch(`${ENGINE_URL}/super-admin/api/command/notify-breaches`, {
+                          method: "POST",
+                          headers: authHeaders({ "Content-Type": "application/json" }),
+                          credentials: "include",
+                          body: JSON.stringify({ message: breachNoticeMsg, targets: breaches }),
+                        });
+                        if (res.ok) showToast(`Notified ${breaches.length} breach target(s).`);
+                      }}
+                      className="sa-btn sa-btn-red"
+                    >
+                      Notify Firms
+                    </button>
+                  </div>
+                )}
+              </div>
               {breaches.length === 0 ? (
                 <div className="sa-pos" style={{ fontSize: 12.5, fontWeight: 600 }}>All client portfolios within risk &amp; weight limits.</div>
               ) : (
                 breaches.map((b: any, i: number) => (
                   <div key={i} className="sa-breach">
-                    <div><strong className="sa-neg">{b.client}</strong> — {b.detail}</div>
-                    <button
-                      onClick={() => {
-                        const matched = clients.find((x: any) => x.owner_id === b.owner_id);
-                        openClientDetail(matched || { owner_id: b.owner_id, full_name: b.client });
-                      }}
-                      className="sa-btn"
-                    >
-                      Inspect →
-                    </button>
+                    <div><strong className="sa-neg">{b.client}</strong> ({b.firm_name}) — {b.detail}</div>
+                    <button onClick={() => openClientDetail(clients.find((x: any) => x.owner_id === b.owner_id) || { owner_id: b.owner_id, full_name: b.client })} className="sa-btn">Inspect →</button>
                   </div>
                 ))
               )}
             </div>
 
             <div className="sa-card">
-              <div className="sa-label" style={{ marginBottom: 10 }}>Client Health Heatmap ({clients.length})</div>
+              <div className="sa-label" style={{ marginBottom: 10 }}>Top 10 Firms Health Heatmap</div>
               <div className="sa-grid-3">
-                {clients.map((c: any) => (
-                  <button
-                    key={c.profile_id || c.email}
-                    onClick={() => openClientDetail(c)}
-                    className="sa-card"
-                    style={{
-                      margin: 0, textAlign: "left", cursor: "pointer",
-                      borderColor: c.health === "RED" ? "#E11D48" : c.health === "YELLOW" ? "#D97706" : "#059669",
-                    }}
-                  >
-                    <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 700, fontSize: 13.5 }}>
-                      <span>{c.full_name}</span>
-                      <span className={c.pnl_pct >= 0 ? "sa-pos" : "sa-neg"}>{c.pnl_pct >= 0 ? "+" : ""}{c.pnl_pct}%</span>
+                {top10Firms.map((f: any) => (
+                  <div key={f.desk_owner_id} className="sa-card" style={{ margin: 0, borderColor: f.health_score >= 75 ? "#059669" : f.health_score >= 55 ? "#D97706" : "#E11D48" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 800 }}>
+                      <span>{f.firm_name}</span>
+                      <span className={f.health_score >= 75 ? "sa-pos" : "sa-amber"}>{f.health_score}%</span>
                     </div>
-                    <div className="sa-sub">AUM: {fmtInr(c.corpus)} | Dep: {fmtInr(c.invested)}</div>
-                    <div className="sa-sub" style={{ fontSize: 11 }}>KYC: {c.kyc_status} • Breaches: {c.breaches.length}</div>
-                  </button>
+                    <div className="sa-sub">AUM: {fmtInr(f.aum)} • Dep: {fmtInr(f.deployed)}</div>
+                    <div className="sa-sub">P&amp;L: {f.pnl_pct >= 0 ? "+" : ""}{f.pnl_pct}% • Breaches: {f.breaches}</div>
+                  </div>
                 ))}
               </div>
             </div>
           </div>
         )}
 
-        {/* [S2] CLIENTS — SIDEBAR ANALYTICS & CROSS-CLIENT COMPARISON */}
-        {tab === "CLIENTS" && (() => {
-          const allFirms: string[] = Array.from(
-            new Set(clients.map((c: any) => String(c.firm_name || "Cha-AI Internal")))
-          );
-
+        {/* [S2] CLIENTS */}
+        {tab === "CLIENTS" && canAdmin("clients") && (() => {
           const filteredClientsList = clients.filter((c: any) => {
-            const firmOk =
-              clientFirmFilter === "ALL" ||
-              String(c.firm_name || "Cha-AI Internal") === clientFirmFilter;
+            const fid = String(c.desk_owner_id || c.owner_id || "INTERNAL");
+            const firmOk = clientFirmFilter === "ALL" || fid === clientFirmFilter;
             const q = clientGlobalSearch.trim().toLowerCase();
             if (!q) return firmOk;
             return (
               firmOk &&
               (String(c.full_name || "").toLowerCase().includes(q) ||
                 String(c.email || "").toLowerCase().includes(q) ||
-                String(c.pan_number || "").toLowerCase().includes(q) ||
-                String(c.mobile || c.phone || "").toLowerCase().includes(q))
+                String(c.pan_number || "").toLowerCase().includes(q))
             );
           });
 
-          const allClientTxns = (
-            clientDetail?.portfolio?.trade_history ||
-            clientDetail?.transactions ||
-            []
-          ).filter((tx: any) => {
+          const allClientTxns = (clientDetail?.portfolio?.trade_history || clientDetail?.transactions || []).filter((tx: any) => {
             const q = txnSearch.trim().toLowerCase();
             const tType = String(tx.trade_type || tx.action || "").toUpperCase();
             const tDate = String(tx.trade_date || tx.executed_at || "").slice(0, 10);
@@ -1267,62 +1462,32 @@ export default function SuperAdminPortal() {
             if (txnDateFrom && tDate < txnDateFrom) return false;
             if (txnDateTo && tDate > txnDateTo) return false;
             if (!q) return true;
-            return (
-              String(tx.symbol || "").toLowerCase().includes(q) ||
-              tType.toLowerCase().includes(q) ||
-              tDate.includes(q) ||
-              String(tx.note || "").toLowerCase().includes(q)
-            );
+            return String(tx.symbol || "").toLowerCase().includes(q) || tType.toLowerCase().includes(q);
           });
 
           return (
             <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-              {/* Top Filter & Client Search Bar */}
               <div className="sa-card" style={{ margin: 0 }}>
                 <div className="sa-grid-4">
                   <label>
                     <div className="sa-label">Filter by Firm</div>
-                    <select
-                      className="sa-input"
-                      value={clientFirmFilter}
-                      onChange={(e) => setClientFirmFilter(e.target.value)}
-                    >
+                    <select className="sa-input" value={clientFirmFilter} onChange={(e) => setClientFirmFilter(e.target.value)}>
                       <option value="ALL">All Firms ({clients.length})</option>
-                      {allFirms.map((f) => (
-                        <option key={f} value={f}>{f}</option>
-                      ))}
+                      {allFirmsForFilter.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
                     </select>
                   </label>
                   <label style={{ gridColumn: "span 2" }}>
-                    <div className="sa-label">Search Client (Name, PAN, Mobile, Email)</div>
-                    <input
-                      className="sa-input"
-                      placeholder="Type client name, PAN, phone number or email..."
-                      value={clientGlobalSearch}
-                      onChange={(e) => setClientGlobalSearch(e.target.value)}
-                    />
+                    <div className="sa-label">Search Client (Name, Email, PAN)</div>
+                    <input className="sa-input" placeholder="Search client..." value={clientGlobalSearch} onChange={(e) => setClientGlobalSearch(e.target.value)} />
                   </label>
-                  <div style={{ display: "flex", alignItems: "flex-end", gap: 8 }}>
-                    {selectedClient && (
-                      <button
-                        onClick={generateClientStatementPdf}
-                        className="sa-btn sa-btn-blue"
-                        style={{ width: "100%", justifyContent: "center" }}
-                      >
-                        📄 Statement PDF
-                      </button>
-                    )}
+                  <div style={{ display: "flex", alignItems: "flex-end" }}>
+                    {selectedClient && <button onClick={generateClientStatementPdf} className="sa-btn sa-btn-blue" style={{ width: "100%", justifyContent: "center" }}>📄 Statement PDF</button>}
                   </div>
                 </div>
               </div>
 
-              {/* Left Sidebar + Right Analytics Panel */}
               <div className="sa-clients-layout">
-                {/* LEFT SIDEBAR */}
-                <aside
-                  className="sa-card"
-                  style={{ margin: 0, padding: 12, display: "flex", flexDirection: "column", gap: 6 }}
-                >
+                <aside className="sa-card" style={{ margin: 0, padding: 12, display: "flex", flexDirection: "column", gap: 6 }}>
                   <div className="sa-label" style={{ padding: "4px 8px" }}>Client Reports</div>
                   {(
                     [
@@ -1334,357 +1499,138 @@ export default function SuperAdminPortal() {
                       ["TRANSACTIONS", "Transaction View"],
                     ] as [ClientSubTab, string][]
                   ).map(([k, lbl]) => (
-                    <button
-                      key={k}
-                      onClick={() => setClientSubTab(k)}
-                      className={`sa-btn ${clientSubTab === k ? "sa-btn-accent" : ""}`}
-                      style={{ width: "100%", justifyContent: "flex-start", borderRadius: 10 }}
-                    >
+                    <button key={k} onClick={() => setClientSubTab(k)} className={`sa-btn ${clientSubTab === k ? "sa-btn-accent" : ""}`} style={{ width: "100%", justifyContent: "flex-start", borderRadius: 10 }}>
                       {lbl}
                     </button>
                   ))}
 
-                  <div
-                    className="sa-label"
-                    style={{ padding: "12px 8px 4px", borderTop: "1px solid var(--border)", marginTop: 6 }}
-                  >
-                    Select Client ({filteredClientsList.length})
-                  </div>
-                  <div style={{ maxHeight: 360, overflowY: "auto", display: "flex", flexDirection: "column", gap: 4 }}>
-                    {filteredClientsList.map((c: any) => (
-                      <button
-                        key={c.profile_id || c.email}
-                        onClick={() => openClientDetail(c)}
-                        className="sa-btn"
-                        style={{
-                          width: "100%",
-                          justifyContent: "space-between",
-                          borderRadius: 8,
-                          padding: "7px 10px",
-                          background:
-                            selectedClient?.owner_id === c.owner_id
-                              ? isDark
-                                ? "rgba(124,58,237,0.22)"
-                                : "#F5F3FF"
-                              : undefined,
-                          borderColor:
-                            selectedClient?.owner_id === c.owner_id ? "#7C3AED" : undefined,
-                        }}
-                      >
-                        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                          {c.full_name}
-                        </span>
-                        <span className={c.pnl_pct >= 0 ? "sa-pos" : "sa-neg"} style={{ fontSize: 10.5 }}>
-                          {c.pnl_pct >= 0 ? "+" : ""}{c.pnl_pct}%
-                        </span>
-                      </button>
-                    ))}
-                  </div>
+                  <details open style={{ marginTop: 8 }}>
+                    <summary className="sa-label" style={{ cursor: "pointer", padding: "6px 8px" }}>Clients ({filteredClientsList.length})</summary>
+                    <div style={{ maxHeight: 320, overflowY: "auto", display: "flex", flexDirection: "column", gap: 4, marginTop: 4 }}>
+                      {filteredClientsList.map((c: any) => (
+                        <button key={c.profile_id || c.email} onClick={() => openClientDetail(c)} className="sa-btn" style={{ width: "100%", justifyContent: "space-between", borderRadius: 8, padding: "7px 10px", borderColor: selectedClient?.owner_id === c.owner_id ? "#7C3AED" : undefined }}>
+                          <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{c.full_name}</span>
+                          <span className={c.pnl_pct >= 0 ? "sa-pos" : "sa-neg"} style={{ fontSize: 10.5 }}>{c.pnl_pct}%</span>
+                        </button>
+                      ))}
+                    </div>
+                  </details>
                 </aside>
 
-                {/* RIGHT CONTENT PANEL */}
                 <div style={{ display: "flex", flexDirection: "column", gap: 14, minWidth: 0 }}>
                   {clientSubTab === "PNL" && (
-                    <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-                      <div className="sa-card" style={{ margin: 0 }}>
-                        <div className="sa-label" style={{ marginBottom: 10 }}>
-                          Reports P&amp;L — All Clients Overview
-                        </div>
-                        <table className="sa-table">
-                          <thead>
-                            <tr>
-                              <th>Client / Account</th>
-                              <th className="sa-num">Invested</th>
-                              <th className="sa-num">Current Value</th>
-                              <th className="sa-num">Open P&amp;L</th>
-                              <th className="sa-num">Booked P&amp;L</th>
-                              <th className="sa-num">Absolute %</th>
+                    <div className="sa-card" style={{ margin: 0 }}>
+                      <div className="sa-label" style={{ marginBottom: 10 }}>Reports P&amp;L — Firm Clients</div>
+                      <table className="sa-table">
+                        <thead><tr><th>Client</th><th>Firm</th><th className="sa-num">Invested</th><th className="sa-num">Current</th><th className="sa-num">Open P&amp;L</th><th className="sa-num">Abs %</th></tr></thead>
+                        <tbody>
+                          {filteredClientsList.map((c: any) => (
+                            <tr key={c.profile_id || c.email} onClick={() => openClientDetail(c)} style={{ cursor: "pointer" }}>
+                              <td><strong className="sa-blue">{c.full_name}</strong><div className="sa-sub">{c.email}</div></td>
+                              <td>{c.firm_name}</td>
+                              <td className="sa-num">{fmtInr(c.invested)}</td>
+                              <td className="sa-num">{fmtInr(c.current)}</td>
+                              <td className={`sa-num ${(c.pnl || 0) >= 0 ? "sa-pos" : "sa-neg"}`}>{fmtInr(c.pnl)}</td>
+                              <td className={`sa-num ${(c.pnl_pct || 0) >= 0 ? "sa-pos" : "sa-neg"}`}><strong>{c.pnl_pct}%</strong></td>
                             </tr>
-                          </thead>
-                          <tbody>
-                            {filteredClientsList.map((c: any) => (
-                              <tr key={c.profile_id || c.email} onClick={() => openClientDetail(c)} style={{ cursor: "pointer" }}>
-                                <td><strong className="sa-blue">{c.full_name}</strong><div className="sa-sub">{c.email}</div></td>
-                                <td className="sa-num">{fmtInr(c.invested)}</td>
-                                <td className="sa-num">{fmtInr(c.current)}</td>
-                                <td className={`sa-num ${(c.pnl || 0) >= 0 ? "sa-pos" : "sa-neg"}`}>{fmtInr(c.pnl)}</td>
-                                <td className="sa-num">{fmtInr(c.realized_pnl || 0)}</td>
-                                <td className={`sa-num ${(c.pnl_pct || 0) >= 0 ? "sa-pos" : "sa-neg"}`}><strong>{c.pnl_pct}%</strong></td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-
-                      {selectedHoldings.length > 0 && (
-                        <div className="sa-card" style={{ margin: 0 }}>
-                          <div className="sa-label" style={{ marginBottom: 10 }}>
-                            Stock-Wise P&amp;L, Shares, Rate &amp; CAGR — {selectedClient?.full_name}
-                          </div>
-                          <table className="sa-table">
-                            <thead>
-                              <tr>
-                                <th>Symbol</th>
-                                <th className="sa-num">Shares (Qty)</th>
-                                <th className="sa-num">Avg Rate</th>
-                                <th className="sa-num">Live Rate (CMP)</th>
-                                <th className="sa-num">Invested</th>
-                                <th className="sa-num">Current</th>
-                                <th className="sa-num">Absolute P&amp;L</th>
-                                <th className="sa-num">CAGR %</th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {selectedHoldings.map((h: any) => {
-                                const days = calcHoldingDays(h);
-                                const cagr = calcCagrPct(Number(h.invested_value || 0), Number(h.current_value || 0), days);
-                                const pnlVal = Number(h.pnl || 0);
-                                const pnlPct = Number(h.pnl_pct || 0);
-                                return (
-                                  <tr key={h.id || h.symbol}>
-                                    <td><strong className="sa-blue">{h.symbol}</strong><div className="sa-sub">~{days}d held</div></td>
-                                    <td className="sa-num"><strong>{h.quantity}</strong></td>
-                                    <td className="sa-num">₹{Number(h.avg_buy_price || 0).toFixed(2)}</td>
-                                    <td className="sa-num">₹{Number(h.cmp || h.avg_buy_price || 0).toFixed(2)}</td>
-                                    <td className="sa-num">{fmtInr(h.invested_value)}</td>
-                                    <td className="sa-num"><strong>{fmtInr(h.current_value)}</strong></td>
-                                    <td className={`sa-num ${pnlVal >= 0 ? "sa-pos" : "sa-neg"}`}>
-                                      <strong>{pnlVal >= 0 ? "+" : ""}{fmtInr(pnlVal)}</strong>
-                                      <div className="sa-sub">{pnlPct >= 0 ? "+" : ""}{pnlPct.toFixed(2)}%</div>
-                                    </td>
-                                    <td className={`sa-num ${cagr >= 0 ? "sa-pos" : "sa-neg"}`}>
-                                      <strong>{cagr >= 0 ? "+" : ""}{cagr}%</strong>
-                                    </td>
-                                  </tr>
-                                );
-                              })}
-                            </tbody>
-                          </table>
-                        </div>
-                      )}
+                          ))}
+                        </tbody>
+                      </table>
                     </div>
                   )}
+
                   {clientSubTab === "VALUATION" && (
                     <div className="sa-card" style={{ margin: 0 }}>
-                      <div className="sa-label" style={{ marginBottom: 10 }}>
-                        Portfolio Valuation {selectedClient ? `— ${selectedClient.full_name}` : "(Select a client from left)"}
-                      </div>
-                      {selectedHoldings.length === 0 ? (
-                        <div className="sa-sub">Select a client on the left sidebar to inspect live share valuation.</div>
-                      ) : (
-                        <table className="sa-table">
-                          <thead>
-                            <tr>
-                              <th>Symbol</th><th className="sa-num">Qty</th><th className="sa-num">Avg Buy</th>
-                              <th className="sa-num">CMP</th><th className="sa-num">Invested</th>
-                              <th className="sa-num">Current</th><th className="sa-num">P&amp;L (₹ / %)</th><th className="sa-num">Actions</th>
+                      <div className="sa-label" style={{ marginBottom: 10 }}>Portfolio Valuation {selectedClient ? `— ${selectedClient.full_name}` : ""}</div>
+                      <table className="sa-table">
+                        <thead><tr><th>Symbol</th><th className="sa-num">Qty</th><th className="sa-num">Avg Buy</th><th className="sa-num">CMP</th><th className="sa-num">Invested</th><th className="sa-num">Current</th><th className="sa-num">P&amp;L</th>{canAdmin("edit_portfolio") && <th className="sa-num">Actions</th>}</tr></thead>
+                        <tbody>
+                          {selectedHoldings.map((h: any) => (
+                            <tr key={h.id || h.symbol}>
+                              <td><strong className="sa-blue">{h.symbol}</strong></td>
+                              <td className="sa-num">{h.quantity}</td>
+                              <td className="sa-num">₹{Number(h.avg_buy_price || 0).toFixed(2)}</td>
+                              <td className="sa-num">₹{Number(h.cmp || h.avg_buy_price || 0).toFixed(2)}</td>
+                              <td className="sa-num">{fmtInr(h.invested_value)}</td>
+                              <td className="sa-num"><strong>{fmtInr(h.current_value)}</strong></td>
+                              <td className={`sa-num ${Number(h.pnl || 0) >= 0 ? "sa-pos" : "sa-neg"}`}>{fmtInr(h.pnl)} ({h.pnl_pct}%)</td>
+                              {canAdmin("edit_portfolio") && (
+                                <td className="sa-num" style={{ whiteSpace: "nowrap" }}>
+                                  <button onClick={() => { setEditPos(h); setTrimQty(""); setTrimPrice(String(h.cmp || h.avg_buy_price || "")); setEditSl(String(h.stop_loss || "")); setEditTgt(String(h.target_price || "")); }} className="sa-btn sa-btn-amber">Trim/Edit</button>
+                                  <button onClick={() => handleFullExit(h)} className="sa-btn sa-btn-red" style={{ marginLeft: 4 }}>Exit</button>
+                                </td>
+                              )}
                             </tr>
-                          </thead>
-                          <tbody>
-                            {selectedHoldings.map((h: any) => {
-                              const pnlVal = Number(h.pnl || 0);
-                              const pnlPct = Number(h.pnl_pct || 0);
-                              return (
-                                <tr key={h.id || h.symbol}>
-                                  <td><strong className="sa-blue">{h.symbol}</strong></td>
-                                  <td className="sa-num">{h.quantity}</td>
-                                  <td className="sa-num">₹{Number(h.avg_buy_price || 0).toFixed(2)}</td>
-                                  <td className="sa-num">₹{Number(h.cmp || h.avg_buy_price || 0).toFixed(2)}</td>
-                                  <td className="sa-num">{fmtInr(h.invested_value)}</td>
-                                  <td className="sa-num"><strong>{fmtInr(h.current_value)}</strong></td>
-                                  <td className={`sa-num ${pnlVal >= 0 ? "sa-pos" : "sa-neg"}`}>
-                                    <strong>{pnlVal >= 0 ? "+" : ""}{fmtInr(pnlVal)} ({pnlPct >= 0 ? "+" : ""}{pnlPct.toFixed(2)}%)</strong>
-                                  </td>
-                                  <td className="sa-num" style={{ whiteSpace: "nowrap" }}>
-                                    <button
-                                      onClick={() => {
-                                        setEditPos(h);
-                                        setTrimQty("");
-                                        setTrimPrice(String(h.cmp || h.avg_buy_price || ""));
-                                        setEditSl(String(h.stop_loss || ""));
-                                        setEditTgt(String(h.target_price || ""));
-                                      }}
-                                      className="sa-btn sa-btn-amber"
-                                      style={{ padding: "4px 9px", fontSize: 10.5 }}
-                                    >
-                                      Trim / Edit
-                                    </button>
-                                    <button
-                                      onClick={() => handleFullExit(h)}
-                                      className="sa-btn sa-btn-red"
-                                      style={{ padding: "4px 9px", fontSize: 10.5, marginLeft: 5 }}
-                                    >
-                                      Exit
-                                    </button>
-                                  </td>
-                                </tr>
-                              );
-                            })}
-                          </tbody>
-                        </table>
-                      )}
+                          ))}
+                        </tbody>
+                      </table>
                     </div>
                   )}
 
                   {clientSubTab === "RISK" && (
                     <div className="sa-card" style={{ margin: 0 }}>
-                      <div className="sa-label" style={{ marginBottom: 12 }}>
-                        Risk Profile &amp; Guardrails {selectedClient ? `— ${selectedClient.full_name}` : ""}
-                      </div>
+                      <div className="sa-label" style={{ marginBottom: 12 }}>Risk Profile {selectedClient ? `— ${selectedClient.full_name}` : ""}</div>
                       <div className="sa-grid-4">
-                        <label><div className="sa-label">Mgmt Fee (% p.a.)</div><input type="number" step="0.1" className="sa-input" value={metaForm.management_fee_pct ?? 2} onChange={(e) => setMetaForm({ ...metaForm, management_fee_pct: e.target.value })} /></label>
-                        <label><div className="sa-label">Perf Fee (%)</div><input type="number" step="0.5" className="sa-input" value={metaForm.performance_fee_pct ?? 0} onChange={(e) => setMetaForm({ ...metaForm, performance_fee_pct: e.target.value })} /></label>
-                        <label><div className="sa-label">Max Sector Wt (%)</div><input type="number" className="sa-input" value={metaForm.max_sector_weight_pct ?? 25} onChange={(e) => setMetaForm({ ...metaForm, max_sector_weight_pct: e.target.value })} /></label>
-                        <label><div className="sa-label">KYC Status</div><select className="sa-input" value={metaForm.kyc_status ?? "PENDING"} onChange={(e) => setMetaForm({ ...metaForm, kyc_status: e.target.value })}><option value="PENDING">PENDING</option><option value="VERIFIED">VERIFIED</option><option value="REJECTED">REJECTED</option></select></label>
+                        <label><div className="sa-label">KYC</div><select className="sa-input" value={metaForm.kyc_status ?? "PENDING"} onChange={(e) => setMetaForm({ ...metaForm, kyc_status: e.target.value })}><option value="PENDING">PENDING</option><option value="VERIFIED">VERIFIED</option><option value="REJECTED">REJECTED</option></select></label>
                         <label><div className="sa-label">Risk Appetite</div><select className="sa-input" value={metaForm.risk_appetite ?? "MODERATE"} onChange={(e) => setMetaForm({ ...metaForm, risk_appetite: e.target.value })}><option value="CONSERVATIVE">CONSERVATIVE</option><option value="MODERATE">MODERATE</option><option value="AGGRESSIVE">AGGRESSIVE</option></select></label>
-                        <label><div className="sa-label">Carried STCL (₹)</div><input type="number" className="sa-input" value={metaForm.carried_forward_stcl ?? 0} onChange={(e) => setMetaForm({ ...metaForm, carried_forward_stcl: e.target.value })} /></label>
-                        <label><div className="sa-label">Carried LTCL (₹)</div><input type="number" className="sa-input" value={metaForm.carried_forward_ltcl ?? 0} onChange={(e) => setMetaForm({ ...metaForm, carried_forward_ltcl: e.target.value })} /></label>
-                        <label style={{ display: "flex", alignItems: "center", gap: 8, paddingTop: 18 }}><input type="checkbox" checked={Boolean(metaForm.trading_frozen)} onChange={(e) => setMetaForm({ ...metaForm, trading_frozen: e.target.checked })} /><span className="sa-neg" style={{ fontSize: 11.5, fontWeight: 700 }}>FREEZE TRADING</span></label>
+                        <label style={{ display: "flex", alignItems: "center", gap: 8, paddingTop: 18 }}><input type="checkbox" checked={Boolean(metaForm.trading_frozen)} onChange={(e) => setMetaForm({ ...metaForm, trading_frozen: e.target.checked })} /><span className="sa-neg" style={{ fontWeight: 700, fontSize: 11.5 }}>Freeze Trading</span></label>
                       </div>
-                      <label style={{ display: "block", marginTop: 12 }}>
-                        <div className="sa-label">RM Internal Notes (Hidden from Client)</div>
-                        <textarea rows={2} className="sa-input" value={metaForm.rm_internal_notes ?? ""} onChange={(e) => setMetaForm({ ...metaForm, rm_internal_notes: e.target.value })} />
-                      </label>
-                      <button onClick={saveClientMeta} disabled={savingMeta} className="sa-btn sa-btn-accent" style={{ marginTop: 12 }}>
-                        {savingMeta ? "Saving..." : "Save Risk Parameters"}
-                      </button>
+                      {canAdmin("edit_portfolio") && (
+                        <button onClick={saveClientMetaWithOtp} disabled={savingMeta} className="sa-btn sa-btn-accent" style={{ marginTop: 12 }}>
+                          {savingMeta ? "Saving..." : "Save Risk (OTP Protected)"}
+                        </button>
+                      )}
                     </div>
                   )}
 
-                  {clientSubTab === "PORTFOLIO_SUMMARY" && (() => {
-                    const partialWithdrawals = allClientTxns.filter((tx: any) => {
-                      const t = String(tx.trade_type || tx.action || "").toUpperCase();
-                      return t.includes("SELL") || t.includes("TRIM") || t.includes("EXIT");
-                    });
-                    const totalInv = Number(selectedClient?.invested || 0);
-                    const totalCur = Number(selectedClient?.current || 0);
-                    const absRetPct = totalInv > 0 ? Number((((totalCur - totalInv) / totalInv) * 100).toFixed(2)) : 0;
-                    const avgDays = selectedHoldings.length
-                      ? Math.round(selectedHoldings.reduce((s: number, h: any) => s + calcHoldingDays(h), 0) / selectedHoldings.length)
-                      : 30;
-                    const estXirr = selectedClient
-                      ? calcSimpleXirrPct(allClientTxns, totalInv, totalCur, avgDays)
-                      : 0;
-
-                    return (
-                      <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-                        {selectedClient && (
-                          <div className="sa-grid-4">
-                            <div className="sa-card" style={{ margin: 0 }}>
-                              <div className="sa-label">Partial Withdrawals</div>
-                              <div className="sa-val sa-amber">{partialWithdrawals.length} Times</div>
-                            </div>
-                            <div className="sa-card" style={{ margin: 0 }}>
-                              <div className="sa-label">Absolute Return</div>
-                              <div className={`sa-val ${absRetPct >= 0 ? "sa-pos" : "sa-neg"}`}>
-                                {absRetPct >= 0 ? "+" : ""}{absRetPct}%
-                              </div>
-                            </div>
-                            <div className="sa-card" style={{ margin: 0 }}>
-                              <div className="sa-label">Estimated XIRR</div>
-                              <div className={`sa-val ${estXirr >= 0 ? "sa-pos" : "sa-neg"}`}>
-                                {estXirr >= 0 ? "+" : ""}{estXirr}%
-                              </div>
-                            </div>
-                            <div className="sa-card" style={{ margin: 0 }}>
-                              <div className="sa-label">Avg Holding Duration</div>
-                              <div className="sa-val sa-blue">~{avgDays} Days</div>
-                            </div>
-                          </div>
-                        )}
-
-                        <div className="sa-card" style={{ margin: 0 }}>
-                          <div className="sa-label" style={{ marginBottom: 10 }}>
-                            Cross-Client Share Comparison ({filteredClientsList.length} Accounts)
-                          </div>
-                          <table className="sa-table">
-                            <thead>
-                              <tr><th>Client</th><th>Firm</th><th className="sa-num">Corpus</th><th className="sa-num">Deployed</th><th className="sa-num">Cash</th><th className="sa-num">Abs %</th><th className="sa-num">Breaches</th></tr>
-                            </thead>
-                            <tbody>
-                              {filteredClientsList.map((c: any) => (
-                                <tr key={c.profile_id || c.email} onClick={() => openClientDetail(c)} style={{ cursor: "pointer" }}>
-                                  <td><strong className="sa-blue">{c.full_name}</strong></td>
-                                  <td>{c.firm_name || "Cha-AI Internal"}</td>
-                                  <td className="sa-num">{fmtInr(c.corpus)}</td>
-                                  <td className="sa-num">{fmtInr(c.invested)}</td>
-                                  <td className="sa-num">{fmtInr(c.cash)}</td>
-                                  <td className={`sa-num ${(c.pnl_pct || 0) >= 0 ? "sa-pos" : "sa-neg"}`}><strong>{c.pnl_pct}%</strong></td>
-                                  <td className="sa-num"><span className={c.breaches?.length ? "sa-neg" : "sa-pos"}>{c.breaches?.length || 0}</span></td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </div>
+                  {clientSubTab === "PORTFOLIO_SUMMARY" && (
+                    <div className="sa-card" style={{ margin: 0 }}>
+                      <div className="sa-label" style={{ marginBottom: 10 }}>Portfolio Summary</div>
+                      <div className="sa-grid-4">
+                        <div className="sa-card" style={{ margin: 0 }}><div className="sa-label">Corpus</div><div className="sa-val">{fmtInr(selectedClient?.corpus || 0)}</div></div>
+                        <div className="sa-card" style={{ margin: 0 }}><div className="sa-label">Deployed</div><div className="sa-val sa-blue">{fmtInr(selectedClient?.invested || 0)}</div></div>
+                        <div className="sa-card" style={{ margin: 0 }}><div className="sa-label">Est. XIRR</div><div className="sa-val sa-pos">{calcSimpleXirrPct(allClientTxns, Number(selectedClient?.invested || 0), Number(selectedClient?.current || 0), 90)}%</div></div>
+                        <div className="sa-card" style={{ margin: 0 }}><div className="sa-label">Open Lots</div><div className="sa-val">{selectedHoldings.length}</div></div>
                       </div>
-                    );
-                  })()}
+                    </div>
+                  )}
 
                   {clientSubTab === "FUND_SUMMARY" && (
                     <div className="sa-card" style={{ margin: 0 }}>
-                      <div className="sa-label" style={{ marginBottom: 10 }}>
-                        Fund Summary — Share Additions, Withdrawals, XIRR &amp; Absolute Return {selectedClient ? `(${selectedClient.full_name})` : ""}
-                      </div>
-                      {selectedHoldings.length === 0 ? (
-                        <div className="sa-sub">Select a client on the left sidebar to view per-share addition/reduction history.</div>
-                      ) : (
-                        selectedHoldings.map((h: any) => {
-                          const txns = Array.isArray(h.transactions) ? h.transactions : [];
-                          const withdrawCount = txns.filter((tx: any) => {
-                            const t = String(tx.trade_type || tx.action || "").toUpperCase();
-                            return t.includes("SELL") || t.includes("TRIM") || t.includes("EXIT");
-                          }).length;
-                          const days = calcHoldingDays(h);
-                          const absPct = Number(h.pnl_pct || 0);
-                          const shareXirr = calcSimpleXirrPct(txns, Number(h.invested_value || 0), Number(h.current_value || 0), days);
-                          return (
-                            <div key={h.id || h.symbol} style={{ border: "1px solid var(--border)", borderRadius: 10, padding: 12, marginBottom: 10, background: "var(--card-alt)" }}>
-                              <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 700, marginBottom: 8, flexWrap: "wrap", gap: 6 }}>
-                                <span className="sa-blue">{h.symbol} — Current Qty: {h.quantity}</span>
-                                <span style={{ fontSize: 11.5 }}>
-                                  Withdrawals: <strong className="sa-amber">{withdrawCount}</strong> • Sold: <strong>{h.sold_qty || 0}</strong> • Abs:{" "}
-                                  <strong className={absPct >= 0 ? "sa-pos" : "sa-neg"}>{absPct >= 0 ? "+" : ""}{absPct.toFixed(2)}%</strong> • XIRR:{" "}
-                                  <strong className={shareXirr >= 0 ? "sa-pos" : "sa-neg"}>{shareXirr >= 0 ? "+" : ""}{shareXirr}%</strong>
-                                </span>
-                              </div>
-                              <table className="sa-table">
-                                <thead><tr><th>Date</th><th>Action</th><th className="sa-num">Qty</th><th className="sa-num">Price</th></tr></thead>
-                                <tbody>
-                                  {txns.map((tx: any, i: number) => (
-                                    <tr key={tx.id || i}>
-                                      <td>{tx.trade_date || String(tx.executed_at || "").slice(0, 10)}</td>
-                                      <td style={{ fontWeight: 700 }}>{tx.trade_type || tx.action}</td>
-                                      <td className="sa-num">{tx.qty_sold ?? tx.quantity}</td>
-                                      <td className="sa-num">₹{tx.sell_price || tx.avg_buy_price}</td>
-                                    </tr>
-                                  ))}
-                                </tbody>
-                              </table>
-                            </div>
-                          );
-                        })
-                      )}
+                      <div className="sa-label" style={{ marginBottom: 8 }}>Fund Summary — Cross-Client Holders Lookup</div>
+                      <form onSubmit={runFundHoldersSearch} style={{ display: "flex", gap: 8, marginBottom: 12 }}>
+                        <input className="sa-input" placeholder="Search stock/fund symbol (e.g. CDSL, LUPIN, TCS)..." value={fundHoldersQuery} onChange={(e) => setFundHoldersQuery(e.target.value)} />
+                        <button type="submit" className="sa-btn sa-btn-accent">{fundHoldersLoading ? "Searching..." : "Search Holders"}</button>
+                      </form>
+                      <table className="sa-table">
+                        <thead><tr><th>Client</th><th>Symbol</th><th className="sa-num">Qty</th><th className="sa-num">Buy ₹</th><th className="sa-num">Live ₹</th><th className="sa-num">Holding Amt</th><th className="sa-num">Net P&amp;L</th></tr></thead>
+                        <tbody>
+                          {fundHoldersList.map((h: any, idx: number) => (
+                            <tr key={idx}>
+                              <td><strong>{h.client_name}</strong><div className="sa-sub">{h.client_email}</div></td>
+                              <td><strong className="sa-blue">{h.symbol}</strong></td>
+                              <td className="sa-num">{h.quantity}</td>
+                              <td className="sa-num">₹{h.buy_price}</td>
+                              <td className="sa-num">₹{h.live_price}</td>
+                              <td className="sa-num"><strong>{fmtInr(h.holding_amount)}</strong></td>
+                              <td className={`sa-num ${h.net_pnl >= 0 ? "sa-pos" : "sa-neg"}`}>{fmtInr(h.net_pnl)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
                     </div>
                   )}
 
                   {clientSubTab === "TRANSACTIONS" && (
                     <div className="sa-card" style={{ margin: 0 }}>
-                      <div className="sa-label" style={{ marginBottom: 10 }}>
-                        Transaction View ({allClientTxns.length} Total Transactions)
-                      </div>
                       <div className="sa-grid-4" style={{ marginBottom: 12 }}>
-                        <input className="sa-input" placeholder="Search symbol, type, note..." value={txnSearch} onChange={(e) => setTxnSearch(e.target.value)} />
-                        <select className="sa-input" value={txnTypeFilter} onChange={(e) => setTxnTypeFilter(e.target.value)}>
-                          <option value="ALL">All Types</option>
-                          <option value="BUY">BUY / ADD</option>
-                          <option value="SELL">SELL / TRIM</option>
-                          <option value="EXIT">EXIT</option>
-                        </select>
+                        <input className="sa-input" placeholder="Search by stock symbol..." value={txnSearch} onChange={(e) => setTxnSearch(e.target.value)} />
+                        <select className="sa-input" value={txnTypeFilter} onChange={(e) => setTxnTypeFilter(e.target.value)}><option value="ALL">All Types</option><option value="BUY">BUY</option><option value="SELL">SELL</option><option value="EXIT">EXIT</option></select>
                         <input type="date" className="sa-input" value={txnDateFrom} onChange={(e) => setTxnDateFrom(e.target.value)} />
                         <input type="date" className="sa-input" value={txnDateTo} onChange={(e) => setTxnDateTo(e.target.value)} />
                       </div>
                       <table className="sa-table">
-                        <thead><tr><th>Date</th><th>Symbol</th><th>Action</th><th className="sa-num">Qty</th><th className="sa-num">Price</th><th className="sa-num">Realized P&amp;L</th></tr></thead>
+                        <thead><tr><th>Date</th><th>Symbol</th><th>Action</th><th className="sa-num">Qty</th><th className="sa-num">Price</th></tr></thead>
                         <tbody>
                           {allClientTxns.map((tx: any, i: number) => (
                             <tr key={tx.id || i}>
@@ -1693,7 +1639,6 @@ export default function SuperAdminPortal() {
                               <td>{tx.trade_type || tx.action}</td>
                               <td className="sa-num">{tx.qty_sold}</td>
                               <td className="sa-num">₹{tx.sell_price || tx.avg_buy_price}</td>
-                              <td className="sa-num">{tx.realized_pnl != null ? fmtInr(tx.realized_pnl) : "—"}</td>
                             </tr>
                           ))}
                         </tbody>
@@ -1707,126 +1652,54 @@ export default function SuperAdminPortal() {
         })()}
 
         {/* UNIVERSAL SEARCH */}
-        {tab === "SEARCH" && (
+        {tab === "SEARCH" && canAdmin("search") && (
           <div>
             <div className="sa-card">
-              <div className="sa-label" style={{ marginBottom: 10 }}>
-                Universal Client, Holding, Trade-Date &amp; Deployment Search
-              </div>
+              <div className="sa-label" style={{ marginBottom: 10 }}>Universal Client, Holding, Trade-Date &amp; Deployment Search</div>
               <div className="sa-grid-4" style={{ marginBottom: 12 }}>
-                <label><div className="sa-label">Name / Email / PAN</div><input className="sa-input" placeholder="Search name, email, PAN..." value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} /></label>
-                <label><div className="sa-label">Holding Stock Symbol</div><input className="sa-input" placeholder="e.g. BLS, LUPIN" value={searchSymbol} onChange={(e) => setSearchSymbol(e.target.value.toUpperCase())} /></label>
-                <label><div className="sa-label">From Date</div><input type="date" className="sa-input" value={searchFrom} onChange={(e) => { setSearchDays(0); setSearchFrom(e.target.value); }} /></label>
-                <label><div className="sa-label">To Date</div><input type="date" className="sa-input" value={searchTo} onChange={(e) => { setSearchDays(0); setSearchTo(e.target.value); }} /></label>
+                <select className="sa-input" value={searchFirmId} onChange={(e) => setSearchFirmId(e.target.value)}>
+                  <option value="ALL">All Firms</option>
+                  {allFirmsForFilter.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
+                </select>
+                <input className="sa-input" placeholder="Name / Email / PAN..." value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} />
+                <input className="sa-input" placeholder="Stock Symbol (e.g. CDSL)" value={searchSymbol} onChange={(e) => setSearchSymbol(e.target.value.toUpperCase())} />
+                <div style={{ display: "flex", gap: 6 }}>
+                  <input type="date" className="sa-input" value={searchFrom} onChange={(e) => { setSearchDays(0); setSearchFrom(e.target.value); }} />
+                  <input type="date" className="sa-input" value={searchTo} onChange={(e) => { setSearchDays(0); setSearchTo(e.target.value); }} />
+                </div>
               </div>
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center", justifyContent: "space-between" }}>
-                <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
-                  <span className="sa-label">Traded in:</span>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 8, justifyContent: "space-between" }}>
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                  <span className="sa-label">Traded:</span>
                   {[[0, "All"], [3, "3D"], [7, "7D"], [10, "10D"]].map(([d, lbl]) => (
-                    <button key={String(d)} onClick={() => { setSearchFrom(""); setSearchTo(""); setSearchDays(Number(d)); }} className={`sa-btn ${searchDays === Number(d) && !searchFrom && !searchTo ? "sa-btn-accent" : ""}`}>{lbl}</button>
+                    <button key={String(d)} onClick={() => { setSearchFrom(""); setSearchTo(""); setSearchDays(Number(d)); }} className={`sa-btn ${searchDays === Number(d) ? "sa-btn-accent" : ""}`}>{lbl}</button>
                   ))}
-                  <span className="sa-label" style={{ marginLeft: 8 }}>Deployed &gt;:</span>
+                  <span className="sa-label" style={{ marginLeft: 6 }}>Deployed &gt;:</span>
                   {["10", "20", "50", "75"].map((pct) => (
                     <button key={pct} onClick={() => setSearchMinDeployed(searchMinDeployed === pct ? "" : pct)} className={`sa-btn ${searchMinDeployed === pct ? "sa-btn-blue" : ""}`}>{pct}%</button>
                   ))}
                 </div>
-                <div style={{ display: "flex", gap: 6 }}>
-                  <button onClick={() => { setSearchQuery(""); setSearchSymbol(""); setSearchDays(0); setSearchFrom(""); setSearchTo(""); setSearchMinDeployed(""); }} className="sa-btn">Clear</button>
-                  <button onClick={runUniversalSearch} className="sa-btn sa-btn-accent">{searchLoading ? "Searching..." : "↻ Search"}</button>
-                </div>
+                <button onClick={runUniversalSearch} className="sa-btn sa-btn-accent">{searchLoading ? "Searching..." : "↻ Search"}</button>
               </div>
             </div>
 
             <div className="sa-card">
               <div className="sa-label" style={{ marginBottom: 10 }}>Matching Accounts ({searchResults.length})</div>
-              {searchResults.length === 0 ? (
-                <div className="sa-sub">No accounts match the selected filters.</div>
-              ) : (
-                <table className="sa-table">
-                  <thead>
-                    <tr><th>Client / PAN</th><th className="sa-num">Corpus</th><th className="sa-num">Deployed %</th><th>Holdings</th><th>Matched Trades</th><th>Action</th></tr>
-                  </thead>
-                  <tbody>
-                    {searchResults.map((r: any) => (
-                      <tr key={r.profile_id || r.email}>
-                        <td><strong className="sa-blue">{r.full_name}</strong><div className="sa-sub">{r.email} • PAN: {r.pan_number}</div></td>
-                        <td className="sa-num">{fmtInr(r.corpus)}</td>
-                        <td className="sa-num"><strong className={r.deployed_pct >= 50 ? "sa-pos" : "sa-amber"}>{r.deployed_pct}%</strong><div className="sa-sub">{fmtInr(r.invested)}</div></td>
-                        <td style={{ maxWidth: 260, fontSize: 11 }}>{r.held_symbols?.length ? r.held_symbols.join(", ") : "—"}</td>
-                        <td>{r.matched_trades_count > 0 ? `${r.matched_trades_count} trade(s)` : "—"}</td>
-                        <td><button onClick={() => openClientDetail(r)} className="sa-btn sa-btn-accent">Edit / View</button></td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* [S3] RESEARCH DESK */}
-        {tab === "RESEARCH" && (
-          <div>
-            <form onSubmit={saveModelTarget} className="sa-card">
-              <div className="sa-label" style={{ marginBottom: 10 }}>Add / Update Model Portfolio Stock</div>
-              <div className="sa-grid-4" style={{ marginBottom: 10 }}>
-                <input className="sa-input" placeholder="SYMBOL (e.g. CDSL)" value={newTarget.symbol} onChange={(e) => setNewTarget({ ...newTarget, symbol: e.target.value })} required />
-                <input className="sa-input" placeholder="Sector" value={newTarget.sector} onChange={(e) => setNewTarget({ ...newTarget, sector: e.target.value })} />
-                <input className="sa-input" type="number" placeholder="Target Wt %" value={newTarget.target_weight_pct} onChange={(e) => setNewTarget({ ...newTarget, target_weight_pct: e.target.value })} />
-                <select className="sa-input" value={newTarget.rating} onChange={(e) => setNewTarget({ ...newTarget, rating: e.target.value })}><option value="STRONG_BUY">STRONG_BUY</option><option value="BUY">BUY</option><option value="HOLD">HOLD</option><option value="EXIT">EXIT</option></select>
-                <input className="sa-input" type="number" placeholder="SL ₹" value={newTarget.hard_stop_loss} onChange={(e) => setNewTarget({ ...newTarget, hard_stop_loss: e.target.value })} />
-                <input className="sa-input" type="number" placeholder="1Y Target ₹" value={newTarget.target_1y} onChange={(e) => setNewTarget({ ...newTarget, target_1y: e.target.value })} />
-              </div>
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 10 }}>
-                <input className="sa-input" placeholder="Client-facing thesis..." value={newTarget.client_thesis} onChange={(e) => setNewTarget({ ...newTarget, client_thesis: e.target.value })} />
-                <input className="sa-input" placeholder="Internal desk notes (hidden)..." value={newTarget.internal_notes} onChange={(e) => setNewTarget({ ...newTarget, internal_notes: e.target.value })} />
-              </div>
-              <button type="submit" className="sa-btn sa-btn-accent">Save to Model Portfolio</button>
-            </form>
-
-            <div className="sa-card" style={{ borderColor: "#C4B5FD" }}>
-              <div className="sa-label" style={{ marginBottom: 8 }}>Benchmark Comparison Test (Nifty 50 &amp; Sensex)</div>
-              <div style={{ display: "flex", gap: 8, marginBottom: 12, flexWrap: "wrap" }}>
-                <input className="sa-input" style={{ maxWidth: 240 }} placeholder="Enter NSE Symbol (e.g. KEI, CDSL)" value={benchSymbol} onChange={(e) => setBenchSymbol(e.target.value.toUpperCase())} />
-                <button onClick={() => runBenchmarkTest(benchSymbol)} className="sa-btn sa-btn-accent">{benchLoading ? "Testing..." : "Test vs Nifty & Sensex"}</button>
-              </div>
-              {benchResult && (
-                <table className="sa-table">
-                  <thead><tr><th>Asset</th>{periods.map((p) => <th key={p} className="sa-num">{p}</th>)}</tr></thead>
-                  <tbody>
-                    {(benchResult.stocks || []).map((st: any) => (
-                      <tr key={st.symbol}>
-                        <td><strong className="sa-blue">{st.symbol}</strong></td>
-                        {periods.map((p) => { const v = st.returns?.[p]; return <td key={p} className={`sa-num ${v >= 0 ? "sa-pos" : "sa-neg"}`}><strong>{v == null ? "—" : `${v >= 0 ? "+" : ""}${v}%`}</strong></td>; })}
-                      </tr>
-                    ))}
-                    {["NIFTY_50", "SENSEX"].map((idx) => (
-                      <tr key={idx}>
-                        <td><strong>{idx.replace("_", " ")}</strong></td>
-                        {periods.map((p) => { const v = benchResult.benchmarks?.[idx]?.[p]; return <td key={p} className={`sa-num ${v >= 0 ? "sa-pos" : "sa-neg"}`}>{v == null ? "—" : `${v >= 0 ? "+" : ""}${v}%`}</td>; })}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </div>
-
-            <div className="sa-card">
-              <div className="sa-label" style={{ marginBottom: 8 }}>Model Portfolio Targets ({modelTargets.length})</div>
               <table className="sa-table">
-                <thead><tr><th>Symbol</th><th>Sector</th><th>Rating</th><th className="sa-num">Target Wt %</th><th className="sa-num">SL</th><th className="sa-num">1Y Target</th><th>Actions</th></tr></thead>
+                <thead><tr><th>Client</th><th className="sa-num">Corpus</th><th className="sa-num">Deployed %</th><th>Holdings</th><th>Action</th></tr></thead>
                 <tbody>
-                  {modelTargets.map((m: any) => (
-                    <tr key={m.symbol}>
-                      <td><strong className="sa-blue">{m.symbol}</strong></td>
-                      <td>{m.sector}</td>
-                      <td className="sa-pos"><strong>{m.rating}</strong></td>
-                      <td className="sa-num">{m.target_weight_pct}%</td>
-                      <td className="sa-num">₹{m.hard_stop_loss}</td>
-                      <td className="sa-num">₹{m.target_1y}</td>
-                      <td style={{ display: "flex", gap: 6 }}>
-                        <button onClick={() => runBenchmarkTest(m.symbol)} className="sa-btn">Test</button>
-                        <button onClick={() => removeModelTarget(m.symbol)} className="sa-btn sa-btn-red">Remove</button>
+                  {searchResults.map((r: any) => (
+                    <tr key={r.profile_id || r.email}>
+                      <td><strong>{r.full_name}</strong><div className="sa-sub">{r.email}</div></td>
+                      <td className="sa-num">{fmtInr(r.corpus)}</td>
+                      <td className="sa-num"><strong>{r.deployed_pct}%</strong></td>
+                      <td style={{ fontSize: 11 }}>{(r.held_symbols || []).join(", ") || "—"}</td>
+                      <td>
+                        {canAdmin("edit_portfolio") ? (
+                          <button onClick={() => openClientDetail(r)} className="sa-btn sa-btn-accent">Edit Portfolio</button>
+                        ) : (
+                          <button onClick={() => openClientDetail(r)} className="sa-btn">View</button>
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -1836,236 +1709,237 @@ export default function SuperAdminPortal() {
           </div>
         )}
 
-        {/* NATIVE SCREENER */}
-        {tab === "SCREENER" && (
-          <div className="sa-card">
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
-              <div className="sa-label">Forensic &amp; Context-Aware Screener ({screenerData.length} Stocks)</div>
-              <button onClick={fetchScreener} className="sa-btn sa-btn-accent">{loading ? "Scanning..." : "↻ Run Scan"}</button>
-            </div>
-            <table className="sa-table">
-              <thead><tr><th>Symbol</th><th className="sa-num">CMP</th><th className="sa-num">MCap (Cr)</th><th className="sa-num">ROCE %</th><th className="sa-num">P/E</th><th className="sa-num">PEG</th><th className="sa-num">Score</th></tr></thead>
-              <tbody>
-                {screenerData.map((r: any) => (
-                  <tr key={r.symbol}>
-                    <td><strong className="sa-blue">{r.symbol}</strong></td>
-                    <td className="sa-num">₹{r.current_price}</td>
-                    <td className="sa-num">{Math.round(r.market_cap_cr || 0)}</td>
-                    <td className="sa-num">{r.roce}%</td>
-                    <td className="sa-num">{r.pe}</td>
-                    <td className="sa-num">{r.peg}</td>
-                    <td className="sa-num sa-pos"><strong>{r.score ?? r.context_audit?.score ?? "—"}</strong></td>
-                  </tr>
+        {/* [S3] RESEARCH DESK (Merged Watchlist + Screener + 3Y Benchmark + Dossier) */}
+        {tab === "RESEARCH" && canAdmin("research") && (
+          <div>
+            <div className="sa-card">
+              <div className="sa-label" style={{ marginBottom: 8 }}>Research Desk Watchlist (Type ticker to add &amp; click to open full dossier)</div>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const sym = researchBarInput.replace(".NS", "").trim().toUpperCase();
+                  if (!sym) return;
+                  if (!watchlist.includes(sym)) saveWatchlist([sym, ...watchlist]);
+                  setResearchBarInput("");
+                  openStockDossier(sym);
+                }}
+                style={{ display: "flex", gap: 8, marginBottom: 12 }}
+              >
+                <input className="sa-input" placeholder="Enter NSE ticker (e.g. CDSL, KEI, POLYCAB)..." value={researchBarInput} onChange={(e) => setResearchBarInput(e.target.value.toUpperCase())} />
+                <button type="submit" className="sa-btn sa-btn-accent">+ Add &amp; Inspect</button>
+              </form>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                {watchlist.map((sym) => (
+                  <span key={sym} className="sa-chip">
+                    <button onClick={() => openStockDossier(sym)} style={{ background: "none", border: "none", color: "inherit", fontWeight: 700, cursor: "pointer" }}>{sym}</button>
+                    <button onClick={() => saveWatchlist(watchlist.filter((x) => x !== sym))} style={{ background: "none", border: "none", color: "var(--neg)", cursor: "pointer", fontWeight: 800 }}>✕</button>
+                  </span>
                 ))}
-              </tbody>
-            </table>
+              </div>
+            </div>
+
+            {dossierData && (
+              <div className="sa-card" style={{ borderColor: "#7C3AED" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+                  <strong>{dossierLoading ? "Loading..." : `${dossierSym} — Full Dossier`}</strong>
+                  <span className="sa-blue" style={{ fontWeight: 800 }}>CMP: ₹{dossierData.current_price}</span>
+                </div>
+                {dossierData.about && <p className="sa-sub" style={{ marginTop: 6 }}>{dossierData.about}</p>}
+                <div className="sa-grid-4" style={{ marginTop: 10, marginBottom: 12 }}>
+                  <div><div className="sa-label">MCap</div><strong>₹{dossierData.market_cap_cr} Cr</strong></div>
+                  <div><div className="sa-label">ROCE</div><strong>{dossierData.roce}%</strong></div>
+                  <div><div className="sa-label">P/E</div><strong>{dossierData.pe}</strong></div>
+                  <div><div className="sa-label">D/E</div><strong>{dossierData.debt_to_equity}</strong></div>
+                </div>
+                {benchResult?.stocks?.[0] && (
+                  <table className="sa-table" style={{ marginBottom: 12 }}>
+                    <thead><tr><th>3Y Benchmark</th>{periods.map((p) => <th key={p} className="sa-num">{p}</th>)}</tr></thead>
+                    <tbody>
+                      {["NIFTY_50", "SENSEX"].map((k) => (
+                        <tr key={k}><td>{k.replace("_", " ")}</td>{periods.map((p) => <td key={p} className="sa-num">{benchResult.benchmarks?.[k]?.[p] ?? "—"}%</td>)}</tr>
+                      ))}
+                      <tr><td><strong className="sa-blue">{benchResult.stocks[0].symbol}</strong></td>{periods.map((p) => <td key={p} className="sa-num"><strong>{benchResult.stocks[0].returns?.[p] ?? "—"}%</strong></td>)}</tr>
+                    </tbody>
+                  </table>
+                )}
+                <div className="sa-label" style={{ marginBottom: 6 }}>Major Recent News</div>
+                {dossierNews.slice(0, 5).map((art: any, idx: number) => (
+                  <div key={idx} className="sa-news-item"><strong>{art.title}</strong><div className="sa-sub">{art.published}</div></div>
+                ))}
+              </div>
+            )}
+
+            <form onSubmit={saveModelTarget} className="sa-card">
+              <div className="sa-label" style={{ marginBottom: 10 }}>Model Portfolio Targets</div>
+              <div className="sa-grid-4" style={{ marginBottom: 10 }}>
+                <input className="sa-input" placeholder="SYMBOL" value={newTarget.symbol} onChange={(e) => setNewTarget({ ...newTarget, symbol: e.target.value })} required />
+                <input className="sa-input" placeholder="Sector" value={newTarget.sector} onChange={(e) => setNewTarget({ ...newTarget, sector: e.target.value })} />
+                <input className="sa-input" type="number" placeholder="Target Wt %" value={newTarget.target_weight_pct} onChange={(e) => setNewTarget({ ...newTarget, target_weight_pct: e.target.value })} />
+                <select className="sa-input" value={newTarget.rating} onChange={(e) => setNewTarget({ ...newTarget, rating: e.target.value })}><option value="STRONG_BUY">STRONG_BUY</option><option value="BUY">BUY</option><option value="HOLD">HOLD</option><option value="EXIT">EXIT</option></select>
+              </div>
+              <button type="submit" className="sa-btn sa-btn-accent">Save Target</button>
+              <table className="sa-table" style={{ marginTop: 12 }}>
+                <thead><tr><th>Symbol</th><th>Rating</th><th className="sa-num">Wt %</th><th>Actions</th></tr></thead>
+                <tbody>
+                  {modelTargets.map((m: any) => (
+                    <tr key={m.symbol}>
+                      <td><strong className="sa-blue">{m.symbol}</strong></td>
+                      <td className="sa-pos">{m.rating}</td>
+                      <td className="sa-num">{m.target_weight_pct}%</td>
+                      <td style={{ display: "flex", gap: 6 }}>
+                        <button type="button" onClick={() => openStockDossier(m.symbol)} className="sa-btn">Dossier</button>
+                        <button type="button" onClick={() => removeModelTarget(m.symbol)} className="sa-btn sa-btn-red">Remove</button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </form>
+
+            <div className="sa-card">
+              <div className="sa-label" style={{ marginBottom: 8 }}>Forensic Screener Snapshot ({screenerData.length})</div>
+              <table className="sa-table">
+                <thead><tr><th>Symbol</th><th className="sa-num">CMP</th><th className="sa-num">ROCE %</th><th className="sa-num">P/E</th></tr></thead>
+                <tbody>
+                  {screenerData.slice(0, 25).map((r: any) => (
+                    <tr key={r.symbol} onClick={() => openStockDossier(r.symbol)} style={{ cursor: "pointer" }}>
+                      <td><strong className="sa-blue">{r.symbol}</strong></td>
+                      <td className="sa-num">₹{r.current_price}</td>
+                      <td className="sa-num">{r.roce}%</td>
+                      <td className="sa-num">{r.pe}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
 
-        {/* SMART MONEY */}
-        {tab === "SMART_MONEY" && (
+        {/* ALERTS (Merged News Telemetry + Re-Sync + AI Filter Rules) */}
+        {tab === "ALERTS" && canAdmin("alerts") && (
+          <div>
+            <div className="sa-card">
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+                <div>
+                  <div className="sa-label">Live News Sources Telemetry</div>
+                  <div className="sa-sub" style={{ marginTop: 4 }}>
+                    {Object.keys(newsSourcesMeta).length === 0
+                      ? "No source telemetry yet — click Re-Sync Alerts."
+                      : Object.entries(newsSourcesMeta).map(([k, v]) => `${k}: ${v}`).join(" • ")}
+                  </div>
+                </div>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <button onClick={handleResyncAlerts} disabled={resyncingAlerts} className="sa-btn sa-btn-accent">{resyncingAlerts ? "Re-Syncing..." : "⚡ Re-Sync Alerts"}</button>
+                  <button onClick={fetchAlertsAndRules} className="sa-btn">↻ Refresh</button>
+                </div>
+              </div>
+            </div>
+
+            <form onSubmit={handleAddAlertRule} className="sa-card">
+              <div className="sa-label" style={{ marginBottom: 8 }}>AI News Filtering Rules (Noise vs Important)</div>
+              <div className="sa-grid-4">
+                <input className="sa-input" placeholder="Rule Name" value={newRuleName} onChange={(e) => setNewRuleName(e.target.value)} />
+                <select className="sa-input" value={newRuleType} onChange={(e) => setNewRuleType(e.target.value)}>
+                  <option value="EXCLUDE_KEYWORD">Exclude Noise Keyword</option>
+                  <option value="INCLUDE_KEYWORD">Boost Important Keyword</option>
+                </select>
+                <input className="sa-input" placeholder="Pattern (e.g. trading window)" value={newRulePattern} onChange={(e) => setNewRulePattern(e.target.value)} required />
+                <button type="submit" className="sa-btn sa-btn-accent">+ Add Rule</button>
+              </div>
+              {alertRules.length > 0 && (
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 10 }}>
+                  {alertRules.map((r: any) => (
+                    <span key={r.id} className="sa-chip">
+                      {r.rule_type}: {r.pattern}
+                      <button type="button" onClick={() => handleDeleteAlertRule(r.id)} style={{ background: "none", border: "none", color: "var(--neg)", cursor: "pointer" }}>✕</button>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </form>
+
+            <div className="sa-card">
+              <div className="sa-label" style={{ marginBottom: 10 }}>CIO Approved Alerts ({alerts.length})</div>
+              {alerts.map((a: any) => (
+                <div key={a.id} style={{ padding: 14, border: "1px solid var(--border-strong)", borderRadius: 12, marginBottom: 10, background: "var(--card-alt)" }}>
+                  <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                    <strong className="sa-blue">{a.symbol} — {a.verdict}</strong>
+                    <div style={{ display: "flex", gap: 6 }}>
+                      <button onClick={() => openAlertSummary(a)} className="sa-btn sa-btn-accent">AI Summary</button>
+                      <button onClick={() => openAlertMfCheck(a.symbol)} className="sa-btn sa-btn-amber">Check MF</button>
+                      <button onClick={() => openAlertFullNews(a.symbol)} className="sa-btn sa-btn-blue">Full News</button>
+                      <button onClick={() => dismissAlert(a.id)} className="sa-btn sa-btn-red">Dismiss</button>
+                    </div>
+                  </div>
+                  <div style={{ fontSize: 12.5, marginTop: 6, whiteSpace: "pre-line" }}>{a.catalyst_thesis}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* SMART MONEY (AS-IS) */}
+        {tab === "SMART_MONEY" && canAdmin("smart_money") && (
           <div>
             <div className="sa-card">
               <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
-                <div>
-                  <div className="sa-label">Mutual Fund / Smart Money Overlap &amp; Volatility Desk</div>
-                  <div className="sa-sub">Tri-Style Confluence (Growth / Momentum / Value) + 14D ATR &amp; Drawdown</div>
-                </div>
-                <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                <div className="sa-label">Mutual Fund / Smart Money Overlap Desk</div>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                   <select className="sa-input" style={{ width: 130 }} value={smCategory} onChange={(e) => { setSmCategory(e.target.value); fetchSmartMoneyOverlap(e.target.value, smStyle, smWithVol); }}>
                     <option value="ALL">All Caps</option><option value="MIDCAP">Mid Cap</option><option value="SMALLCAP">Small Cap</option><option value="SIF">SIF</option>
                   </select>
                   <select className="sa-input" style={{ width: 130 }} value={smStyle} onChange={(e) => { setSmStyle(e.target.value); fetchSmartMoneyOverlap(smCategory, e.target.value, smWithVol); }}>
                     <option value="ALL">All Styles</option><option value="GROWTH">Growth</option><option value="MOMENTUM">Momentum</option><option value="VALUE">Value</option>
                   </select>
-                  <label style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 11.5, fontWeight: 700 }}>
-                    <input type="checkbox" checked={smWithVol} onChange={(e) => { setSmWithVol(e.target.checked); fetchSmartMoneyOverlap(smCategory, smStyle, e.target.checked); }} /> Volatility
-                  </label>
                   <button onClick={seedDefaultFunds} className="sa-btn sa-btn-blue">Seed 15 Funds</button>
                   <button onClick={() => fetchSmartMoneyOverlap()} className="sa-btn sa-btn-accent">{smLoading ? "Loading..." : "↻ Refresh"}</button>
                 </div>
               </div>
             </div>
-
             <div className="sa-card">
-              <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 10, marginBottom: 12 }}>
-                <div>
-                  <div className="sa-label">Hybrid Holdings Sync (Auto-Fetch + CSV Fallback)</div>
-                  <div className="sa-sub">Upload CSV/XLSX directly if any scheme structure changes.</div>
-                </div>
-                <button onClick={runSmAutoSync} disabled={smSyncing} className="sa-btn sa-btn-amber">{smSyncing ? "Auto-Syncing..." : "⚡ Auto-Sync Holdings"}</button>
-              </div>
-              <form onSubmit={handleSmCsvUpload} style={{ display: "grid", gridTemplateColumns: "2fr 1fr 1fr 1.5fr auto", gap: 8, alignItems: "center" }}>
-                <input className="sa-input" placeholder="Fund Name" value={csvFundName} onChange={(e) => setCsvFundName(e.target.value)} required />
-                <select className="sa-input" value={csvCategory} onChange={(e) => setCsvCategory(e.target.value)}><option value="MIDCAP">MIDCAP</option><option value="SMALLCAP">SMALLCAP</option><option value="LARGECAP">LARGECAP</option><option value="FLEXICAP">FLEXICAP</option><option value="SIF">SIF</option></select>
-                <select className="sa-input" value={csvStyle} onChange={(e) => setCsvStyle(e.target.value)}><option value="GROWTH">GROWTH</option><option value="MOMENTUM">MOMENTUM</option><option value="VALUE">VALUE</option><option value="BLEND">BLEND</option></select>
+              <form onSubmit={handleSmCsvUpload} style={{ display: "grid", gridTemplateColumns: "2fr 1fr 1fr 1.5fr auto", gap: 8 }}>
+                <input className="sa-input" value={csvFundName} onChange={(e) => setCsvFundName(e.target.value)} required />
+                <select className="sa-input" value={csvCategory} onChange={(e) => setCsvCategory(e.target.value)}><option value="MIDCAP">MIDCAP</option><option value="SMALLCAP">SMALLCAP</option></select>
+                <select className="sa-input" value={csvStyle} onChange={(e) => setCsvStyle(e.target.value)}><option value="GROWTH">GROWTH</option><option value="MOMENTUM">MOMENTUM</option><option value="VALUE">VALUE</option></select>
                 <input type="file" accept=".csv,.xlsx,.xls" className="sa-input" onChange={(e) => setCsvFile(e.target.files?.[0] || null)} />
-                <button type="submit" disabled={csvUploading} className="sa-btn sa-btn-accent">{csvUploading ? "Uploading..." : "Upload CSV"}</button>
+                <button type="submit" disabled={csvUploading} className="sa-btn sa-btn-accent">Upload CSV</button>
               </form>
+              <button onClick={runSmAutoSync} disabled={smSyncing} className="sa-btn sa-btn-amber" style={{ marginTop: 10 }}>{smSyncing ? "Syncing..." : "⚡ Auto-Sync Holdings"}</button>
             </div>
-
             <div className="sa-card">
-              <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 10, marginBottom: 12 }}>
-                <div className="sa-label">MF Category Explorer</div>
-                <div style={{ display: "flex", gap: 8 }}>
-                  <select className="sa-input" style={{ width: 145 }} value={smFundCat} onChange={(e) => { setSmFundCat(e.target.value); fetchSmFundsSummary(e.target.value); }}>
-                    <option value="MIDCAP">Mid Cap MFs</option><option value="SMALLCAP">Small Cap MFs</option><option value="ALL">All Tracked MFs</option>
-                  </select>
-                  <button onClick={() => fetchSmFundsSummary(smFundCat)} className="sa-btn sa-btn-blue">{smFundsLoading ? "Loading..." : "↻ Load MFs"}</button>
-                </div>
-              </div>
-              {smStockCounts && (
-                <div className="sa-grid-4" style={{ marginBottom: 14 }}>
-                  <div className="sa-card" style={{ margin: 0 }}><div className="sa-label">Unique Stocks</div><div className="sa-val sa-blue">{smStockCounts.total_unique_stocks}</div></div>
-                  <div className="sa-card" style={{ margin: 0 }}><div className="sa-label">Mid-Cap MFs</div><div className="sa-val sa-pos">{smStockCounts.midcap_stocks}</div></div>
-                  <div className="sa-card" style={{ margin: 0 }}><div className="sa-label">Small-Cap MFs</div><div className="sa-val sa-amber">{smStockCounts.smallcap_stocks}</div></div>
-                  <div className="sa-card" style={{ margin: 0 }}><div className="sa-label">Both Mid &amp; Small</div><div className="sa-val">{smStockCounts.both_mid_and_small}</div></div>
-                </div>
-              )}
-              {smFundsSummary.length > 0 && (
-                <table className="sa-table">
-                  <thead><tr><th>Mutual Fund ({smFundsSummary.length})</th><th>Style</th><th className="sa-num">Total</th><th className="sa-num">Shared</th><th className="sa-num">Unique</th><th className="sa-num">Avg Backing</th><th>Inspect</th></tr></thead>
-                  <tbody>
-                    {smFundsSummary.map((f: any) => (
-                      <tr key={f.fund_name}>
-                        <td><strong className="sa-blue">{f.fund_name}</strong></td>
-                        <td>{f.style}</td>
-                        <td className="sa-num"><strong>{f.total_stocks}</strong></td>
-                        <td className="sa-num sa-pos"><strong>{f.shared_stocks}</strong></td>
-                        <td className="sa-num sa-amber">{f.unique_stocks}</td>
-                        <td className="sa-num"><strong>{f.avg_mf_backing}x</strong></td>
-                        <td><button onClick={() => setSelectedFund(f)} className="sa-btn sa-btn-accent" style={{ padding: "4px 9px", fontSize: 10 }}>Open</button></td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </div>
-
-            <div className="sa-card">
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
-                <input className="sa-input" style={{ flex: "1 1 220px", maxWidth: 300 }} placeholder="Search stock or fund..." value={smSearch} onChange={(e) => setSmSearch(e.target.value)} />
-                <span className="sa-sub" style={{ fontWeight: 700 }}>{filteredSmOverlap.length} / {smOverlap.length}</span>
-              </div>
-              {filteredSmOverlap.length > 0 && (
-                <table className="sa-table">
-                  <thead>
-                    <tr>
-                      <th style={{ cursor: "pointer" }} onClick={() => toggleSmSort("symbol")}>Symbol{sortArrow("symbol")}</th>
-                      <th className="sa-num" style={{ cursor: "pointer" }} onClick={() => toggleSmSort("fund_count")}>Funds{sortArrow("fund_count")}</th>
-                      <th className="sa-num">G / M / V</th>
-                      <th className="sa-num" style={{ cursor: "pointer" }} onClick={() => toggleSmSort("avg_weight_pct")}>Avg Wt %{sortArrow("avg_weight_pct")}</th>
-                      <th>Conviction</th>
-                      <th className="sa-num">ATR %</th>
-                      <th>Vol Tag</th>
-                      <th>Check</th>
+              <input className="sa-input" style={{ maxWidth: 300, marginBottom: 10 }} placeholder="Search stock or fund..." value={smSearch} onChange={(e) => setSmSearch(e.target.value)} />
+              <table className="sa-table">
+                <thead><tr><th onClick={() => toggleSmSort("symbol")}>Symbol{sortArrow("symbol")}</th><th className="sa-num" onClick={() => toggleSmSort("fund_count")}>Funds{sortArrow("fund_count")}</th><th className="sa-num" onClick={() => toggleSmSort("avg_weight_pct")}>Avg Wt %{sortArrow("avg_weight_pct")}</th><th>Conviction</th><th>Vol Tag</th></tr></thead>
+                <tbody>
+                  {filteredSmOverlap.map((row: any) => (
+                    <tr key={row.symbol}>
+                      <td><strong className="sa-blue">{row.symbol}</strong></td>
+                      <td className="sa-num">{row.fund_count}</td>
+                      <td className="sa-num">{row.avg_weight_pct}%</td>
+                      <td>{row.conviction_badge}</td>
+                      <td className={volTagColor(row.volatility?.vol_tag)}>{row.volatility?.vol_tag || "—"}</td>
                     </tr>
-                  </thead>
-                  <tbody>
-                    {filteredSmOverlap.map((row: any) => {
-                      const v = row.volatility || {};
-                      return (
-                        <tr key={row.symbol}>
-                          <td><strong className="sa-blue">{row.symbol}</strong></td>
-                          <td className="sa-num"><strong>{row.fund_count}</strong></td>
-                          <td className="sa-num"><span className="sa-pos">{row.growth_count}</span> / <span className="sa-blue">{row.momentum_count}</span> / <span className="sa-amber">{row.value_count}</span></td>
-                          <td className="sa-num">{row.avg_weight_pct}%</td>
-                          <td style={{ fontWeight: 700, fontSize: 11 }}>{row.conviction_badge}</td>
-                          <td className="sa-num">{v.atr_pct_14d != null ? `${v.atr_pct_14d}%` : "—"}</td>
-                          <td className={volTagColor(v.vol_tag)} style={{ fontWeight: 700, fontSize: 11 }}>{v.vol_tag || "—"}</td>
-                          <td><button onClick={() => openAlertMfCheck(row.symbol)} className="sa-btn" style={{ padding: "4px 8px", fontSize: 10 }}>Details</button></td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              )}
+                  ))}
+                </tbody>
+              </table>
             </div>
           </div>
         )}
 
-        {/* WATCHLIST */}
-        {tab === "WATCHLIST" && (
-          <div className="sa-card">
-            <div className="sa-label" style={{ marginBottom: 10 }}>Shared Research Watchlist ({watchlist.length})</div>
-            <div style={{ display: "flex", gap: 8, marginBottom: 14 }}>
-              <input className="sa-input" style={{ maxWidth: 240 }} placeholder="Add Symbol (e.g. KEI)" value={newWatchSym} onChange={(e) => setNewWatchSym(e.target.value.toUpperCase())} />
-              <button onClick={() => { const s = newWatchSym.trim().toUpperCase(); if (s && !watchlist.includes(s)) saveWatchlist([...watchlist, s]); setNewWatchSym(""); }} className="sa-btn sa-btn-accent">+ Add</button>
-            </div>
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-              {watchlist.map((sym) => (
-                <span key={sym} className="sa-chip">
-                  {sym}
-                  <button onClick={() => saveWatchlist(watchlist.filter((x) => x !== sym))} style={{ background: "none", border: "none", color: "var(--neg)", cursor: "pointer", fontWeight: 800 }}>✕</button>
-                </span>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {/* NEWS */}
-        {tab === "NEWS" && (
-          <div className="sa-card">
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
-              <div className="sa-label">Live Auto-Pulse Market Headlines ({newsItems.length})</div>
-              <button onClick={fetchNews} className="sa-btn sa-btn-accent">{loading ? "Loading..." : "↻ Refresh"}</button>
-            </div>
-            {newsItems.map((n: any, idx: number) => (
-              <div key={idx} style={{ padding: "11px 0", borderBottom: "1px solid var(--border)" }}>
-                <div style={{ fontWeight: 700, fontSize: 13 }}>{n.title || n.headline || n.symbol}</div>
-                <div className="sa-sub">{n.source || "NEWS"} {n.summary ? `— ${String(n.summary).slice(0, 180)}` : ""}</div>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {/* ALERTS */}
-        {tab === "ALERTS" && (
-          <div className="sa-card">
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
-              <div className="sa-label">CIO Approved Alerts ({alerts.length})</div>
-              <button onClick={fetchAlerts} className="sa-btn sa-btn-accent">↻ Refresh</button>
-            </div>
-            {alerts.length === 0 ? (
-              <div className="sa-sub">No active CIO alerts right now.</div>
-            ) : (
-              alerts.map((a: any) => (
-                <div key={a.id} style={{ padding: "14px", border: "1px solid var(--border-strong)", borderRadius: 12, marginBottom: 10, background: "var(--card-alt)" }}>
-                  <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                    <strong className="sa-blue">{a.symbol} — {a.verdict}</strong>
-                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                      <button onClick={() => openAlertSummary(a)} className="sa-btn sa-btn-accent" style={{ padding: "4px 10px", fontSize: 10.5 }}>AI Summary</button>
-                      <button onClick={() => openAlertMfCheck(a.symbol)} className="sa-btn sa-btn-amber" style={{ padding: "4px 10px", fontSize: 10.5 }}>Check MF</button>
-                      <button onClick={() => openAlertFullNews(a.symbol)} className="sa-btn sa-btn-blue" style={{ padding: "4px 10px", fontSize: 10.5 }}>Full News</button>
-                      <button onClick={() => dismissAlert(a.id)} className="sa-btn sa-btn-red" style={{ padding: "4px 10px", fontSize: 10.5 }}>Dismiss</button>
-                    </div>
-                  </div>
-                  <div className="sa-sub" style={{ marginTop: 4 }}>CMP: ₹{a.cmp} | Buy: {a.buy_zone} | SL: {a.hard_stop_loss} | Target: {a.target_1y}</div>
-                  <div style={{ fontSize: 12.5, marginTop: 6, whiteSpace: "pre-line" }}>{a.catalyst_thesis}</div>
-                </div>
-              ))
-            )}
-          </div>
-        )}
-
-        {/* INSTITUTIONAL */}
-        {tab === "INSTITUTIONAL" && (
+        {/* INSTITUTIONAL (AS-IS) */}
+        {tab === "INSTITUTIONAL" && canAdmin("institutional") && (
           <div>
             <div className="sa-grid-3" style={{ marginBottom: 14 }}>
-              <div className="sa-card"><div className="sa-label">India VIX</div><div className="sa-val sa-blue">{instData?.india_vix?.value ?? "—"} ({instData?.india_vix?.regime ?? "NORMAL"})</div></div>
-              <div className="sa-card"><div className="sa-label">FII Net Cash</div><div className={`sa-val ${(instData?.fii_dii?.fii_net_cr || 0) >= 0 ? "sa-pos" : "sa-neg"}`}>₹{instData?.fii_dii?.fii_net_cr ?? 0} Cr</div></div>
-              <div className="sa-card"><div className="sa-label">DII Net Cash</div><div className={`sa-val ${(instData?.fii_dii?.dii_net_cr || 0) >= 0 ? "sa-pos" : "sa-neg"}`}>₹{instData?.fii_dii?.dii_net_cr ?? 0} Cr</div></div>
+              <div className="sa-card"><div className="sa-label">India VIX</div><div className="sa-val sa-blue">{instData?.india_vix?.value ?? "—"}</div></div>
+              <div className="sa-card"><div className="sa-label">FII Net Cash</div><div className="sa-val">₹{instData?.fii_dii?.fii_net_cr ?? 0} Cr</div></div>
+              <div className="sa-card"><div className="sa-label">DII Net Cash</div><div className="sa-val">₹{instData?.fii_dii?.dii_net_cr ?? 0} Cr</div></div>
             </div>
             <div className="sa-card">
-              <div className="sa-label" style={{ marginBottom: 8 }}>Sector Rotation Matrix</div>
               <table className="sa-table">
                 <thead><tr><th>Sector</th><th className="sa-num">1D</th><th className="sa-num">1W</th><th className="sa-num">1M</th><th className="sa-num">3M</th><th className="sa-num">1Y</th></tr></thead>
                 <tbody>
                   {(instData?.sector_matrix || []).map((s: any) => (
-                    <tr key={s.sector}>
-                      <td><strong>{s.sector}</strong></td>
-                      {["1D", "1W", "1M", "3M", "1Y"].map((k) => <td key={k} className={`sa-num ${(s[k] || 0) >= 0 ? "sa-pos" : "sa-neg"}`}>{s[k]}%</td>)}
-                    </tr>
+                    <tr key={s.sector}><td><strong>{s.sector}</strong></td>{["1D", "1W", "1M", "3M", "1Y"].map((k) => <td key={k} className="sa-num">{s[k]}%</td>)}</tr>
                   ))}
                 </tbody>
               </table>
@@ -2074,97 +1948,63 @@ export default function SuperAdminPortal() {
         )}
 
         {/* [S4] COMPLIANCE */}
-        {tab === "COMPLIANCE" && (
-          <div className="sa-card">
-            <div className="sa-label" style={{ marginBottom: 10 }}>Platform Audit Trail ({auditLogs.length})</div>
-            <table className="sa-table">
-              <thead><tr><th>Timestamp</th><th>Actor</th><th>Action</th><th>Details</th></tr></thead>
-              <tbody>
-                {auditLogs.map((l: any) => (
-                  <tr key={l.id}>
-                    <td className="sa-sub">{String(l.created_at || "").slice(0, 19).replace("T", " ")}</td>
-                    <td><strong>{l.actor_email}</strong></td>
-                    <td className="sa-amber">{l.action_type}</td>
-                    <td>{l.details}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-
-        {/* [HEALTH] ALL-IN-ONE API & DATA HEALTH CHECK */}
-        {tab === "HEALTH" && (
-          <div className="sa-card">
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14, flexWrap: "wrap", gap: 10 }}>
-              <div>
-                <div className="sa-label">System &amp; API Health Diagnostics</div>
-                <div className="sa-sub">Real-time status of Supabase DB, MF Snapshot, FII/DII, Yahoo Finance, NSE &amp; Env Keys.</div>
-              </div>
-              <button
-                onClick={async () => {
-                  setLoading(true);
-                  try {
-                    const res = await fetch(`${ENGINE_URL}/super-admin/api/health-check`, {
-                      headers: authHeaders(),
-                      credentials: "include",
-                    });
-                    if (res.ok) {
-                      const d = await res.json();
-                      setOverview((prev: any) => ({ ...prev, health_check: d }));
-                      showToast(`Health Check: ${d.overall}`);
-                    } else {
-                      showToast("Health endpoint returned an error or is not yet deployed.");
-                    }
-                  } catch {
-                    showToast("Unable to reach health-check endpoint.");
-                  }
-                  setLoading(false);
-                }}
-                className="sa-btn sa-btn-accent"
-              >
-                {loading ? "Checking..." : "⚡ Run Health Check"}
-              </button>
-            </div>
-            <div className="sa-grid-3">
-              {(overview?.health_check?.checks || []).length === 0 ? (
-                <div className="sa-sub">Click <strong>Run Health Check</strong> to probe all APIs and data feeds.</div>
-              ) : (
-                (overview?.health_check?.checks || []).map((c: any) => (
-                  <div key={c.name} className="sa-card" style={{ margin: 0, borderColor: c.status === "OK" ? "#059669" : c.status === "WARN" ? "#D97706" : "#E11D48" }}>
-                    <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 700, fontSize: 13 }}>
-                      <span>{c.name}</span>
-                      <span className={c.status === "OK" ? "sa-pos" : c.status === "WARN" ? "sa-amber" : "sa-neg"}>{c.status}</span>
-                    </div>
-                    <div className="sa-sub" style={{ marginTop: 4 }}>{c.category} • {c.latency_ms} ms</div>
-                    <div style={{ fontSize: 11.5, marginTop: 6 }}>{c.detail}</div>
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* [SECURITY] DEDICATED SECURITY & ACCESS AUDIT */}
-        {tab === "SECURITY" && (
+        {tab === "COMPLIANCE" && canAdmin("compliance") && (
           <div>
-            <div className="sa-grid-4" style={{ marginBottom: 14 }}>
-              <div className="sa-card"><div className="sa-label">Role Isolation (RLS)</div><div className="sa-val sa-pos">ACTIVE</div></div>
-              <div className="sa-card"><div className="sa-label">2FA Super Admin Gate</div><div className="sa-val sa-pos">TOTP ON</div></div>
-              <div className="sa-card"><div className="sa-label">Bound Devices</div><div className="sa-val sa-blue">{clients.reduce((sum: number, c: any) => sum + Number(c.trusted_devices_count || 0), 0)}</div></div>
-              <div className="sa-card"><div className="sa-label">Key Rotation Status</div><div className="sa-val sa-amber">MANUAL</div></div>
-            </div>
             <div className="sa-card">
-              <div className="sa-label" style={{ marginBottom: 10 }}>Active Client Sessions &amp; Force Logout</div>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center", justifyContent: "space-between" }}>
+                <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                  <input type="date" className="sa-input" value={compFrom} onChange={(e) => setCompFrom(e.target.value)} />
+                  <input type="date" className="sa-input" value={compTo} onChange={(e) => setCompTo(e.target.value)} />
+                  <button onClick={fetchAuditLogs} className="sa-btn">Filter</button>
+                </div>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <button onClick={exportComplianceCsv} className="sa-btn sa-btn-blue">Export Excel/CSV</button>
+                  <button onClick={exportCompliancePdfPrint} className="sa-btn sa-btn-accent">Export PDF</button>
+                </div>
+              </div>
+            </div>
+
+            {violations.length > 0 && (
+              <div className="sa-card">
+                <div className="sa-label" style={{ marginBottom: 8 }}>Compliance Violation Alerts ({violations.length})</div>
+                {violations.map((v: any) => (
+                  <div key={v.id} className="sa-breach">
+                    <div><strong className="sa-neg">{v.firm_name || v.desk_owner_id}</strong> — Rule: <strong>{v.rule_violated}</strong> ({v.details})</div>
+                    <button
+                      onClick={() =>
+                        triggerOtpAction("SUSPEND_FIRM", `OTP to Suspend Firm ${v.firm_name || v.desk_owner_id}`, async (otpCode) => {
+                          const res = await fetch(`${ENGINE_URL}/super-admin/api/compliance/violations/${v.id}/suspend-firm`, {
+                            method: "POST",
+                            headers: authHeaders({ "Content-Type": "application/json" }),
+                            credentials: "include",
+                            body: JSON.stringify({ desk_owner_id: v.desk_owner_id, otp_code: otpCode }),
+                          });
+                          if (res.ok) {
+                            showToast("Firm suspended.");
+                            fetchAuditLogs();
+                          }
+                        })
+                      }
+                      className="sa-btn sa-btn-red"
+                    >
+                      Suspend Firm
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="sa-card">
+              <div className="sa-label" style={{ marginBottom: 10 }}>Audit Trail ({auditLogs.length})</div>
               <table className="sa-table">
-                <thead><tr><th>Account</th><th>Status</th><th>Devices</th><th>Security Action</th></tr></thead>
+                <thead><tr><th>Timestamp</th><th>Actor</th><th>Action</th><th>Details</th></tr></thead>
                 <tbody>
-                  {clients.map((c: any) => (
-                    <tr key={c.profile_id || c.email}>
-                      <td><strong>{c.full_name}</strong><div className="sa-sub">{c.email}</div></td>
-                      <td><strong className={c.is_active ? "sa-pos" : "sa-neg"}>{c.is_active ? "ACTIVE" : "SUSPENDED"}</strong></td>
-                      <td>{c.trusted_devices_count} device(s)</td>
-                      <td><button onClick={() => unbindDevices(c.profile_id)} className="sa-btn sa-btn-red">Force Logout All</button></td>
+                  {auditLogs.map((l: any) => (
+                    <tr key={l.id}>
+                      <td className="sa-sub">{String(l.created_at || "").slice(0, 19).replace("T", " ")}</td>
+                      <td><strong>{l.actor_email}</strong></td>
+                      <td className="sa-amber">{l.action_type}</td>
+                      <td>{l.details}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -2173,30 +2013,165 @@ export default function SuperAdminPortal() {
           </div>
         )}
 
-        {/* [TIER-2] MFD / PARTNER DESKS & FEATURE GATES */}
-        {tab === "TIER2" && <SuperAdminTier2Tab />}
-
-        {/* [S5] SYSTEM */}
-        {tab === "SYSTEM" && (
-          <div>
-            <div className="sa-grid-4" style={{ marginBottom: 14 }}>
-              <div className="sa-card"><div className="sa-label">Gemini / Stage-1 Calls</div><div className="sa-val sa-pos">{apiTelemetry.gemini_calls || 0}</div></div>
-              <div className="sa-card"><div className="sa-label">Grok / Stage-2 Calls</div><div className="sa-val sa-blue">{apiTelemetry.grok_calls || 0}</div></div>
-              <div className="sa-card"><div className="sa-label">FCM Pushes Sent</div><div className="sa-val sa-amber">{apiTelemetry.fcm_pushes || 0}</div></div>
-              <div className="sa-card"><div className="sa-label">Last Scan</div><div style={{ fontSize: 12.5, fontWeight: 700, marginTop: 8 }}>{apiTelemetry.last_scan_at || "N/A"}</div></div>
+        {/* [HEALTH] */}
+        {tab === "HEALTH" && canAdmin("health") && (
+          <div className="sa-card">
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
+              <div className="sa-label">System &amp; API Health Diagnostics</div>
+              <button
+                onClick={async () => {
+                  setLoading(true);
+                  try {
+                    const res = await fetch(`${ENGINE_URL}/super-admin/api/health-check`, { headers: authHeaders(), credentials: "include" });
+                    if (res.ok) {
+                      const d = await res.json();
+                      setOverview((prev: any) => ({ ...prev, health_check: d }));
+                      showToast(`Health: ${d.overall}`);
+                    }
+                  } finally {
+                    setLoading(false);
+                  }
+                }}
+                className="sa-btn sa-btn-accent"
+              >
+                ⚡ Run Health Check
+              </button>
             </div>
+            <div className="sa-grid-3">
+              {(overview?.health_check?.checks || []).map((c: any) => (
+                <div key={c.name} className="sa-card" style={{ margin: 0, borderColor: c.status === "OK" ? "#059669" : "#E11D48" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 700 }}><span>{c.name}</span><span className={c.status === "OK" ? "sa-pos" : "sa-neg"}>{c.status}</span></div>
+                  <div className="sa-sub">{c.latency_ms} ms • {c.detail}</div>
+                  {c.error_payload && <div className="sa-err">{c.error_payload}</div>}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* [SECURITY] */}
+        {tab === "SECURITY" && canAdmin("security") && (
+          <div>
+            <div className="sa-card">
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 12 }}>
+                <div className="sa-label">Firewall Layers &amp; Monthly Penetration Testing</div>
+                <button
+                  disabled={pentestBusy}
+                  onClick={async () => {
+                    setPentestBusy(true);
+                    try {
+                      const res = await fetch(`${ENGINE_URL}/super-admin/api/security/pentest/run`, {
+                        method: "POST",
+                        headers: authHeaders({ "Content-Type": "application/json" }),
+                        credentials: "include",
+                        body: JSON.stringify({}),
+                      });
+                      if (res.ok) {
+                        showToast("Monthly pen-test report generated.");
+                        fetchSecurityData();
+                      }
+                    } finally {
+                      setPentestBusy(false);
+                    }
+                  }}
+                  className="sa-btn sa-btn-accent"
+                >
+                  {pentestBusy ? "Running..." : "🛡 Run Monthly Pen-Test"}
+                </button>
+              </div>
+              <div className="sa-grid-4">
+                {(securityData?.firewalls || []).map((fw: any) => (
+                  <div key={fw.layer} className="sa-card" style={{ margin: 0 }}>
+                    <div style={{ fontWeight: 700, fontSize: 12.5 }}>{fw.layer}</div>
+                    <div className="sa-pos" style={{ fontSize: 11, fontWeight: 800, marginTop: 4 }}>{fw.status}</div>
+                    <div className="sa-sub">{fw.detail}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="sa-card">
+              <div className="sa-label" style={{ marginBottom: 8 }}>Monthly Pen-Test Reports</div>
+              {(securityData?.pentest_reports || []).map((r: any) => (
+                <div key={r.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "8px 0", borderBottom: "1px solid var(--border)" }}>
+                  <div><strong>{r.report_month}</strong> — Score: <span className="sa-pos">{r.overall_score}/100</span></div>
+                  <a href={`${ENGINE_URL}/super-admin/api/security/pentest/${r.id}/download`} target="_blank" rel="noreferrer" className="sa-btn sa-btn-blue">Download Report</a>
+                </div>
+              ))}
+            </div>
+
+            <div className="sa-card">
+              <div className="sa-label" style={{ marginBottom: 10 }}>Active Sessions (OTP-Protected Force Logout &amp; Suspend)</div>
+              <div className="sa-grid-4" style={{ marginBottom: 12 }}>
+                <select className="sa-input" value={secFirmFilter} onChange={(e) => setSecFirmFilter(e.target.value)}>
+                  <option value="ALL">All Firms</option>
+                  {allFirmsForFilter.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
+                </select>
+                <input className="sa-input" placeholder="Search email / role..." value={secClientSearch} onChange={(e) => setSecClientSearch(e.target.value)} />
+              </div>
+              <table className="sa-table">
+                <thead><tr><th>Email</th><th>Role</th><th>IP</th><th>Actions</th></tr></thead>
+                <tbody>
+                  {filteredSecuritySessions.map((s: any) => {
+                    const matchedProf = clients.find((c: any) => String(c.email || "").toLowerCase() === String(s.email || "").toLowerCase());
+                    return (
+                      <tr key={s.id}>
+                        <td><strong>{s.email}</strong></td>
+                        <td>{s.role}</td>
+                        <td className="sa-sub">{s.ip_address || "—"}</td>
+                        <td style={{ display: "flex", gap: 6 }}>
+                          {matchedProf?.profile_id && (
+                            <>
+                              <button onClick={() => unbindDevicesWithOtp(matchedProf.profile_id, s.email)} className="sa-btn sa-btn-red">Force Logout</button>
+                              <button onClick={() => toggleClientActiveWithOtp(matchedProf.profile_id, s.email, matchedProf.is_suspended)} className="sa-btn sa-btn-amber">
+                                {matchedProf.is_suspended ? "Reactivate" : "Suspend"}
+                              </button>
+                            </>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* [TIER-2] */}
+        {tab === "TIER2" && canAdmin("tier2") && <SuperAdminTier2Tab />}
+
+        {/* [MY_PORTFOLIO] Personal Admin Editable Portfolio */}
+        {tab === "MY_PORTFOLIO" && canAdmin("my_portfolio") && (
+          <div>
+            <form onSubmit={handleMyPortfolioBuy} className="sa-card">
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+                <div className="sa-label">Personal Admin Portfolio (Editable)</div>
+                <button type="button" onClick={fetchMyPortfolio} className="sa-btn">{myPmsLoading ? "Syncing..." : "↻ Refresh"}</button>
+              </div>
+              <div className="sa-grid-4">
+                <input required className="sa-input" placeholder="Symbol (e.g. CDSL)" value={mySym} onChange={(e) => setMySym(e.target.value.toUpperCase())} />
+                <input required type="number" className="sa-input" placeholder="Qty" value={myQty} onChange={(e) => setMyQty(e.target.value)} />
+                <input required type="number" step="0.01" className="sa-input" placeholder="Buy ₹" value={myBuy} onChange={(e) => setMyBuy(e.target.value)} />
+                <input type="number" step="0.01" className="sa-input" placeholder="SL ₹" value={mySl} onChange={(e) => setMySl(e.target.value)} />
+                <input type="number" step="0.01" className="sa-input" placeholder="Target ₹" value={myTgt} onChange={(e) => setMyTgt(e.target.value)} />
+                <button type="submit" className="sa-btn sa-btn-accent">+ Add / Buy</button>
+              </div>
+            </form>
             <div className="sa-card">
               <table className="sa-table">
-                <thead><tr><th>Client</th><th>Status</th><th>Bound Devices</th><th>Controls</th></tr></thead>
+                <thead><tr><th>Symbol</th><th className="sa-num">Qty</th><th className="sa-num">Avg Buy</th><th className="sa-num">CMP</th><th className="sa-num">P&amp;L</th><th>Actions</th></tr></thead>
                 <tbody>
-                  {clients.map((c: any) => (
-                    <tr key={c.profile_id || c.email}>
-                      <td><strong>{c.full_name}</strong><div className="sa-sub">{c.email}</div></td>
-                      <td><strong className={c.is_active ? "sa-pos" : "sa-neg"}>{c.is_active ? "ACTIVE" : "SUSPENDED"}</strong></td>
-                      <td>{c.trusted_devices_count} device(s)</td>
-                      <td style={{ display: "flex", gap: 8 }}>
-                        <button onClick={() => toggleClientActive(c.profile_id, !c.is_active)} className="sa-btn">{c.is_active ? "Suspend" : "Activate"}</button>
-                        <button onClick={() => unbindDevices(c.profile_id)} className="sa-btn sa-btn-red">Unbind Devices</button>
+                  {(myPms?.holdings || []).map((h: any) => (
+                    <tr key={h.id}>
+                      <td><strong className="sa-blue">{h.symbol}</strong></td>
+                      <td className="sa-num">{h.quantity}</td>
+                      <td className="sa-num">₹{Number(h.avg_buy_price || 0).toFixed(2)}</td>
+                      <td className="sa-num">₹{Number(h.cmp || h.avg_buy_price || 0).toFixed(2)}</td>
+                      <td className={`sa-num ${Number(h.pnl || 0) >= 0 ? "sa-pos" : "sa-neg"}`}>{fmtInr(h.pnl)}</td>
+                      <td style={{ display: "flex", gap: 6 }}>
+                        <button onClick={() => { setEditPos(h); setTrimQty(""); setTrimPrice(String(h.cmp || h.avg_buy_price || "")); setEditSl(String(h.stop_loss || "")); setEditTgt(String(h.target_price || "")); }} className="sa-btn sa-btn-amber">Trim/Edit</button>
+                        <button onClick={() => handleFullExit(h)} className="sa-btn sa-btn-red">Exit</button>
                       </td>
                     </tr>
                   ))}
@@ -2205,7 +2180,137 @@ export default function SuperAdminPortal() {
             </div>
           </div>
         )}
+
+        {/* [PROFILE_ADMINS] */}
+        {tab === "PROFILE_ADMINS" && canAdmin("profile") && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+            <div className="sa-card">
+              <div className="sa-label" style={{ marginBottom: 10 }}>My Profile &amp; Last Login Session</div>
+              <div className="sa-grid-4" style={{ marginBottom: 12 }}>
+                <input className="sa-input" value={profName} onChange={(e) => setProfName(e.target.value)} placeholder="Full Name" />
+                <input className="sa-input" value={profEmail} onChange={(e) => setProfEmail(e.target.value)} placeholder="Email" />
+                <input className="sa-input" value={profPhone} onChange={(e) => setProfPhone(e.target.value)} placeholder="Phone" />
+                <button
+                  onClick={async () => {
+                    const res = await fetch(`${ENGINE_URL}/super-admin/api/profile`, {
+                      method: "PATCH",
+                      headers: authHeaders({ "Content-Type": "application/json" }),
+                      credentials: "include",
+                      body: JSON.stringify({ full_name: profName, phone_number: profPhone }),
+                    });
+                    if (res.ok) showToast("Profile saved.");
+                  }}
+                  className="sa-btn sa-btn-accent"
+                >
+                  Save Profile
+                </button>
+              </div>
+              {adminProfileData?.last_login_session && (
+                <div className="sa-sub">
+                  Last Login: {adminProfileData.last_login_session.created_at} • IP: {adminProfileData.last_login_session.ip_address || "—"}
+                </div>
+              )}
+            </div>
+
+            {!actorInfo.is_sub_admin && (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  const res = await fetch(`${ENGINE_URL}/super-admin/api/admins`, {
+                    method: "POST",
+                    headers: authHeaders({ "Content-Type": "application/json" }),
+                    credentials: "include",
+                    body: JSON.stringify({
+                      full_name: newAdminName,
+                      email: newAdminEmail,
+                      phone_number: newAdminPhone,
+                      password: newAdminPass,
+                      sub_admin_permissions: newAdminPerms,
+                    }),
+                  });
+                  if (res.ok) {
+                    setNewAdminName(""); setNewAdminEmail(""); setNewAdminPhone(""); setNewAdminPass("");
+                    setNewAdminPerms(EMPTY_SUB_ADMIN_PERMS);
+                    showToast("Secondary Super Admin created (ALL toggles OFF by default).");
+                    fetchAdminProfileData();
+                  } else {
+                    const err = await res.json().catch(() => ({}));
+                    showToast(err.detail || "Failed to create secondary admin.");
+                  }
+                }}
+                className="sa-card"
+              >
+                <div className="sa-label" style={{ marginBottom: 10 }}>Add Secondary Super Admin / Sub-Admin (Default = ALL OFF)</div>
+                <div className="sa-grid-4" style={{ marginBottom: 12 }}>
+                  <input required className="sa-input" placeholder="Name" value={newAdminName} onChange={(e) => setNewAdminName(e.target.value)} />
+                  <input required type="email" className="sa-input" placeholder="Email" value={newAdminEmail} onChange={(e) => setNewAdminEmail(e.target.value)} />
+                  <input className="sa-input" placeholder="Phone" value={newAdminPhone} onChange={(e) => setNewAdminPhone(e.target.value)} />
+                  <input required type="password" className="sa-input" placeholder="Password (min 6)" value={newAdminPass} onChange={(e) => setNewAdminPass(e.target.value)} />
+                </div>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 12 }}>
+                  {SUB_ADMIN_PERM_LABELS.map((p) => (
+                    <label key={p.key} className="sa-chip" style={{ cursor: "pointer" }}>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(newAdminPerms[p.key])}
+                        onChange={(e) => setNewAdminPerms((prev) => ({ ...prev, [p.key]: e.target.checked }))}
+                      />
+                      {p.label}
+                    </label>
+                  ))}
+                </div>
+                <button type="submit" className="sa-btn sa-btn-accent">+ Create Secondary Admin</button>
+              </form>
+            )}
+          </div>
+        )}
+
+        {/* [S5] SYSTEM */}
+        {tab === "SYSTEM" && canAdmin("system") && (
+          <div className="sa-grid-4">
+            <div className="sa-card"><div className="sa-label">Gemini / Stage-1</div><div className="sa-val sa-pos">{apiTelemetry.gemini_calls || 0}</div></div>
+            <div className="sa-card"><div className="sa-label">Grok / Stage-2</div><div className="sa-val sa-blue">{apiTelemetry.grok_calls || 0}</div></div>
+            <div className="sa-card"><div className="sa-label">FCM Pushes</div><div className="sa-val sa-amber">{apiTelemetry.fcm_pushes || 0}</div></div>
+            <div className="sa-card"><div className="sa-label">Last Scan</div><div style={{ fontSize: 12.5, fontWeight: 700, marginTop: 8 }}>{apiTelemetry.last_scan_at || "N/A"}</div></div>
+          </div>
+        )}
       </div>
+
+      {/* OTP Step-Up Modal */}
+      {otpModal?.open && (
+        <div className="sa-modal-backdrop" onClick={() => setOtpModal(null)}>
+          <div className="sa-modal" onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+              <strong style={{ fontSize: 15 }}>{otpModal.title}</strong>
+              <button onClick={() => setOtpModal(null)} className="sa-btn">✕</button>
+            </div>
+            <div className="sa-sub">
+              {otpModal.sending ? "Issuing OTP..." : "Enter 6-digit OTP (uses DEV_FIXED_OTP in FIXED sandbox mode)."}
+            </div>
+            <input
+              type="text"
+              inputMode="numeric"
+              maxLength={6}
+              className="sa-input sa-otp"
+              value={otpModal.code}
+              onChange={(e) => setOtpModal((prev) => (prev ? { ...prev, code: e.target.value.replace(/\D/g, "") } : null))}
+              placeholder="000000"
+            />
+            <button
+              onClick={async () => {
+                const fn = otpModal.onConfirm;
+                const code = otpModal.code;
+                setOtpModal(null);
+                await fn(code);
+              }}
+              className="sa-btn sa-btn-accent"
+              style={{ width: "100%", justifyContent: "center", padding: 11 }}
+            >
+              Verify OTP &amp; Execute
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* MODAL 1: Trim / Sell / Update SL & Target */}
       {editPos && (
@@ -2213,24 +2318,18 @@ export default function SuperAdminPortal() {
           <div className="sa-modal" onClick={(e) => e.stopPropagation()}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
               <strong style={{ fontSize: 15 }}>Manage {editPos.symbol} ({editPos.quantity} qty)</strong>
-              <button onClick={() => setEditPos(null)} className="sa-btn" style={{ padding: "3px 9px" }}>✕</button>
+              <button onClick={() => setEditPos(null)} className="sa-btn">✕</button>
             </div>
-            <div style={{ borderTop: "1px solid var(--border)", paddingTop: 12, marginBottom: 14 }}>
-              <div className="sa-label sa-amber" style={{ marginBottom: 8 }}>Partial Sell / Trim</div>
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 10 }}>
-                <input type="number" placeholder="Qty to sell" value={trimQty} onChange={(e) => setTrimQty(e.target.value)} className="sa-input" />
-                <input type="number" placeholder="Sell price ₹" value={trimPrice} onChange={(e) => setTrimPrice(e.target.value)} className="sa-input" />
-              </div>
-              <button onClick={handlePartialSell} className="sa-btn sa-btn-amber" style={{ width: "100%", justifyContent: "center" }}>Execute Trim / Sell</button>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 10 }}>
+              <input type="number" placeholder="Qty to sell" value={trimQty} onChange={(e) => setTrimQty(e.target.value)} className="sa-input" />
+              <input type="number" placeholder="Sell price ₹" value={trimPrice} onChange={(e) => setTrimPrice(e.target.value)} className="sa-input" />
             </div>
-            <div style={{ borderTop: "1px solid var(--border)", paddingTop: 12 }}>
-              <div className="sa-label sa-blue" style={{ marginBottom: 8 }}>Update SL / Target</div>
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 10 }}>
-                <input type="number" placeholder="Stop Loss ₹" value={editSl} onChange={(e) => setEditSl(e.target.value)} className="sa-input" />
-                <input type="number" placeholder="Target ₹" value={editTgt} onChange={(e) => setEditTgt(e.target.value)} className="sa-input" />
-              </div>
-              <button onClick={handleUpdateLevels} className="sa-btn sa-btn-accent" style={{ width: "100%", justifyContent: "center" }}>Save SL / Target</button>
+            <button onClick={handlePartialSell} className="sa-btn sa-btn-amber" style={{ width: "100%", justifyContent: "center", marginBottom: 12 }}>Execute Trim / Sell</button>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 10 }}>
+              <input type="number" placeholder="Stop Loss ₹" value={editSl} onChange={(e) => setEditSl(e.target.value)} className="sa-input" />
+              <input type="number" placeholder="Target ₹" value={editTgt} onChange={(e) => setEditTgt(e.target.value)} className="sa-input" />
             </div>
+            <button onClick={handleUpdateLevels} className="sa-btn sa-btn-accent" style={{ width: "100%", justifyContent: "center" }}>Save SL / Target</button>
           </div>
         </div>
       )}
@@ -2240,43 +2339,27 @@ export default function SuperAdminPortal() {
         <div className="sa-modal-backdrop" onClick={() => setAlertModal(null)}>
           <div className="sa-modal" style={{ maxWidth: 580 }} onClick={(e) => e.stopPropagation()}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", borderBottom: "1px solid var(--border)", paddingBottom: 10, marginBottom: 12 }}>
-              <strong style={{ fontSize: 15 }}>
-                {alertModal.symbol} — {alertModal.type === "SUMMARY" ? "AI Research Summary" : alertModal.type === "MF_CHECK" ? "Smart Money MF Overlap" : "Full News Feed"}
-              </strong>
-              <button onClick={() => setAlertModal(null)} className="sa-btn" style={{ padding: "3px 9px" }}>✕</button>
+              <strong>{alertModal.symbol} — {alertModal.type}</strong>
+              <button onClick={() => setAlertModal(null)} className="sa-btn">✕</button>
             </div>
             {alertModal.loading ? (
-              <div className="sa-sub" style={{ textAlign: "center", padding: "24px 0" }}>Loading...</div>
+              <div className="sa-sub">Loading...</div>
             ) : alertModal.type === "SUMMARY" ? (
-              <div style={{ fontSize: 13, lineHeight: 1.6 }}>{alertModal.data?.one_line_verdict || alertModal.data?.what_actually_happened || alertModal.data?.overview}</div>
+              <div style={{ fontSize: 13 }}>{alertModal.data?.one_line_verdict || alertModal.data?.what_actually_happened || alertModal.data?.overview}</div>
             ) : alertModal.type === "MF_CHECK" ? (
-              <div>
-                <div className="sa-grid-4" style={{ marginBottom: 12 }}>
-                  <div className="sa-card" style={{ margin: 0, padding: 10 }}><div className="sa-label">Funds</div><div className="sa-val">{alertModal.data?.fund_count ?? 0}</div></div>
-                  <div className="sa-card" style={{ margin: 0, padding: 10 }}><div className="sa-label">Growth</div><div className="sa-val sa-pos">{alertModal.data?.growth_count ?? 0}</div></div>
-                  <div className="sa-card" style={{ margin: 0, padding: 10 }}><div className="sa-label">Momentum</div><div className="sa-val sa-blue">{alertModal.data?.momentum_count ?? 0}</div></div>
-                  <div className="sa-card" style={{ margin: 0, padding: 10 }}><div className="sa-label">Value</div><div className="sa-val sa-amber">{alertModal.data?.value_count ?? 0}</div></div>
-                </div>
-                {(alertModal.data?.funds || []).length > 0 && (
-                  <table className="sa-table">
-                    <thead><tr><th>Fund Name</th><th>Style</th><th className="sa-num">Wt %</th></tr></thead>
-                    <tbody>
-                      {alertModal.data.funds.map((f: any, i: number) => (
-                        <tr key={i}><td><strong>{f.fund_name}</strong></td><td>{f.style}</td><td className="sa-num">{f.weight_pct}%</td></tr>
-                      ))}
-                    </tbody>
-                  </table>
-                )}
+              <div className="sa-grid-4">
+                <div className="sa-card"><div className="sa-label">Funds</div><div className="sa-val">{alertModal.data?.fund_count ?? 0}</div></div>
+                <div className="sa-card"><div className="sa-label">Growth</div><div className="sa-val sa-pos">{alertModal.data?.growth_count ?? 0}</div></div>
+                <div className="sa-card"><div className="sa-label">Momentum</div><div className="sa-val sa-blue">{alertModal.data?.momentum_count ?? 0}</div></div>
+                <div className="sa-card"><div className="sa-label">Value</div><div className="sa-val sa-amber">{alertModal.data?.value_count ?? 0}</div></div>
               </div>
             ) : (
-              <div>
-                {(alertModal.data || []).map((art: any, idx: number) => (
-                  <a key={idx} href={art.link} target="_blank" rel="noreferrer" className="sa-news-item">
-                    <div className="sa-blue" style={{ fontWeight: 700, fontSize: 12.5 }}>{art.title}</div>
-                    <div className="sa-sub" style={{ fontSize: 10.5, marginTop: 3 }}>{art.published}</div>
-                  </a>
-                ))}
-              </div>
+              (alertModal.data || []).map((art: any, idx: number) => (
+                <a key={idx} href={art.link} target="_blank" rel="noreferrer" className="sa-news-item">
+                  <div className="sa-blue" style={{ fontWeight: 700 }}>{art.title}</div>
+                  <div className="sa-sub">{art.published}</div>
+                </a>
+              ))
             )}
           </div>
         </div>
@@ -2285,24 +2368,16 @@ export default function SuperAdminPortal() {
       {/* MODAL 3: Fund Drill-Down */}
       {selectedFund && (
         <div className="sa-modal-backdrop" onClick={() => setSelectedFund(null)}>
-          <div className="sa-modal" style={{ maxWidth: 620 }} onClick={(e) => e.stopPropagation()}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", borderBottom: "1px solid var(--border)", paddingBottom: 10, marginBottom: 12 }}>
-              <div>
-                <strong className="sa-blue" style={{ fontSize: 15 }}>{selectedFund.fund_name}</strong>
-                <div className="sa-sub">{selectedFund.category} • {selectedFund.style}</div>
-              </div>
-              <button onClick={() => setSelectedFund(null)} className="sa-btn" style={{ padding: "3px 9px" }}>✕</button>
+          <div className="sa-modal" onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+              <strong>{selectedFund.fund_name}</strong>
+              <button onClick={() => setSelectedFund(null)} className="sa-btn">✕</button>
             </div>
             <table className="sa-table">
-              <thead><tr><th>Stock Symbol</th><th className="sa-num">Fund Wt %</th><th className="sa-num">Held by MFs</th><th>Consensus</th></tr></thead>
+              <thead><tr><th>Symbol</th><th className="sa-num">Wt %</th><th>Consensus</th></tr></thead>
               <tbody>
                 {(selectedFund.holdings || []).map((st: any) => (
-                  <tr key={st.symbol}>
-                    <td><strong className="sa-blue">{st.symbol}</strong></td>
-                    <td className="sa-num">{st.weight_pct}%</td>
-                    <td className="sa-num"><strong>{st.held_by_total_mfs} MFs</strong></td>
-                    <td style={{ fontWeight: 700, fontSize: 11 }}>{st.consensus_tag}</td>
-                  </tr>
+                  <tr key={st.symbol}><td><strong>{st.symbol}</strong></td><td className="sa-num">{st.weight_pct}%</td><td>{st.consensus_tag}</td></tr>
                 ))}
               </tbody>
             </table>
