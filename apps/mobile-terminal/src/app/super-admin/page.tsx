@@ -1321,7 +1321,9 @@ export default function SuperAdminPortal() {
       };
       const va = getVal(a);
       const vb = getVal(b);
-      return typeof va === "string" ? va.localeCompare(vb) * dir : (va > vb ? 1 : va < vb ? -1 : 0) * dir;
+      return typeof va === "string" && typeof vb === "string"
+        ? va.localeCompare(vb) * dir
+        : (Number(va) > Number(vb) ? 1 : Number(va) < Number(vb) ? -1 : 0) * dir;
     });
 
   const sortArrow = (key: string) => (smSortKey === key ? (smSortDir === "asc" ? " ▲" : " ▼") : "");
