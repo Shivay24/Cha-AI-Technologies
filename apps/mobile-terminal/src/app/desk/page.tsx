@@ -482,17 +482,29 @@ export default function PartnerDeskPortalPage() {
     return 54;
   })();
 
+  const SECTOR_KEYWORDS: Record<string, string[]> = {
+    PHARMA: ["PHARM", "DRUG", "BIO", "HEALTH", "MED", "HOSP", "CIPLA", "LUPIN", "SUNPHARMA", "DRREDDY", "AJANTPHARM", "DIVISLAB", "AUROPHARMA", "ALKEM", "TORNTPHARM", "ASTERDM"],
+    IT: ["TECH", "SOFTWARE", "DIGITAL", "INFO", "IT ", "TCS", "INFY", "WIPRO", "HCLTECH", "COFORGE", "PERSISTENT", "FSL", "TATATECH", "KPITTECH", "AFFLE"],
+    AUTO: ["AUTO", "MOTOR", "TYRE", "VEHICLE", "EV", "MARUTI", "TATAMOTORS", "M&M", "BAJAJ", "EICHER", "GABRIEL", "FORCEMOT"],
+    BANK: ["BANK", "FIN", "NBFC", "CREDIT", "LOAN", "INSUR", "HDFC", "ICICI", "SBIN", "KOTAK", "AXIS", "BAJFINANCE", "MUTHOOT", "CHOLAFIN", "LTF"],
+    CHEMICAL: ["CHEM", "FERT", "AGRO", "POLY", "PAINT", "DEEPAKNTR", "ALKYLAMINE", "SRF", "PIIND", "HSCL", "FINEORG", "CLEAN", "AARTI"],
+    FMCG: ["FOOD", "BEV", "DAIRY", "CONSUMER", "FMCG", "HATSUN", "NESTLE", "BRITANNIA", "ITC", "HINDUNILVR", "DABUR", "MARICO", "RADICO"],
+    CEMENT: ["CEMENT", "INFRA", "CONST", "NUVOCO", "ULTRATECH", "AMBUJA", "ACC", "SHREECEM", "DALMIA"],
+  };
+
   const filteredAlerts = alerts.filter((a) => {
     const q = alertSearch.trim().toLowerCase();
-    const matchSearch =
-      !q ||
-      String(a.symbol || "").toLowerCase().includes(q) ||
-      String(a.company_name || "").toLowerCase().includes(q) ||
-      String(a.catalyst_thesis || "").toLowerCase().includes(q);
-    const matchSector =
-      alertSector === "ALL" ||
-      String(a.forensic_badge || a.company_name || "").toUpperCase().includes(alertSector);
-    return matchSearch && matchSector;
+    const sym = String(a.symbol || "").toUpperCase();
+    const comp = String(a.company_name || "").toUpperCase();
+    const badge = String(a.forensic_badge || "").toUpperCase();
+    const thesis = String(a.catalyst_thesis || "").toUpperCase();
+    const combined = `${sym} ${comp} ${badge} ${thesis}`;
+
+    const matchSearch = !q || combined.toLowerCase().includes(q);
+    if (alertSector === "ALL") return matchSearch;
+
+    const kws = SECTOR_KEYWORDS[alertSector] || [alertSector];
+    return matchSearch && kws.some((kw) => combined.includes(kw));
   });
 
   const smRows = (smData?.overlap || []).filter((r: any) => {
@@ -764,37 +776,81 @@ export default function PartnerDeskPortalPage() {
         {activeTab === "ALERTS" && flags.alerts && (
           <section style={{ display: "flex", flexDirection: "column", gap: 12 }}>
             <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
-              <input value={alertSearch} onChange={(e) => setAlertSearch(e.target.value)} placeholder="Search ticker, company, or news..." style={{ flex: 1, minWidth: 220, padding: 9, borderRadius: 10, border: "1px solid #CBD5E1" }} />
-              <select value={alertSector} onChange={(e) => setAlertSector(e.target.value)} style={{ padding: 9, borderRadius: 10, border: "1px solid #CBD5E1" }}>
+              <input
+                value={alertSearch}
+                onChange={(e) => setAlertSearch(e.target.value)}
+                placeholder="Search ticker, company, or news..."
+                style={{ flex: 1, minWidth: 220, padding: 9, borderRadius: 10, border: "1px solid #CBD5E1" }}
+              />
+              <select
+                value={alertSector}
+                onChange={(e) => setAlertSector(e.target.value)}
+                style={{ padding: 9, borderRadius: 10, border: "1px solid #CBD5E1" }}
+              >
                 <option value="ALL">All Sectors</option>
-                <option value="PHARMA">Pharma</option>
+                <option value="PHARMA">Pharma / Healthcare</option>
                 <option value="IT">IT / Tech</option>
-                <option value="AUTO">Auto</option>
+                <option value="AUTO">Auto &amp; Ancillaries</option>
                 <option value="BANK">Banking / NBFC</option>
                 <option value="CHEMICAL">Chemicals</option>
+                <option value="FMCG">FMCG / Food</option>
+                <option value="CEMENT">Cement / Infra</option>
               </select>
             </div>
-            {filteredAlerts.map((a, idx) => {
-              const key = a.id || a.symbol || String(idx);
-              const ts = a.created_at ? new Date(a.created_at).toLocaleString("en-IN") : "Live";
-              return (
-                <div key={key} style={cardStyle}>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
-                    <div>
-                      <strong style={{ color: "#5B21B6", fontSize: 14.5 }}>{a.symbol} • {a.verdict}</strong>
-                      <span style={{ fontSize: 11, color: "#64748B", marginLeft: 8 }}>{ts}</span>
+
+            {filteredAlerts.length === 0 ? (
+              <div style={{ ...cardStyle, textAlign: "center", color: "#64748B", fontSize: 13 }}>
+                No alerts match <strong>{alertSector === "ALL" ? "your search" : alertSector}</strong>. Try switching back to All Sectors.
+              </div>
+            ) : (
+              filteredAlerts.map((a, idx) => {
+                const key = a.id || a.symbol || String(idx);
+                const ts = a.created_at ? new Date(a.created_at).toLocaleString("en-IN") : "Live";
+                return (
+                  <div key={key} style={cardStyle}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+                      <div>
+                        <strong style={{ color: "#5B21B6", fontSize: 14.5 }}>{a.symbol} • {a.verdict}</strong>
+                        <span style={{ fontSize: 11, color: "#64748B", marginLeft: 8 }}>{ts}</span>
+                      </div>
+                      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                        {flags.check_mf && (
+                          <button
+                            type="button"
+                            onClick={() => openAlertMfCheck(a.symbol)}
+                            style={{ padding: "5px 10px", borderRadius: 8, border: "1px solid #7C3AED", background: "#EDE9FE", color: "#4C1D95", fontSize: 11, fontWeight: 700, cursor: "pointer" }}
+                          >
+                            Check MF
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => openAlertAiSummary(a)}
+                          style={{ padding: "5px 10px", borderRadius: 8, border: "1px solid #A78BFA", background: "#F5F3FF", color: "#5B21B6", fontSize: 11, fontWeight: 700, cursor: "pointer" }}
+                        >
+                          AI Summary
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openAlertFullNews(a.symbol)}
+                          style={{ padding: "5px 10px", borderRadius: 8, border: "1px solid #CBD5E1", background: "#fff", color: "#334155", fontSize: 11, fontWeight: 700, cursor: "pointer" }}
+                        >
+                          Full News
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDismissAlert(a.id)}
+                          style={{ padding: "5px 10px", borderRadius: 8, border: "1px solid #FECDD3", background: "#FFF1F2", color: "#BE123C", fontSize: 11, fontWeight: 700, cursor: "pointer" }}
+                        >
+                          Dismiss
+                        </button>
+                      </div>
                     </div>
-                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                      {flags.check_mf && <button type="button" onClick={() => openAlertMfCheck(a.symbol)} style={{ padding: "5px 10px", borderRadius: 8, border: "1px solid #7C3AED", background: "#EDE9FE", color: "#4C1D95", fontSize: 11, fontWeight: 700, cursor: "pointer" }}>Check MF</button>}
-                      <button type="button" onClick={() => openAlertAiSummary(a)} style={{ padding: "5px 10px", borderRadius: 8, border: "1px solid #A78BFA", background: "#F5F3FF", color: "#5B21B6", fontSize: 11, fontWeight: 700, cursor: "pointer" }}>AI Summary</button>
-                      <button type="button" onClick={() => openAlertFullNews(a.symbol)} style={{ padding: "5px 10px", borderRadius: 8, border: "1px solid #CBD5E1", background: "#fff", color: "#334155", fontSize: 11, fontWeight: 700, cursor: "pointer" }}>Full News</button>
-                      <button type="button" onClick={() => handleDismissAlert(a.id)} style={{ padding: "5px 10px", borderRadius: 8, border: "1px solid #FECDD3", background: "#FFF1F2", color: "#BE123C", fontSize: 11, fontWeight: 700, cursor: "pointer" }}>Dismiss</button>
-                    </div>
+                    <div style={{ fontSize: 12.5, color: "#334155", marginTop: 6, whiteSpace: "pre-line" }}>{a.catalyst_thesis}</div>
                   </div>
-                  <div style={{ fontSize: 12.5, color: "#334155", marginTop: 6, whiteSpace: "pre-line" }}>{a.catalyst_thesis}</div>
-                </div>
-              );
-            })}
+                );
+              })
+            )}
           </section>
         )}
 
