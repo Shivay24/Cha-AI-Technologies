@@ -608,6 +608,7 @@ export default function ClientPortalPage() {
   if (!authUser) {
     return (
       <div style={{ minHeight: "100vh", background: "linear-gradient(135deg,#1E1B4B 0%,#3B0764 48%,#6D28D9 100%)", display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}>
+        <style dangerouslySetInnerHTML={{ __html: CLIENT_CSS }} />
         <div style={{ width: "100%", maxWidth: 410, background: "#fff", borderRadius: 20, padding: 28, boxShadow: "0 24px 60px rgba(15,23,42,0.35)", display: "flex", flexDirection: "column", gap: 14 }}>
           <div style={{ textAlign: "center" }}>
             <img src="/icon-512.png" alt="Cha-AI Technologies" style={{ width: 52, height: 52, borderRadius: 12, marginBottom: 8 }} />
@@ -636,7 +637,7 @@ export default function ClientPortalPage() {
               <label style={{ fontSize: 11, fontWeight: 700, color: "#475569", display: "block", marginBottom: 4 }}>Password</label>
               <input required type="password" value={loginPass} onChange={(e) => setLoginPass(e.target.value)} className="cha-field" placeholder="••••••••" />
             </div>
-            <button type="submit" disabled={loginSubmitting} className="cha-btn cha-btn-primary" style={{ padding: "12px" }}>
+            <button type="submit" disabled={loginSubmitting} className="cha-btn cha-btn-primary" style={{ padding: "12px", background: "linear-gradient(135deg,#4C1D95 0%,#7C3AED 100%)", color: "#FFFFFF", border: "none", borderRadius: 10, fontWeight: 700, cursor: "pointer" }}>
               {loginSubmitting ? "Verifying..." : "Sign In"}
             </button>
           </form>
@@ -681,7 +682,6 @@ export default function ClientPortalPage() {
       </div>
     );
   }
-
   return (
     <div className="cha-app">
       <style dangerouslySetInnerHTML={{ __html: CLIENT_CSS }} />
