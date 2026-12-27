@@ -346,32 +346,46 @@ async def get_firm_fund_summary(desk_owner_id: str = Query(...), q: str = Query(
 @router.get("/smart-money/funds")
 async def list_tracked_mutual_funds(category: str = Query("ALL")):
     """
-    Returns tracked Mutual Funds from mf_funds along with total stock count from mf_holdings_snapshot.
+    Safe Mutual Fund Directory endpoint — handles schema differences cleanly
+    so FastAPI never throws an unhandled 500 (which Chrome reports as CORS).
     """
     sb = _require_sb()
-    params: Dict[str, str] = {"select": "*", "order": "fund_name.asc"}
     cat = category.strip().upper()
-    if cat and cat != "ALL":
-        params["category"] = f"eq.{cat}"
+    try:
+        funds = await sb("GET", "mf_funds", params={"select": "*"}) or []
+    except Exception as e:
+        return {"category": cat, "funds": [], "error": f"mf_funds read failed: {e}"}
 
-    funds = await sb("GET", "mf_funds", params=params) or []
-    snapshots = await sb("GET", "mf_holdings_snapshot", params={"select": "fund_id,symbol"}) or []
+    snapshots = []
+    try:
+        snapshots = await sb("GET", "mf_holdings_snapshot", params={"select": "*"}) or []
+    except Exception:
+        snapshots = []
 
+    # Count stocks per fund regardless of FK column name
     count_map: Dict[str, int] = {}
     for s in snapshots:
-        fid = str(s.get("fund_id") or "")
+        fid = str(s.get("fund_id") or s.get("mf_fund_id") or s.get("scheme_code") or s.get("fund_name") or "").strip()
         if fid:
             count_map[fid] = count_map.get(fid, 0) + 1
 
     result = []
     for f in funds:
-        fid = str(f.get("id") or "")
+        f_cat = str(f.get("category") or f.get("cap_category") or f.get("fund_category") or "").strip().upper()
+        if cat and cat != "ALL" and cat not in f_cat:
+            continue
+        fid = str(f.get("id") or f.get("scheme_code") or f.get("fund_name") or "").strip()
+        fname = f.get("fund_name") or f.get("scheme_name") or f.get("name") or fid or "Mutual Fund"
         result.append({
             **f,
-            "stock_count": count_map.get(fid, 0),
+            "fund_name": fname,
+            "category": f_cat or "MF",
+            "style": f.get("style") or f.get("strategy") or "Blended",
+            "stock_count": count_map.get(fid, count_map.get(str(fname).strip(), 0)),
         })
-    return {"category": cat, "funds": result}
 
+    result.sort(key=lambda x: str(x.get("fund_name") or "").lower())
+    return {"category": cat, "funds": result}
 
 @router.post("/clients/{client_id}/holdings")
 async def add_desk_client_holding(client_id: str, payload: DeskHoldingPayload, desk_owner_id: str = Query(...)):
