@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 from typing import Optional, Dict, Any, List
@@ -53,12 +54,17 @@ class DeskClientPayload(BaseModel):
     risk_tag: str = "Moderate"
 
 
+class DeskRiskOverridePayload(BaseModel):
+    risk_tag: str  # Conservative | Moderate | Growth | Aggressive
+
+
 class DeskHoldingPayload(BaseModel):
     symbol: str
     quantity: int
     avg_buy_price: float
     stop_loss: float = 0.0
     target_price: float = 0.0
+    trade_date: Optional[str] = None
 
 
 class DeskFeatureFlagsPayload(BaseModel):
@@ -160,6 +166,26 @@ async def toggle_desk_client_status(
     return {"status": "updated", "client": rows[0]}
 
 
+@router.patch("/clients/{client_id}/risk-profile")
+async def update_desk_client_risk_profile(
+    client_id: str,
+    payload: DeskRiskOverridePayload,
+    desk_owner_id: str = Query(...),
+):
+    await _require_flag(desk_owner_id, "clients")
+    sb = _require_sb()
+    rows = await sb(
+        "PATCH",
+        "desk_clients",
+        params={"id": f"eq.{client_id}", "desk_owner_id": f"eq.{desk_owner_id}"},
+        json_body={"risk_tag": payload.risk_tag.strip()},
+        prefer="return=representation",
+    )
+    if not rows:
+        raise HTTPException(status_code=404, detail="Client not found for this firm")
+    return {"status": "updated", "client": rows[0]}
+
+
 @router.delete("/clients/{client_id}")
 async def remove_desk_client_account(client_id: str, desk_owner_id: str = Query(...)):
     await _require_flag(desk_owner_id, "clients")
@@ -206,8 +232,47 @@ async def get_desk_client_holdings(client_id: str, desk_owner_id: str = Query(..
         "GET",
         "pms_positions",
         params={"owner_id": f"eq.{client_id}", "status": "eq.OPEN", "order": "opened_at.desc", "select": "*"},
-    )
-    return {"holdings": rows or []}
+    ) or []
+
+    now_utc = datetime.now(timezone.utc)
+    enriched: List[Dict[str, Any]] = []
+    for p in rows:
+        qty = int(p.get("quantity") or 0)
+        buy = float(p.get("avg_buy_price") or 0.0)
+        cmp_val = float(p.get("cmp") or buy)
+        invested = round(qty * buy, 2)
+        current = round(qty * cmp_val, 2)
+        pnl = round(current - invested, 2)
+        pnl_pct = round(((cmp_val - buy) / buy * 100.0), 2) if buy > 0 else 0.0
+
+        opened_raw = str(p.get("opened_at") or "").replace("Z", "+00:00")
+        days_held = 1
+        if opened_raw:
+            try:
+                opened_dt = datetime.fromisoformat(opened_raw)
+                days_held = max(1, (now_utc - opened_dt).days)
+            except Exception:
+                pass
+        years = max(days_held / 365.0, 1.0 / 365.0)
+        cagr_pct = 0.0
+        if buy > 0 and cmp_val > 0:
+            try:
+                cagr_pct = round(((cmp_val / buy) ** (1.0 / years) - 1.0) * 100.0, 2)
+                cagr_pct = max(-99.0, min(cagr_pct, 500.0))
+            except Exception:
+                cagr_pct = pnl_pct
+
+        enriched.append({
+            **p,
+            "cmp": cmp_val,
+            "invested_value": invested,
+            "current_value": current,
+            "pnl": pnl,
+            "pnl_pct": pnl_pct,
+            "days_held": days_held,
+            "cagr_pct": cagr_pct,
+        })
+    return {"holdings": enriched}
 
 
 @router.get("/clients/{client_id}/transactions")
@@ -231,10 +296,6 @@ async def get_desk_client_transactions(client_id: str, desk_owner_id: str = Quer
 
 @router.get("/fund-summary")
 async def get_firm_fund_summary(desk_owner_id: str = Query(...), q: str = Query("")):
-    """
-    NEW Fund Summary: Typing a fund or stock name returns ALL clients within this firm
-    who hold it, with holding amount, share quantity, buy price, current price, and net P&L.
-    """
     await _require_flag(desk_owner_id, "clients")
     sb = _require_sb()
     term = q.strip().upper()
@@ -282,6 +343,36 @@ async def get_firm_fund_summary(desk_owner_id: str = Query(...), q: str = Query(
     return {"query": term, "matches": matches}
 
 
+@router.get("/smart-money/funds")
+async def list_tracked_mutual_funds(category: str = Query("ALL")):
+    """
+    Returns tracked Mutual Funds from mf_funds along with total stock count from mf_holdings_snapshot.
+    """
+    sb = _require_sb()
+    params: Dict[str, str] = {"select": "*", "order": "fund_name.asc"}
+    cat = category.strip().upper()
+    if cat and cat != "ALL":
+        params["category"] = f"eq.{cat}"
+
+    funds = await sb("GET", "mf_funds", params=params) or []
+    snapshots = await sb("GET", "mf_holdings_snapshot", params={"select": "fund_id,symbol"}) or []
+
+    count_map: Dict[str, int] = {}
+    for s in snapshots:
+        fid = str(s.get("fund_id") or "")
+        if fid:
+            count_map[fid] = count_map.get(fid, 0) + 1
+
+    result = []
+    for f in funds:
+        fid = str(f.get("id") or "")
+        result.append({
+            **f,
+            "stock_count": count_map.get(fid, 0),
+        })
+    return {"category": cat, "funds": result}
+
+
 @router.post("/clients/{client_id}/holdings")
 async def add_desk_client_holding(client_id: str, payload: DeskHoldingPayload, desk_owner_id: str = Query(...)):
     await _require_flag(desk_owner_id, "clients")
@@ -293,17 +384,47 @@ async def add_desk_client_holding(client_id: str, payload: DeskHoldingPayload, d
     )
     if not owner_check:
         raise HTTPException(status_code=404, detail="Client not found for this firm")
+
+    sym = payload.symbol.replace(".NS", "").strip().upper()
+    t_date = (payload.trade_date or datetime.now(timezone.utc).strftime("%Y-%m-%d")).strip()
+
     body = {
         "owner_id": client_id,
-        "symbol": payload.symbol.replace(".NS", "").strip().upper(),
+        "symbol": sym,
         "quantity": payload.quantity,
         "avg_buy_price": payload.avg_buy_price,
         "stop_loss": payload.stop_loss,
         "target_price": payload.target_price,
+        "opened_at": f"{t_date}T09:15:00+05:30",
         "status": "OPEN",
     }
     rows = await sb("POST", "pms_positions", json_body=body, prefer="return=representation")
-    return {"status": "added", "holding": rows[0] if rows else body}
+    created = rows[0] if rows else body
+
+    # Log immediately into pms_trade_history so Transaction View is never empty
+    try:
+        await sb(
+            "POST",
+            "pms_trade_history",
+            json_body={
+                "owner_id": client_id,
+                "position_id": created.get("id"),
+                "symbol": sym,
+                "action": "INITIAL_BUY",
+                "trade_type": "INITIAL_BUY",
+                "qty_sold": payload.quantity,
+                "avg_buy_price": payload.avg_buy_price,
+                "sell_price": payload.avg_buy_price,
+                "realized_pnl": 0.0,
+                "trade_date": t_date,
+                "note": f"Desk Buy: {payload.quantity} shares @ ₹{payload.avg_buy_price}",
+            },
+            prefer="return=minimal",
+        )
+    except Exception:
+        pass
+
+    return {"status": "added", "holding": created}
 
 
 @router.patch("/clients/{client_id}/holdings/{holding_id}")
