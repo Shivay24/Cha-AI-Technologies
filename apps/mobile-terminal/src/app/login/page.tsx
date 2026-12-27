@@ -103,7 +103,7 @@ export default function UnifiedLoginPage() {
     }
 
     // Role-based direct routing (hard replace avoids stale state / loops)
-    iif (role === "SUPER_ADMIN" || role === "OWNER") {
+    if (role === "SUPER_ADMIN" || role === "OWNER") {
       window.location.replace("/super-admin");
     } else if (DESK_ROLES.has(role)) {
       window.location.replace("/desk");
