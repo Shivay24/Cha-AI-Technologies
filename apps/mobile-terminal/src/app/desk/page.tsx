@@ -248,12 +248,16 @@ export default function PartnerDeskPortalPage() {
     setSmSyncStatus("SYNCING");
     try {
       const qs = new URLSearchParams({ category: smCap, style: smStyle, with_volatility: "true" });
-      const [ovRes, fRes] = await Promise.all([
+      const [ovRes, fRes] = await Promise.allSettled([
         fetch(`${ENGINE_URL}/smart-money/overlap?${qs.toString()}`),
         fetch(`${ENGINE_URL}/desk/smart-money/funds?category=${encodeURIComponent(smCap)}`),
       ]);
-      if (ovRes.ok) setSmData(await ovRes.json());
-      if (fRes.ok) setMfDirectory((await fRes.json()).funds || []);
+      if (ovRes.status === "fulfilled" && ovRes.value.ok) {
+        setSmData(await ovRes.value.json());
+      }
+      if (fRes.status === "fulfilled" && fRes.value.ok) {
+        setMfDirectory((await fRes.value.json()).funds || []);
+      }
     } finally {
       setSmSyncStatus("SYNCED");
     }
