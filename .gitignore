@@ -1,0 +1,32 @@
+# Node / Next.js (Frontend)
+node_modules/
+.next/
+out/
+dist/
+*.log
+
+# Android / Capacitor Builds
+apps/mobile-terminal/android/app/build/
+apps/mobile-terminal/android/.gradle/
+apps/mobile-terminal/android/local.properties
+
+# Python (FastAPI Backend)
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+
+# Secrets & Environment Variables (NEVER commit these)
+.env
+.env.local
+.env.*
+!.env.example
+*service-account*.json
+*firebase*.json
+
+# OS / Editor Clutter
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
