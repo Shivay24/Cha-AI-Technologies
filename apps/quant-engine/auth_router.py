@@ -16,8 +16,7 @@ router = APIRouter(prefix="/auth/v2", tags=["Auth v2"])
 
 _sb_request: Optional[Callable[..., Awaitable[Any]]] = None
 
-DESK_ROLES = {"DESK", "PARTNER", "MFD", "RIA", "RA", "PMS"}
-
+DESK_ROLES = {"DESK", "PARTNER", "MFD", "RIA", "RA", "PMS", "RM"}
 
 def init_auth_deps(sb_request_fn: Callable[..., Awaitable[Any]]):
     global _sb_request
@@ -145,7 +144,7 @@ async def strict_login(req: StrictLoginReq, request: Request):
     role = str(prof.get("role") or "GUEST").upper()
     is_desk = role in DESK_ROLES
 
-    # Tier-2 Desk: STRICT Password + TOTP (No biometric allowed)
+    # Tier-2 Desk & RM: STRICT Password + TOTP (No biometric allowed)
     if is_desk:
         totp_enabled = bool(prof.get("totp_enabled"))
         totp_secret = str(prof.get("totp_secret") or "").strip()
@@ -166,6 +165,12 @@ async def strict_login(req: StrictLoginReq, request: Request):
         if not pyotp.TOTP(totp_secret).verify(req.totp_code.strip(), valid_window=1):
             raise HTTPException(status_code=401, detail="Invalid or expired 6-digit TOTP code.")
 
+    effective_desk_owner_id = (
+        prof.get("parent_firm_id") or prof.get("desk_owner_id")
+        if role == "RM"
+        else (prof.get("desk_owner_id") or prof.get("owner_id") or settings.OWNER_UUID)
+    )
+
     sess = await _create_server_session(request, prof, device_id=req.device_id.strip(), is_demo=False)
     await sb(
         "PATCH",
@@ -175,20 +180,37 @@ async def strict_login(req: StrictLoginReq, request: Request):
         prefer="return=minimal",
     )
 
+    # Fetch last login session for Profile tab
+    prev_sessions = await sb(
+        "GET",
+        "auth_sessions",
+        params={
+            "select": "created_at,ip_address,user_agent,device_id",
+            "email": f"eq.{email_clean}",
+            "order": "created_at.desc",
+            "limit": "1",
+        },
+    ) or []
+    last_session = prev_sessions[0] if prev_sessions else None
+
     return {
         "authenticated": True,
         "biometric_allowed": not is_desk,  # True ONLY for Tier-1 End Clients
         "session_token": sess["session_token"],
         "expires_at": sess["expires_at"],
+        "last_login_session": last_session,
         "profile": {
             "id": prof["id"],
             "email": prof["email"],
             "full_name": prof.get("full_name") or prof["email"],
             "role": role,
-            "owner_id": prof.get("owner_id") or settings.OWNER_UUID,
-            "desk_owner_id": prof.get("desk_owner_id"),
+            "owner_id": effective_desk_owner_id if role == "RM" else (prof.get("owner_id") or settings.OWNER_UUID),
+            "desk_owner_id": effective_desk_owner_id,
+            "parent_firm_id": prof.get("parent_firm_id"),
             "phone_number": prof.get("phone_number") or "",
             "rm_name": prof.get("rm_name") or "",
+            "rm_scope": prof.get("rm_scope") or "ASSIGNED_ONLY",
+            "rm_permissions": prof.get("rm_permissions") or {},
             "is_sub_admin": bool(prof.get("is_sub_admin")),
             "sub_admin_permissions": prof.get("sub_admin_permissions") or {},
         },
@@ -245,7 +267,6 @@ async def logout_session(authorization: Optional[str] = Header(None)):
             prefer="return=minimal",
         )
     return {"ok": True}
-
 
 # ---------- Proprietary TOTP Companion App Pairing (Paid Firms) ----------
 
