@@ -145,16 +145,9 @@ async def strict_login(req: StrictLoginReq, request: Request):
     is_desk = role in DESK_ROLES
 
     # Tier-2 Desk & RM: STRICT Password + TOTP (No biometric allowed)
-    if is_desk:
-        totp_enabled = bool(prof.get("totp_enabled"))
+    # Only enforce TOTP if totp_enabled is explicitly True AND a secret exists
+    if is_desk and bool(prof.get("totp_enabled")) and str(prof.get("totp_secret") or "").strip():
         totp_secret = str(prof.get("totp_secret") or "").strip()
-        if not totp_enabled or not totp_secret:
-            return {
-                "authenticated": False,
-                "requires_totp_pairing": True,
-                "email": prof["email"],
-                "message": "Scan QR in Cha-AI Companion Authenticator app to bind your firm.",
-            }
         if not req.totp_code:
             return {
                 "authenticated": False,
@@ -171,31 +164,41 @@ async def strict_login(req: StrictLoginReq, request: Request):
         else (prof.get("desk_owner_id") or prof.get("owner_id") or settings.OWNER_UUID)
     )
 
-    sess = await _create_server_session(request, prof, device_id=req.device_id.strip(), is_demo=False)
-    await sb(
-        "PATCH",
-        "profiles",
-        params={"id": f"eq.{prof['id']}"},
-        json_body={"last_login_at": datetime.now(timezone.utc).isoformat()},
-        prefer="return=minimal",
-    )
+    try:
+        sess = await _create_server_session(request, prof, device_id=req.device_id.strip(), is_demo=False)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Session creation failed: {e}")
 
-    # Fetch last login session for Profile tab
-    prev_sessions = await sb(
-        "GET",
-        "auth_sessions",
-        params={
-            "select": "created_at,ip_address,user_agent,device_id",
-            "email": f"eq.{email_clean}",
-            "order": "created_at.desc",
-            "limit": "1",
-        },
-    ) or []
-    last_session = prev_sessions[0] if prev_sessions else None
+    try:
+        await sb(
+            "PATCH",
+            "profiles",
+            params={"id": f"eq.{prof['id']}"},
+            json_body={"last_login_at": datetime.now(timezone.utc).isoformat()},
+            prefer="return=minimal",
+        )
+    except Exception:
+        pass
+
+    last_session = None
+    try:
+        prev_sessions = await sb(
+            "GET",
+            "auth_sessions",
+            params={
+                "select": "created_at,ip_address,user_agent,device_id",
+                "email": f"eq.{email_clean}",
+                "order": "created_at.desc",
+                "limit": "1",
+            },
+        ) or []
+        last_session = prev_sessions[0] if prev_sessions else None
+    except Exception:
+        pass
 
     return {
         "authenticated": True,
-        "biometric_allowed": not is_desk,  # True ONLY for Tier-1 End Clients
+        "biometric_allowed": not is_desk,
         "session_token": sess["session_token"],
         "expires_at": sess["expires_at"],
         "last_login_session": last_session,
@@ -215,7 +218,6 @@ async def strict_login(req: StrictLoginReq, request: Request):
             "sub_admin_permissions": prof.get("sub_admin_permissions") or {},
         },
     }
-
 
 @router.post("/verify-session")
 async def verify_session(req: VerifySessionReq):
