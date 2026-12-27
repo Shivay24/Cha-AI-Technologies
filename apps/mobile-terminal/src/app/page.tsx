@@ -606,79 +606,12 @@ export default function ClientPortalPage() {
 
   // ---------- Login Screen ----------
   if (!authUser) {
+    if (typeof window !== "undefined") {
+      window.location.replace("/login/");
+    }
     return (
-      <div style={{ minHeight: "100vh", background: "linear-gradient(135deg,#1E1B4B 0%,#3B0764 48%,#6D28D9 100%)", display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}>
-        <style dangerouslySetInnerHTML={{ __html: CLIENT_CSS }} />
-        <div style={{ width: "100%", maxWidth: 410, background: "#fff", borderRadius: 20, padding: 28, boxShadow: "0 24px 60px rgba(15,23,42,0.35)", display: "flex", flexDirection: "column", gap: 14 }}>
-          <div style={{ textAlign: "center" }}>
-            <img src="/icon-512.png" alt="Cha-AI Technologies" style={{ width: 52, height: 52, borderRadius: 12, marginBottom: 8 }} />
-            <div style={{ fontSize: 20, fontWeight: 800, color: "#1E1B4B" }}>Cha-AI <span style={{ color: "#6D28D9" }}>Technologies</span></div>
-            <div style={{ fontSize: 12, color: "#64748B", marginTop: 2 }}>Client Portal (View-Only)</div>
-          </div>
-
-          {isMobileBioDevice && typeof window !== "undefined" && localStorage.getItem("CHA_AI_SESSION_TOKEN") && (
-            <button type="button" onClick={handleClientBiometricUnlock} disabled={biometricPending} className="cha-btn cha-btn-soft" style={{ width: "100%" }}>
-              {biometricPending ? "Scanning Fingerprint..." : "Unlock with Fingerprint"}
-            </button>
-          )}
-
-          {loginError && (
-            <div style={{ background: "#FEF2F2", border: "1px solid #FECACA", color: "#B91C1C", padding: "8px 10px", borderRadius: 8, fontSize: 12 }}>
-              {loginError}
-            </div>
-          )}
-
-          <form onSubmit={handlePasswordLogin} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-            <div>
-              <label style={{ fontSize: 11, fontWeight: 700, color: "#475569", display: "block", marginBottom: 4 }}>Registered Email</label>
-              <input required type="email" value={loginEmail} onChange={(e) => setLoginEmail(e.target.value)} className="cha-field" placeholder="client@example.com" />
-            </div>
-            <div>
-              <label style={{ fontSize: 11, fontWeight: 700, color: "#475569", display: "block", marginBottom: 4 }}>Password</label>
-              <input required type="password" value={loginPass} onChange={(e) => setLoginPass(e.target.value)} className="cha-field" placeholder="••••••••" />
-            </div>
-            <button type="submit" disabled={loginSubmitting} className="cha-btn cha-btn-primary" style={{ padding: "12px", background: "linear-gradient(135deg,#4C1D95 0%,#7C3AED 100%)", color: "#FFFFFF", border: "none", borderRadius: 10, fontWeight: 700, cursor: "pointer" }}>
-              {loginSubmitting ? "Verifying..." : "Sign In"}
-            </button>
-          </form>
-
-          <button
-            type="button"
-            onClick={() => { setShowDemoModal(true); setDemoStep("REQUEST"); setDemoMsg(""); }}
-            className="cha-btn cha-btn-ghost"
-            style={{ width: "100%" }}
-          >
-            Book a Demo
-          </button>
-        </div>
-
-        {showDemoModal && (
-          <div onClick={() => setShowDemoModal(false)} style={{ position: "fixed", inset: 0, zIndex: 60, background: "rgba(15,23,42,0.7)", display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}>
-            <div onClick={(e) => e.stopPropagation()} style={{ width: "100%", maxWidth: 400, background: "#fff", borderRadius: 16, padding: 22, display: "flex", flexDirection: "column", gap: 12 }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <strong style={{ color: "#1E1B4B", fontSize: 16 }}>Book a Demo</strong>
-                <button onClick={() => setShowDemoModal(false)} className="cha-btn cha-btn-danger" style={{ padding: "4px 8px" }}>✕</button>
-              </div>
-              {demoMsg && <div style={{ fontSize: 12, background: "#F5F3FF", border: "1px solid #DDD6FE", color: "#4C1D95", padding: 8, borderRadius: 8 }}>{demoMsg}</div>}
-              {demoStep === "REQUEST" ? (
-                <form onSubmit={submitDemoRequest} style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                  <input required placeholder="Full Name" value={demoName} onChange={(e) => setDemoName(e.target.value)} className="cha-field" />
-                  <input required type="email" placeholder="Work Email" value={demoEmail} onChange={(e) => setDemoEmail(e.target.value)} className="cha-field" />
-                  <input placeholder="Phone Number" value={demoPhone} onChange={(e) => setDemoPhone(e.target.value)} className="cha-field" />
-                  <input placeholder="Firm / Organization Name" value={demoFirm} onChange={(e) => setDemoFirm(e.target.value)} className="cha-field" />
-                  <button type="submit" className="cha-btn cha-btn-primary">Send Demo Request</button>
-                  <button type="button" onClick={() => setDemoStep("OTP")} className="cha-btn cha-btn-ghost">Already Approved? Enter OTP</button>
-                </form>
-              ) : (
-                <form onSubmit={submitDemoOtpLogin} style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                  <input required type="email" placeholder="Registered Demo Email" value={demoEmail} onChange={(e) => setDemoEmail(e.target.value)} className="cha-field" />
-                  <input required placeholder="6-Digit Demo OTP (Valid 5 min)" value={demoOtp} onChange={(e) => setDemoOtp(e.target.value)} className="cha-field" />
-                  <button type="submit" className="cha-btn cha-btn-primary">Enter Demo Workspace</button>
-                </form>
-              )}
-            </div>
-          </div>
-        )}
+      <div style={{ minHeight: "100vh", background: "linear-gradient(135deg,#1E1B4B,#5B21B6)", color: "#fff", display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 700 }}>
+        Redirecting to Cha-AI Login...
       </div>
     );
   }
