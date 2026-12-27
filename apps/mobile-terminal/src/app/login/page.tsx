@@ -1,7 +1,6 @@
 "use client";
 
 import React, { useState } from "react";
-import { useRouter } from "next/navigation";
 import GlobalFooter from "@/components/GlobalFooter";
 
 const ENGINE_URL =
@@ -11,8 +10,31 @@ const ENGINE_URL =
 const SANDBOX_MODE = true;
 const SANDBOX_2FA_CODE = "240606";
 
+const DESK_ROLES = new Set([
+  "DESK",
+  "PARTNER",
+  "MFD",
+  "RIA",
+  "RA",
+  "PMS",
+  "RM",
+  "DISTRIBUTOR",
+]);
+
+const getOrCreateDeviceId = (): string => {
+  if (typeof window === "undefined") return "cha-ai-web-login";
+  let devId = localStorage.getItem("CHA_AI_DEVICE_ID");
+  if (!devId) {
+    devId =
+      typeof crypto !== "undefined" && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `dev_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    localStorage.setItem("CHA_AI_DEVICE_ID", devId);
+  }
+  return devId;
+};
+
 export default function UnifiedLoginPage() {
-  const router = useRouter();
   const [step, setStep] = useState<"CREDENTIALS" | "2FA">("CREDENTIALS");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -20,30 +42,31 @@ export default function UnifiedLoginPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [verifiedProfile, setVerifiedProfile] = useState<any>(null);
+  const [sessionToken, setSessionToken] = useState<string>("");
 
   const handleCredentialsSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
     setError("");
     try {
-      const res = await fetch(`${ENGINE_URL}/auth/login`, {
+      const res = await fetch(`${ENGINE_URL}/auth/v2/login`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           email: email.trim().toLowerCase(),
           password,
-          device_id: "cha-ai-web-login",
-          device_label: "Cha-AI Unified Portal Login",
+          device_id: getOrCreateDeviceId(),
         }),
       });
       const data = await res.json();
       if (!res.ok || !data.authenticated) {
-        setError(data.detail || "Invalid Email or Password.");
+        setError(data.detail || data.message || "Invalid Email or Password.");
         setLoading(false);
         return;
       }
 
       setVerifiedProfile(data.profile);
+      setSessionToken(data.session_token || "");
       setStep("2FA");
     } catch {
       setError("Unable to reach authentication server.");
@@ -69,6 +92,9 @@ export default function UnifiedLoginPage() {
     const role = String(verifiedProfile.role || "CLIENT").toUpperCase();
 
     if (typeof window !== "undefined") {
+      if (sessionToken) {
+        localStorage.setItem("CHA_AI_SESSION_TOKEN", sessionToken);
+      }
       localStorage.setItem("CHA_AI_SAVED_EMAIL", verifiedProfile.email);
       localStorage.setItem("CHA_AI_SAVED_PROFILE", JSON.stringify(verifiedProfile));
       if (role === "SUPER_ADMIN" || role === "OWNER") {
@@ -76,13 +102,15 @@ export default function UnifiedLoginPage() {
       }
     }
 
-    // Role-based direct routing
+    // Role-based direct routing (hard replace avoids stale state / loops)
     if (role === "SUPER_ADMIN" || role === "OWNER") {
-      router.push("/super-admin");
-    } else if (role === "DISTRIBUTOR" || role === "ADMIN") {
-      router.push("/admin");
+      window.location.replace("/super-admin");
+    } else if (DESK_ROLES.has(role)) {
+      window.location.replace("/desk");
+    } else if (role === "ADMIN") {
+      window.location.replace("/admin");
     } else {
-      router.push("/");
+      window.location.replace("/");
     }
   };
 
