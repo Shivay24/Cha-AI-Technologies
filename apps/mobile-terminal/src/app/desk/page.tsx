@@ -7,7 +7,33 @@ import { generateStatementPdf } from "@/lib/generateStatementPdf";
 
 const ENGINE_URL = "https://cha-ai-technologies.onrender.com";
 
-type DeskTab = "CLIENTS" | "ALERTS" | "INSTITUTIONAL" | "SMART_MONEY" | "SCREENER";
+type DeskTab =
+  | "CLIENTS"
+  | "ALERTS"
+  | "INSTITUTIONAL"
+  | "SMART_MONEY"
+  | "SCREENER"
+  | "PROFILE"
+  | "RMS";
+
+const RM_PERM_LABELS: { key: string; label: string; parentFlag: keyof FeatureFlags }[] = [
+  { key: "clients_view", label: "Clients: View", parentFlag: "clients" },
+  { key: "clients_add_edit", label: "Clients: Add / Edit", parentFlag: "clients" },
+  { key: "holdings_buy_sell", label: "Holdings: Buy / Trim / Exit", parentFlag: "clients" },
+  { key: "clients_suspend_unbind", label: "Clients: Suspend / Remove", parentFlag: "clients" },
+  { key: "statement_pdf", label: "Statement PDF Export", parentFlag: "pdf_export" },
+  { key: "alerts", label: "Alerts Tab", parentFlag: "alerts" },
+  { key: "check_mf", label: "Check MF Button", parentFlag: "check_mf" },
+  { key: "institutional", label: "Institutional Tab", parentFlag: "institutional" },
+  { key: "smart_money", label: "Smart Money Tab", parentFlag: "smart_money" },
+  { key: "screener", label: "Stock Screener Tab", parentFlag: "screener" },
+];
+
+const DEFAULT_RM_PERMS: Record<string, boolean> = RM_PERM_LABELS.reduce(
+  (acc, item) => ({ ...acc, [item.key]: false }),
+  {} as Record<string, boolean>
+);
+
 type ReportSubView =
   | "Reports P&L"
   | "Portfolio Valuation"
@@ -88,6 +114,43 @@ export default function PartnerDeskPortalPage() {
   const [regType, setRegType] = useState("MFD");
   const [regNumber, setRegNumber] = useState("");
   const [flags, setFlags] = useState<FeatureFlags>(DEFAULT_FLAGS);
+  const [userRole, setUserRole] = useState<string>("DESK");
+  const [userEmail, setUserEmail] = useState<string>("");
+  const [userProfileId, setUserProfileId] = useState<string>("");
+  const [rmPermissions, setRmPermissions] = useState<Record<string, boolean>>({});
+  const isRmUser = userRole === "RM";
+
+  // Helper: Strict effective permission (Firm Super Admin Flag AND RM Toggle)
+  const canUse = useCallback(
+    (permKey: string, parentFlag: keyof FeatureFlags) => {
+      if (!flags[parentFlag]) return false;
+      if (!isRmUser) return true;
+      return Boolean(rmPermissions[permKey]);
+    },
+    [flags, isRmUser, rmPermissions]
+  );
+
+  // PROFILE Tab state
+  const [deskProfile, setDeskProfile] = useState<any>(null);
+  const [lastLoginSession, setLastLoginSession] = useState<any>(null);
+  const [profPhone, setProfPhone] = useState("");
+  const [profOwnerEmail, setProfOwnerEmail] = useState("");
+  const [profOwnerName, setProfOwnerName] = useState("");
+  const [profDisclaimer, setProfDisclaimer] = useState("");
+  const [profSaving, setProfSaving] = useState(false);
+
+  // RMs Tab state
+  const [rms, setRms] = useState<any[]>([]);
+  const [rmLoading, setRmLoading] = useState(false);
+  const [newRmName, setNewRmName] = useState("");
+  const [newRmEmail, setNewRmEmail] = useState("");
+  const [newRmPhone, setNewRmPhone] = useState("");
+  const [newRmPassword, setNewRmPassword] = useState("");
+  const [newRmScope, setNewRmScope] = useState<"ASSIGNED_ONLY" | "ALL_CLIENTS">("ASSIGNED_ONLY");
+  const [newRmPerms, setNewRmPerms] = useState<Record<string, boolean>>(DEFAULT_RM_PERMS);
+  const [editingRm, setEditingRm] = useState<any | null>(null);
+  const [editRmScope, setEditRmScope] = useState<"ASSIGNED_ONLY" | "ALL_CLIENTS">("ASSIGNED_ONLY");
+  const [editRmPerms, setEditRmPerms] = useState<Record<string, boolean>>({});
 
   const [clients, setClients] = useState<DeskClient[]>([]);
   const [selectedClientId, setSelectedClientId] = useState<string>("");
@@ -159,11 +222,16 @@ export default function PartnerDeskPortalPage() {
         return;
       }
       const parsed = JSON.parse(raw);
-      if (!parsed?.owner_id) {
+      const effectiveFirmId = parsed?.desk_owner_id || parsed?.parent_firm_id || parsed?.owner_id;
+      if (!effectiveFirmId) {
         window.location.href = "/";
         return;
       }
-      setDeskOwnerId(parsed.owner_id);
+      setDeskOwnerId(effectiveFirmId);
+      setUserRole(String(parsed?.role || "DESK").toUpperCase());
+      setUserEmail(String(parsed?.email || ""));
+      setUserProfileId(String(parsed?.id || ""));
+      setRmPermissions(parsed?.rm_permissions || {});
     } catch {
       window.location.href = "/";
     }
@@ -245,6 +313,146 @@ export default function PartnerDeskPortalPage() {
     } catch {}
   }, []);
 
+  const fetchDeskProfile = useCallback(async () => {
+    if (!deskOwnerId) return;
+    try {
+      const qs = new URLSearchParams({ desk_owner_id: deskOwnerId, email: userEmail });
+      const res = await fetch(`${ENGINE_URL}/desk/profile?${qs.toString()}`);
+      if (res.ok) {
+        const d = await res.json();
+        setDeskProfile(d.profile || null);
+        setLastLoginSession(d.last_login_session || null);
+        setProfPhone(d.profile?.firm_phone || "");
+        setProfOwnerEmail(d.profile?.owner_email || userEmail || "");
+        setProfOwnerName(d.profile?.owner_name || "");
+        setProfDisclaimer(d.profile?.custom_disclaimer || "");
+      }
+    } catch {}
+  }, [deskOwnerId, userEmail]);
+
+  const handleSaveDeskProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!deskOwnerId) return;
+    setProfSaving(true);
+    try {
+      const res = await fetch(`${ENGINE_URL}/desk/profile`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          desk_owner_id: deskOwnerId,
+          firm_phone: profPhone,
+          owner_email: profOwnerEmail,
+          owner_name: profOwnerName,
+          custom_disclaimer: profDisclaimer,
+        }),
+      });
+      if (res.ok) {
+        notify("Firm profile contact details saved.");
+        fetchDeskProfile();
+      } else {
+        notify("Failed to update profile.");
+      }
+    } finally {
+      setProfSaving(false);
+    }
+  };
+
+  const fetchFirmRms = useCallback(async () => {
+    if (!deskOwnerId || isRmUser) return;
+    setRmLoading(true);
+    try {
+      const res = await fetch(`${ENGINE_URL}/desk/rms?desk_owner_id=${encodeURIComponent(deskOwnerId)}`);
+      if (res.ok) {
+        const d = await res.json();
+        setRms(d.rms || []);
+      }
+    } finally {
+      setRmLoading(false);
+    }
+  }, [deskOwnerId, isRmUser]);
+
+  const handleCreateRm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!deskOwnerId || !newRmName.trim() || !newRmEmail.trim() || !newRmPassword.trim()) return;
+    const res = await fetch(`${ENGINE_URL}/desk/rms`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        desk_owner_id: deskOwnerId,
+        full_name: newRmName.trim(),
+        email: newRmEmail.trim().toLowerCase(),
+        phone_number: newRmPhone.trim(),
+        password: newRmPassword.trim(),
+        rm_scope: newRmScope,
+        rm_permissions: newRmPerms,
+      }),
+    });
+    const d = await res.json().catch(() => ({}));
+    if (res.ok) {
+      notify(`RM "${newRmName}" added successfully.`);
+      setNewRmName("");
+      setNewRmEmail("");
+      setNewRmPhone("");
+      setNewRmPassword("");
+      setNewRmScope("ASSIGNED_ONLY");
+      setNewRmPerms(DEFAULT_RM_PERMS);
+      fetchFirmRms();
+    } else {
+      notify(d.detail || "Failed to add RM.");
+    }
+  };
+
+  const handleSaveRmPermissions = async () => {
+    if (!editingRm) return;
+    const res = await fetch(`${ENGINE_URL}/desk/rms/${editingRm.id}/permissions`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        desk_owner_id: deskOwnerId,
+        rm_scope: editRmScope,
+        rm_permissions: editRmPerms,
+      }),
+    });
+    if (res.ok) {
+      notify(`Updated permissions for ${editingRm.full_name}.`);
+      setEditingRm(null);
+      fetchFirmRms();
+    } else {
+      notify("Failed to update RM permissions.");
+    }
+  };
+
+  const handleToggleRmStatus = async (rm: any) => {
+    const nextSuspended = !rm.is_suspended;
+    const res = await fetch(
+      `${ENGINE_URL}/desk/rms/${rm.id}/status?desk_owner_id=${encodeURIComponent(deskOwnerId)}&is_suspended=${nextSuspended}`,
+      { method: "PATCH" }
+    );
+    if (res.ok) {
+      notify(`${rm.full_name} is now ${nextSuspended ? "Suspended" : "Active"}.`);
+      fetchFirmRms();
+    }
+  };
+
+  const handleForceLogoutRm = async (rm: any) => {
+    const res = await fetch(
+      `${ENGINE_URL}/desk/rms/${rm.id}/force-logout?desk_owner_id=${encodeURIComponent(deskOwnerId)}`,
+      { method: "POST" }
+    );
+    if (res.ok) notify(`Forced logout for ${rm.full_name}.`);
+  };
+
+  const handleResetRmPassword = async (rm: any) => {
+    const np = prompt(`Enter new password for ${rm.full_name} (min 6 chars):`);
+    if (!np || np.trim().length < 6) return;
+    const res = await fetch(`${ENGINE_URL}/desk/rms/${rm.id}/reset-password`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ desk_owner_id: deskOwnerId, new_password: np.trim() }),
+    });
+    if (res.ok) notify(`Password reset & sessions cleared for ${rm.full_name}.`);
+  };
+
   const fetchSmartMoney = useCallback(async () => {
     setSmSyncStatus("SYNCING");
     try {
@@ -302,7 +510,9 @@ export default function PartnerDeskPortalPage() {
     if (activeTab === "ALERTS") fetchAlerts();
     if (activeTab === "INSTITUTIONAL" && !instData) fetchInstitutional();
     if (activeTab === "SMART_MONEY") fetchSmartMoney();
-  }, [activeTab, fetchAlerts, fetchInstitutional, fetchSmartMoney, instData]);
+    if (activeTab === "PROFILE") fetchDeskProfile();
+    if (activeTab === "RMS") fetchFirmRms();
+  }, [activeTab, fetchAlerts, fetchInstitutional, fetchSmartMoney, fetchDeskProfile, fetchFirmRms, instData]);
 
   const handleToggleClientStatus = async (c: DeskClient) => {
     const nextState = c.is_active === false ? true : false;
@@ -492,6 +702,7 @@ export default function PartnerDeskPortalPage() {
         alert("Please allow popups to generate the Statement PDF."),
     });
   };
+
   const filteredClients = clients.filter((c) => {
     const q = clientSearch.trim().toLowerCase();
     return !q || c.full_name.toLowerCase().includes(q) || c.email.toLowerCase().includes(q);
@@ -551,11 +762,13 @@ export default function PartnerDeskPortalPage() {
 
   const visibleTabs: DeskTab[] = (
     [
-      flags.clients && "CLIENTS",
-      flags.alerts && "ALERTS",
-      flags.institutional && "INSTITUTIONAL",
-      flags.smart_money && "SMART_MONEY",
-      flags.screener && "SCREENER",
+      canUse("clients_view", "clients") && "CLIENTS",
+      canUse("alerts", "alerts") && "ALERTS",
+      canUse("institutional", "institutional") && "INSTITUTIONAL",
+      canUse("smart_money", "smart_money") && "SMART_MONEY",
+      canUse("screener", "screener") && "SCREENER",
+      !isRmUser && "RMS",
+      "PROFILE",
     ].filter(Boolean) as DeskTab[]
   );
 
@@ -566,34 +779,82 @@ export default function PartnerDeskPortalPage() {
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
             <img src="/icon-512.png" alt="Cha-AI" style={{ width: 34, height: 34, borderRadius: 8 }} />
             <div>
-              <div style={{ fontWeight: 800, fontSize: 15 }}>{deskName} <span style={{ fontSize: 10, background: "rgba(255,255,255,0.18)", padding: "2px 8px", borderRadius: 999, marginLeft: 6 }}>TIER 2 • {regType}{regNumber ? ` • ${regNumber}` : ""}</span></div>
+              <div style={{ fontWeight: 800, fontSize: 15 }}>
+                {deskName}{" "}
+                <span style={{ fontSize: 10, background: "rgba(255,255,255,0.18)", padding: "2px 8px", borderRadius: 999, marginLeft: 6 }}>
+                  {isRmUser ? "RM" : "TIER 2"} • {regType}{regNumber ? ` • ${regNumber}` : ""}
+                </span>
+              </div>
               <div style={{ fontSize: 10.5, color: "#DDD6FE" }}>Password + TOTP Secured • Powered by Cha-AI Technologies</div>
             </div>
           </div>
           <nav style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
             {visibleTabs.map((tab) => (
-              <button key={tab} type="button" onClick={() => setActiveTab(tab)} style={{ padding: "6px 12px", borderRadius: 999, border: "1px solid rgba(255,255,255,0.22)", background: activeTab === tab ? "#fff" : "rgba(255,255,255,0.08)", color: activeTab === tab ? "#4C1D95" : "#EDE9FE", fontSize: 11.5, fontWeight: 700, cursor: "pointer" }}>
-                {tab.replace("_", " ")}
+              <button
+                key={tab}
+                type="button"
+                onClick={() => setActiveTab(tab)}
+                style={{
+                  padding: "6px 12px",
+                  borderRadius: 999,
+                  border: "1px solid rgba(255,255,255,0.22)",
+                  background: activeTab === tab ? "#fff" : "rgba(255,255,255,0.08)",
+                  color: activeTab === tab ? "#4C1D95" : "#EDE9FE",
+                  fontSize: 11.5,
+                  fontWeight: 700,
+                  cursor: "pointer",
+                }}
+              >
+                {tab === "RMS" ? "RMs" : tab.replace("_", " ")}
               </button>
             ))}
           </nav>
-          <Link href="/" onClick={() => { localStorage.removeItem("CHA_AI_SAVED_PROFILE"); localStorage.removeItem("CHA_AI_SESSION_TOKEN"); }} style={{ background: "rgba(225,29,72,0.85)", color: "#fff", padding: "6px 14px", borderRadius: 999, fontSize: 11.5, fontWeight: 700, textDecoration: "none" }}>
+          <Link
+            href="/"
+            onClick={() => {
+              localStorage.removeItem("CHA_AI_SAVED_PROFILE");
+              localStorage.removeItem("CHA_AI_SESSION_TOKEN");
+            }}
+            style={{ background: "rgba(225,29,72,0.85)", color: "#fff", padding: "6px 14px", borderRadius: 999, fontSize: 11.5, fontWeight: 700, textDecoration: "none" }}
+          >
             Lock
           </Link>
         </div>
       </header>
 
       <main style={{ flex: 1, maxWidth: 1360, width: "100%", margin: "0 auto", padding: 20, boxSizing: "border-box", display: "flex", flexDirection: "column", gap: 16 }}>
-        {statusMsg && <div style={{ background: "#F5F3FF", border: "1px solid #C4B5FD", color: "#4C1D95", padding: "10px 14px", borderRadius: 12, fontSize: 12.5, fontWeight: 600 }}>{statusMsg}</div>}
+        {statusMsg && (
+          <div style={{ background: "#F5F3FF", border: "1px solid #C4B5FD", color: "#4C1D95", padding: "10px 14px", borderRadius: 12, fontSize: 12.5, fontWeight: 600 }}>
+            {statusMsg}
+          </div>
+        )}
 
         {/* ==================== CLIENTS TAB ==================== */}
-        {activeTab === "CLIENTS" && flags.clients && (
+        {activeTab === "CLIENTS" && canUse("clients_view", "clients") && (
           <section style={{ display: "grid", gridTemplateColumns: "240px 1fr", gap: 16, alignItems: "start" }}>
             <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
               <div style={cardStyle}>
                 <div style={{ fontSize: 10.5, fontWeight: 800, color: "#6D28D9", marginBottom: 8, textTransform: "uppercase" }}>Client Reports</div>
                 {REPORT_VIEWS.map((rv) => (
-                  <button key={rv} type="button" onClick={() => setReportView(rv)} style={{ display: "block", width: "100%", textAlign: "left", padding: "8px 10px", borderRadius: 8, border: "none", background: reportView === rv ? "linear-gradient(135deg,#4C1D95,#7C3AED)" : "transparent", color: reportView === rv ? "#fff" : "#334155", fontSize: 12, fontWeight: 700, cursor: "pointer", marginBottom: 4 }}>
+                  <button
+                    key={rv}
+                    type="button"
+                    onClick={() => setReportView(rv)}
+                    style={{
+                      display: "block",
+                      width: "100%",
+                      textAlign: "left",
+                      padding: "8px 10px",
+                      borderRadius: 8,
+                      border: "none",
+                      background: reportView === rv ? "linear-gradient(135deg,#4C1D95,#7C3AED)" : "transparent",
+                      color: reportView === rv ? "#fff" : "#334155",
+                      fontSize: 12,
+                      fontWeight: 700,
+                      cursor: "pointer",
+                      marginBottom: 4,
+                    }}
+                  >
                     {rv}
                   </button>
                 ))}
@@ -601,33 +862,50 @@ export default function PartnerDeskPortalPage() {
               <div style={cardStyle}>
                 <input value={clientSearch} onChange={(e) => setClientSearch(e.target.value)} placeholder="Search name/email..." style={{ width: "100%", padding: 7, borderRadius: 8, border: "1px solid #CBD5E1", fontSize: 12, marginBottom: 8 }} />
                 {filteredClients.map((c) => (
-                  <button key={c.id} type="button" onClick={() => setSelectedClientId(c.id)} style={{ display: "block", width: "100%", textAlign: "left", padding: 8, borderRadius: 8, border: `1px solid ${selectedClientId === c.id ? "#7C3AED" : "#E2E8F0"}`, background: selectedClientId === c.id ? "#F5F3FF" : "#fff", fontSize: 12, fontWeight: 700, cursor: "pointer", marginBottom: 6 }}>
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => setSelectedClientId(c.id)}
+                    style={{
+                      display: "block",
+                      width: "100%",
+                      textAlign: "left",
+                      padding: 8,
+                      borderRadius: 8,
+                      border: `1px solid ${selectedClientId === c.id ? "#7C3AED" : "#E2E8F0"}`,
+                      background: selectedClientId === c.id ? "#F5F3FF" : "#fff",
+                      fontSize: 12,
+                      fontWeight: 700,
+                      cursor: "pointer",
+                      marginBottom: 6,
+                    }}
+                  >
                     {c.full_name}
                     <div style={{ fontSize: 10.5, color: "#64748B", fontWeight: 500 }}>{c.email}</div>
                   </button>
                 ))}
-                {flags.pdf_export && (
-  <button
-    type="button"
-    onClick={() => exportClientPdf(selectedClient)}
-    style={{
-      display: "block",
-      width: "100%",
-      textAlign: "center",
-      padding: "9px 10px",
-      borderRadius: 8,
-      border: "1px solid #C4B5FD",
-      background: "#F5F3FF",
-      color: "#4C1D95",
-      fontSize: 12,
-      fontWeight: 700,
-      cursor: "pointer",
-      marginTop: 8,
-    }}
-  >
-    Statement PDF
-  </button>
-)}
+                {canUse("statement_pdf", "pdf_export") && (
+                  <button
+                    type="button"
+                    onClick={() => exportClientPdf(selectedClient)}
+                    style={{
+                      display: "block",
+                      width: "100%",
+                      textAlign: "center",
+                      padding: "9px 10px",
+                      borderRadius: 8,
+                      border: "1px solid #C4B5FD",
+                      background: "#F5F3FF",
+                      color: "#4C1D95",
+                      fontSize: 12,
+                      fontWeight: 700,
+                      cursor: "pointer",
+                      marginTop: 8,
+                    }}
+                  >
+                    Statement PDF
+                  </button>
+                )}
               </div>
             </div>
 
@@ -641,12 +919,24 @@ export default function PartnerDeskPortalPage() {
                       <div style={{ fontSize: 11, color: "#64748B" }}>Status: {selectedClient.is_active === false ? "Suspended" : "Active"}</div>
                     </div>
                     <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                      <button type="button" onClick={() => setShowBuyForm((v) => !v)} style={{ padding: "6px 11px", borderRadius: 8, border: "none", background: "linear-gradient(135deg,#4C1D95,#7C3AED)", color: "#fff", fontSize: 11, fontWeight: 700, cursor: "pointer" }}>{showBuyForm ? "Cancel" : "+ Buy / Add"}</button>
-                      <button type="button" onClick={() => handleToggleClientStatus(selectedClient)} style={{ padding: "6px 11px", borderRadius: 8, border: "1px solid #FCD34D", background: "#FFFBEB", color: "#B45309", fontSize: 11, fontWeight: 700, cursor: "pointer" }}>{selectedClient.is_active === false ? "Activate Client" : "Suspend Client"}</button>
-                      <button type="button" onClick={() => handleRemoveClient(selectedClient)} style={{ padding: "6px 11px", borderRadius: 8, border: "1px solid #FECDD3", background: "#FFF1F2", color: "#BE123C", fontSize: 11, fontWeight: 700, cursor: "pointer" }}>Remove Account</button>
+                      {canUse("holdings_buy_sell", "clients") && (
+                        <button type="button" onClick={() => setShowBuyForm((v) => !v)} style={{ padding: "6px 11px", borderRadius: 8, border: "none", background: "linear-gradient(135deg,#4C1D95,#7C3AED)", color: "#fff", fontSize: 11, fontWeight: 700, cursor: "pointer" }}>
+                          {showBuyForm ? "Cancel" : "+ Buy / Add"}
+                        </button>
+                      )}
+                      {canUse("clients_suspend_unbind", "clients") && (
+                        <>
+                          <button type="button" onClick={() => handleToggleClientStatus(selectedClient)} style={{ padding: "6px 11px", borderRadius: 8, border: "1px solid #FCD34D", background: "#FFFBEB", color: "#B45309", fontSize: 11, fontWeight: 700, cursor: "pointer" }}>
+                            {selectedClient.is_active === false ? "Activate Client" : "Suspend Client"}
+                          </button>
+                          <button type="button" onClick={() => handleRemoveClient(selectedClient)} style={{ padding: "6px 11px", borderRadius: 8, border: "1px solid #FECDD3", background: "#FFF1F2", color: "#BE123C", fontSize: 11, fontWeight: 700, cursor: "pointer" }}>
+                            Remove Account
+                          </button>
+                        </>
+                      )}
                     </div>
                   </div>
-                  {showBuyForm && (
+                  {showBuyForm && canUse("holdings_buy_sell", "clients") && (
                     <form onSubmit={handleAddClientStock} style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(100px,1fr))", gap: 8, marginBottom: 12, background: "#F5F3FF", padding: 10, borderRadius: 10 }}>
                       <input required placeholder="Symbol" value={buySym} onChange={(e) => setBuySym(e.target.value.toUpperCase())} style={{ padding: 7, borderRadius: 8, border: "1px solid #CBD5E1" }} />
                       <input required type="number" placeholder="Qty" value={buyQty} onChange={(e) => setBuyQty(e.target.value)} style={{ padding: 7, borderRadius: 8, border: "1px solid #CBD5E1" }} />
@@ -658,7 +948,16 @@ export default function PartnerDeskPortalPage() {
                     </form>
                   )}
                   <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5 }}>
-                    <thead><tr style={{ background: "#F5F3FF", color: "#4C1D95", textAlign: "right" }}><th style={{ padding: 8, textAlign: "left" }}>Symbol</th><th style={{ padding: 8 }}>Qty</th><th style={{ padding: 8 }}>Avg Rate</th><th style={{ padding: 8 }}>Invested</th><th style={{ padding: 8 }}>Unrealized P&amp;L</th><th style={{ padding: 8 }}>Actions</th></tr></thead>
+                    <thead>
+                      <tr style={{ background: "#F5F3FF", color: "#4C1D95", textAlign: "right" }}>
+                        <th style={{ padding: 8, textAlign: "left" }}>Symbol</th>
+                        <th style={{ padding: 8 }}>Qty</th>
+                        <th style={{ padding: 8 }}>Avg Rate</th>
+                        <th style={{ padding: 8 }}>Invested</th>
+                        <th style={{ padding: 8 }}>Unrealized P&amp;L</th>
+                        {canUse("holdings_buy_sell", "clients") && <th style={{ padding: 8 }}>Actions</th>}
+                      </tr>
+                    </thead>
                     <tbody>
                       {clientHoldings.map((h) => (
                         <tr key={h.id} style={{ borderTop: "1px solid #F1F5F9", textAlign: "right" }}>
@@ -666,11 +965,33 @@ export default function PartnerDeskPortalPage() {
                           <td style={{ padding: 8 }}>{h.quantity}</td>
                           <td style={{ padding: 8 }}>₹{Number(h.avg_buy_price).toFixed(2)}</td>
                           <td style={{ padding: 8, fontWeight: 700 }}>₹{Number(h.invested_value ?? h.quantity * h.avg_buy_price).toLocaleString("en-IN")}</td>
-                          <td style={{ padding: 8, fontWeight: 700, color: Number(h.pnl || 0) >= 0 ? "#059669" : "#E11D48" }}>₹{Number(h.pnl || 0).toLocaleString("en-IN")} ({h.pnl_pct || 0}%)</td>
-                          <td style={{ padding: 8, whiteSpace: "nowrap" }}>
-                            <button type="button" onClick={() => { setEditPos(h); setTrimQty(""); setTrimPrice(String(h.cmp || h.avg_buy_price)); setEditSl(String(h.stop_loss || "")); setEditTgt(String(h.target_price || "")); }} style={{ padding: "4px 8px", borderRadius: 6, border: "1px solid #FCD34D", background: "#FFFBEB", color: "#B45309", fontSize: 11, fontWeight: 700, cursor: "pointer" }}>Trim / Edit</button>
-                            <button type="button" onClick={() => handleFullExit(h)} style={{ padding: "4px 8px", borderRadius: 6, border: "1px solid #FECDD3", background: "#FFF1F2", color: "#BE123C", fontSize: 11, fontWeight: 700, cursor: "pointer", marginLeft: 5 }}>Exit</button>
+                          <td style={{ padding: 8, fontWeight: 700, color: Number(h.pnl || 0) >= 0 ? "#059669" : "#E11D48" }}>
+                            ₹{Number(h.pnl || 0).toLocaleString("en-IN")} ({h.pnl_pct || 0}%)
                           </td>
+                          {canUse("holdings_buy_sell", "clients") && (
+                            <td style={{ padding: 8, whiteSpace: "nowrap" }}>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditPos(h);
+                                  setTrimQty("");
+                                  setTrimPrice(String(h.cmp || h.avg_buy_price));
+                                  setEditSl(String(h.stop_loss || ""));
+                                  setEditTgt(String(h.target_price || ""));
+                                }}
+                                style={{ padding: "4px 8px", borderRadius: 6, border: "1px solid #FCD34D", background: "#FFFBEB", color: "#B45309", fontSize: 11, fontWeight: 700, cursor: "pointer" }}
+                              >
+                                Trim / Edit
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleFullExit(h)}
+                                style={{ padding: "4px 8px", borderRadius: 6, border: "1px solid #FECDD3", background: "#FFF1F2", color: "#BE123C", fontSize: 11, fontWeight: 700, cursor: "pointer", marginLeft: 5 }}
+                              >
+                                Exit
+                              </button>
+                            </td>
+                          )}
                         </tr>
                       ))}
                     </tbody>
@@ -720,20 +1041,22 @@ export default function PartnerDeskPortalPage() {
                         <span>Low</span><span>Moderate</span><span>High / Aggressive</span>
                       </div>
                     </div>
-                    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                      <label style={{ fontSize: 11.5, fontWeight: 700, color: "#334155" }}>Manual Firm Override</label>
-                      <div style={{ display: "flex", gap: 8 }}>
-                        <select value={manualRisk} onChange={(e) => setManualRisk(e.target.value)} style={{ flex: 1, padding: 8, borderRadius: 8, border: "1px solid #CBD5E1" }}>
-                          <option value="Conservative">Conservative</option>
-                          <option value="Moderate">Moderate</option>
-                          <option value="Growth">Growth</option>
-                          <option value="Aggressive">Aggressive</option>
-                        </select>
-                        <button type="button" onClick={() => handleSaveManualRisk(selectedClient)} style={{ padding: "8px 14px", borderRadius: 8, border: "none", background: "linear-gradient(135deg,#4C1D95,#7C3AED)", color: "#fff", fontWeight: 700, cursor: "pointer" }}>
-                          Save
-                        </button>
+                    {canUse("clients_add_edit", "clients") && (
+                      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                        <label style={{ fontSize: 11.5, fontWeight: 700, color: "#334155" }}>Manual Firm Override</label>
+                        <div style={{ display: "flex", gap: 8 }}>
+                          <select value={manualRisk} onChange={(e) => setManualRisk(e.target.value)} style={{ flex: 1, padding: 8, borderRadius: 8, border: "1px solid #CBD5E1" }}>
+                            <option value="Conservative">Conservative</option>
+                            <option value="Moderate">Moderate</option>
+                            <option value="Growth">Growth</option>
+                            <option value="Aggressive">Aggressive</option>
+                          </select>
+                          <button type="button" onClick={() => handleSaveManualRisk(selectedClient)} style={{ padding: "8px 14px", borderRadius: 8, border: "none", background: "linear-gradient(135deg,#4C1D95,#7C3AED)", color: "#fff", fontWeight: 700, cursor: "pointer" }}>
+                            Save
+                          </button>
+                        </div>
                       </div>
-                    </div>
+                    )}
                   </div>
                 </div>
               )}
@@ -828,7 +1151,7 @@ export default function PartnerDeskPortalPage() {
         )}
 
         {/* ==================== ALERTS TAB ==================== */}
-        {activeTab === "ALERTS" && flags.alerts && (
+        {activeTab === "ALERTS" && canUse("alerts", "alerts") && (
           <section style={{ display: "flex", flexDirection: "column", gap: 12 }}>
             <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
               <input
@@ -869,7 +1192,7 @@ export default function PartnerDeskPortalPage() {
                         <span style={{ fontSize: 11, color: "#64748B", marginLeft: 8 }}>{ts}</span>
                       </div>
                       <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                        {flags.check_mf && (
+                        {canUse("check_mf", "check_mf") && (
                           <button
                             type="button"
                             onClick={() => openAlertMfCheck(a.symbol)}
@@ -910,7 +1233,7 @@ export default function PartnerDeskPortalPage() {
         )}
 
         {/* ==================== INSTITUTIONAL TAB ==================== */}
-        {activeTab === "INSTITUTIONAL" && flags.institutional && (
+        {activeTab === "INSTITUTIONAL" && canUse("institutional", "institutional") && (
           <section style={{ display: "flex", flexDirection: "column", gap: 14 }}>
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(220px,1fr))", gap: 12 }}>
               <div style={cardStyle}><div style={{ fontSize: 10.5, fontWeight: 700, color: "#6D28D9" }}>INDIA VIX</div><div style={{ fontSize: 22, fontWeight: 800 }}>{instData?.india_vix?.value ?? "--"}</div></div>
@@ -927,7 +1250,7 @@ export default function PartnerDeskPortalPage() {
         )}
 
         {/* ==================== SMART MONEY TAB (MF DIRECTORY + OVERLAP) ==================== */}
-        {activeTab === "SMART_MONEY" && flags.smart_money && (
+        {activeTab === "SMART_MONEY" && canUse("smart_money", "smart_money") && (
           <section style={{ display: "flex", flexDirection: "column", gap: 14 }}>
             <div style={{ ...cardStyle, display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
               <div>
@@ -980,7 +1303,13 @@ export default function PartnerDeskPortalPage() {
                       <td style={{ padding: 10, textAlign: "right" }}>{row.growth_count} / {row.momentum_count} / {row.value_count}</td>
                       <td style={{ padding: 10, textAlign: "right" }}>{row.avg_weight_pct}%</td>
                       <td style={{ padding: 10, fontWeight: 700, fontSize: 11 }}>{row.conviction_badge}</td>
-                      <td style={{ padding: 10, textAlign: "center" }}><button type="button" onClick={() => openAlertMfCheck(row.symbol)} style={{ padding: "4px 10px", borderRadius: 999, border: "1px solid #CBD5E1", background: "#fff", fontSize: 11, fontWeight: 700, cursor: "pointer" }}>Details</button></td>
+                      <td style={{ padding: 10, textAlign: "center" }}>
+                        {canUse("check_mf", "check_mf") && (
+                          <button type="button" onClick={() => openAlertMfCheck(row.symbol)} style={{ padding: "4px 10px", borderRadius: 999, border: "1px solid #CBD5E1", background: "#fff", fontSize: 11, fontWeight: 700, cursor: "pointer" }}>
+                            Details
+                          </button>
+                        )}
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -990,7 +1319,7 @@ export default function PartnerDeskPortalPage() {
         )}
 
         {/* ==================== SCREENER TAB (SCREENER.IN STYLE LAYOUT) ==================== */}
-        {activeTab === "SCREENER" && flags.screener && (
+        {activeTab === "SCREENER" && canUse("screener", "screener") && (
           <section style={{ display: "flex", flexDirection: "column", gap: 14 }}>
             <form onSubmit={runScreenerDossier} style={{ ...cardStyle, display: "flex", gap: 8 }}>
               <input value={scrSymbol} onChange={(e) => setScrSymbol(e.target.value)} placeholder="Enter NSE ticker (e.g. TCS, CDSL, POLYCAB)..." style={{ flex: 1, padding: 9, borderRadius: 10, border: "1px solid #CBD5E1" }} />
@@ -1048,7 +1377,168 @@ export default function PartnerDeskPortalPage() {
             )}
           </section>
         )}
+
+        {/* ==================== PROFILE TAB ==================== */}
+        {activeTab === "PROFILE" && (
+          <section style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(300px,1fr))", gap: 16 }}>
+            <div style={cardStyle}>
+              <div style={{ fontSize: 12, fontWeight: 800, color: "#4C1D95", marginBottom: 12, textTransform: "uppercase" }}>
+                Firm Onboarding Details (Read-Only)
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 8, fontSize: 13 }}>
+                <div><strong>Firm / MFD Name:</strong> {deskProfile?.desk_name || deskName}</div>
+                <div><strong>Category:</strong> {deskProfile?.reg_type || regType}</div>
+                <div><strong>ARN / SEBI Reg No.:</strong> {deskProfile?.reg_number || regNumber || "—"}</div>
+                <div><strong>Active Plan:</strong> {deskProfile?.plan_name || "PRO"}</div>
+                <div><strong>Onboarding Date:</strong> {deskProfile?.onboarding_date || "—"}</div>
+                <div><strong>Tenure:</strong> {deskProfile?.tenure_label || "—"}</div>
+                <div><strong>Renewal Date:</strong> {deskProfile?.renewal_date || "—"}</div>
+              </div>
+              <div style={{ marginTop: 14, padding: 12, borderRadius: 10, background: "#F8FAFC", border: "1px solid #E2E8F0", fontSize: 12 }}>
+                <div style={{ fontWeight: 800, color: "#6D28D9", marginBottom: 4 }}>Last Login Session</div>
+                <div><strong>Time:</strong> {lastLoginSession?.created_at ? new Date(lastLoginSession.created_at).toLocaleString("en-IN") : "Current session"}</div>
+                <div><strong>IP:</strong> {lastLoginSession?.ip_address || "—"}</div>
+                <div><strong>Device:</strong> {lastLoginSession?.user_agent ? String(lastLoginSession.user_agent).slice(0, 60) : "—"}</div>
+              </div>
+            </div>
+
+            <form onSubmit={handleSaveDeskProfile} style={{ ...cardStyle, display: "flex", flexDirection: "column", gap: 10 }}>
+              <div style={{ fontSize: 12, fontWeight: 800, color: "#4C1D95", textTransform: "uppercase" }}>
+                Editable Contact Details
+              </div>
+              <label style={{ fontSize: 11.5, fontWeight: 700 }}>
+                Owner Name
+                <input value={profOwnerName} onChange={(e) => setProfOwnerName(e.target.value)} style={{ display: "block", width: "100%", padding: 8, marginTop: 4, borderRadius: 8, border: "1px solid #CBD5E1" }} />
+              </label>
+              <label style={{ fontSize: 11.5, fontWeight: 700 }}>
+                Contact Email
+                <input type="email" value={profOwnerEmail} onChange={(e) => setProfOwnerEmail(e.target.value)} style={{ display: "block", width: "100%", padding: 8, marginTop: 4, borderRadius: 8, border: "1px solid #CBD5E1" }} />
+              </label>
+              <label style={{ fontSize: 11.5, fontWeight: 700 }}>
+                Mobile Number
+                <input value={profPhone} onChange={(e) => setProfPhone(e.target.value)} style={{ display: "block", width: "100%", padding: 8, marginTop: 4, borderRadius: 8, border: "1px solid #CBD5E1" }} />
+              </label>
+              <label style={{ fontSize: 11.5, fontWeight: 700 }}>
+                PDF Disclaimer Note
+                <textarea rows={3} value={profDisclaimer} onChange={(e) => setProfDisclaimer(e.target.value)} style={{ display: "block", width: "100%", padding: 8, marginTop: 4, borderRadius: 8, border: "1px solid #CBD5E1" }} />
+              </label>
+              <button type="submit" disabled={profSaving} style={{ padding: "10px 14px", borderRadius: 10, border: "none", background: "linear-gradient(135deg,#4C1D95,#7C3AED)", color: "#fff", fontWeight: 700, cursor: "pointer" }}>
+                {profSaving ? "Saving..." : "Save Contact Details"}
+              </button>
+            </form>
+          </section>
+        )}
+
+        {/* ==================== RMs TAB (FIRM OWNER ONLY) ==================== */}
+        {activeTab === "RMS" && !isRmUser && (
+          <section style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+            <form onSubmit={handleCreateRm} style={{ ...cardStyle, display: "flex", flexDirection: "column", gap: 12 }}>
+              <div style={{ fontSize: 12.5, fontWeight: 800, color: "#4C1D95", textTransform: "uppercase" }}>
+                Add New Relationship Manager (Default Permissions = ALL OFF)
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(160px,1fr))", gap: 8 }}>
+                <input required placeholder="Full Name" value={newRmName} onChange={(e) => setNewRmName(e.target.value)} style={{ padding: 8, borderRadius: 8, border: "1px solid #CBD5E1" }} />
+                <input required type="email" placeholder="RM Email" value={newRmEmail} onChange={(e) => setNewRmEmail(e.target.value)} style={{ padding: 8, borderRadius: 8, border: "1px solid #CBD5E1" }} />
+                <input placeholder="Phone Number" value={newRmPhone} onChange={(e) => setNewRmPhone(e.target.value)} style={{ padding: 8, borderRadius: 8, border: "1px solid #CBD5E1" }} />
+                <input required type="password" placeholder="Initial Password" value={newRmPassword} onChange={(e) => setNewRmPassword(e.target.value)} style={{ padding: 8, borderRadius: 8, border: "1px solid #CBD5E1" }} />
+                <select value={newRmScope} onChange={(e) => setNewRmScope(e.target.value as "ASSIGNED_ONLY" | "ALL_CLIENTS")} style={{ padding: 8, borderRadius: 8, border: "1px solid #CBD5E1" }}>
+                  <option value="ASSIGNED_ONLY">Assigned Clients Only</option>
+                  <option value="ALL_CLIENTS">All Firm Clients</option>
+                </select>
+              </div>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
+                {RM_PERM_LABELS.filter((p) => flags[p.parentFlag]).map((p) => (
+                  <label key={p.key} style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 11.5, fontWeight: 600, background: "#F8FAFC", padding: "5px 10px", borderRadius: 8, border: "1px solid #E2E8F0", cursor: "pointer" }}>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(newRmPerms[p.key])}
+                      onChange={(e) => setNewRmPerms((prev) => ({ ...prev, [p.key]: e.target.checked }))}
+                    />
+                    {p.label}
+                  </label>
+                ))}
+              </div>
+              <button type="submit" style={{ alignSelf: "flex-start", padding: "9px 16px", borderRadius: 10, border: "none", background: "linear-gradient(135deg,#4C1D95,#7C3AED)", color: "#fff", fontWeight: 700, cursor: "pointer" }}>
+                + Create RM Account
+              </button>
+            </form>
+
+            <div style={{ ...cardStyle, overflowX: "auto" }}>
+              <div style={{ fontSize: 12.5, fontWeight: 800, color: "#4C1D95", marginBottom: 10, textTransform: "uppercase" }}>
+                Firm RMs ({rms.length}) {rmLoading ? "• Loading..." : ""}
+              </div>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5 }}>
+                <thead>
+                  <tr style={{ background: "#F5F3FF", color: "#4C1D95", textAlign: "left" }}>
+                    <th style={{ padding: 8 }}>RM Name / Email</th>
+                    <th style={{ padding: 8 }}>Scope</th>
+                    <th style={{ padding: 8 }}>Status</th>
+                    <th style={{ padding: 8, textAlign: "right" }}>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rms.length === 0 ? (
+                    <tr><td colSpan={4} style={{ padding: 14, textAlign: "center", color: "#64748B" }}>No RMs created yet.</td></tr>
+                  ) : (
+                    rms.map((rm) => (
+                      <tr key={rm.id} style={{ borderTop: "1px solid #F1F5F9" }}>
+                        <td style={{ padding: 8 }}>
+                          <strong>{rm.full_name}</strong>
+                          <div style={{ fontSize: 11, color: "#64748B" }}>{rm.email} {rm.phone_number ? `• ${rm.phone_number}` : ""}</div>
+                        </td>
+                        <td style={{ padding: 8, fontSize: 11.5 }}>{rm.rm_scope === "ALL_CLIENTS" ? "All Clients" : "Assigned Only"}</td>
+                        <td style={{ padding: 8, fontWeight: 700, color: rm.is_suspended ? "#BE123C" : "#059669" }}>
+                          {rm.is_suspended ? "Suspended" : "Active"}
+                        </td>
+                        <td style={{ padding: 8, textAlign: "right", whiteSpace: "nowrap" }}>
+                          <button type="button" onClick={() => { setEditingRm(rm); setEditRmScope(rm.rm_scope || "ASSIGNED_ONLY"); setEditRmPerms(rm.rm_permissions || {}); }} style={{ padding: "4px 8px", borderRadius: 6, border: "1px solid #C4B5FD", background: "#F5F3FF", color: "#4C1D95", fontSize: 11, fontWeight: 700, cursor: "pointer" }}>Permissions</button>
+                          <button type="button" onClick={() => handleToggleRmStatus(rm)} style={{ padding: "4px 8px", borderRadius: 6, border: "1px solid #FCD34D", background: "#FFFBEB", color: "#B45309", fontSize: 11, fontWeight: 700, cursor: "pointer", marginLeft: 4 }}>{rm.is_suspended ? "Activate" : "Suspend"}</button>
+                          <button type="button" onClick={() => handleForceLogoutRm(rm)} style={{ padding: "4px 8px", borderRadius: 6, border: "1px solid #CBD5E1", background: "#fff", color: "#334155", fontSize: 11, fontWeight: 700, cursor: "pointer", marginLeft: 4 }}>Force Logout</button>
+                          <button type="button" onClick={() => handleResetRmPassword(rm)} style={{ padding: "4px 8px", borderRadius: 6, border: "1px solid #FECDD3", background: "#FFF1F2", color: "#BE123C", fontSize: 11, fontWeight: 700, cursor: "pointer", marginLeft: 4 }}>Reset Pass</button>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
       </main>
+
+      {/* Edit RM Permissions Modal */}
+      {editingRm && (
+        <div onClick={() => setEditingRm(null)} style={{ position: "fixed", inset: 0, zIndex: 75, background: "rgba(15,23,42,0.7)", display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}>
+          <div onClick={(e) => e.stopPropagation()} style={{ width: "100%", maxWidth: 500, background: "#fff", borderRadius: 16, padding: 20, display: "flex", flexDirection: "column", gap: 12 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <strong style={{ fontSize: 15 }}>Edit Permissions — {editingRm.full_name}</strong>
+              <button onClick={() => setEditingRm(null)} style={{ border: "none", background: "none", fontSize: 16, cursor: "pointer" }}>✕</button>
+            </div>
+            <label style={{ fontSize: 12, fontWeight: 700 }}>
+              Client Visibility Scope
+              <select value={editRmScope} onChange={(e) => setEditRmScope(e.target.value as "ASSIGNED_ONLY" | "ALL_CLIENTS")} style={{ display: "block", width: "100%", padding: 8, marginTop: 4, borderRadius: 8, border: "1px solid #CBD5E1" }}>
+                <option value="ASSIGNED_ONLY">Assigned Clients Only</option>
+                <option value="ALL_CLIENTS">All Firm Clients</option>
+              </select>
+            </label>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+              {RM_PERM_LABELS.filter((p) => flags[p.parentFlag]).map((p) => (
+                <label key={p.key} style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 12, fontWeight: 600, background: "#F8FAFC", padding: "6px 10px", borderRadius: 8, border: "1px solid #E2E8F0", cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(editRmPerms[p.key])}
+                    onChange={(e) => setEditRmPerms((prev) => ({ ...prev, [p.key]: e.target.checked }))}
+                  />
+                  {p.label}
+                </label>
+              ))}
+            </div>
+            <button onClick={handleSaveRmPermissions} style={{ width: "100%", padding: 10, borderRadius: 10, border: "none", background: "linear-gradient(135deg,#4C1D95,#7C3AED)", color: "#fff", fontWeight: 700, cursor: "pointer" }}>
+              Save Permissions
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Trim / Edit Modal */}
       {editPos && (
