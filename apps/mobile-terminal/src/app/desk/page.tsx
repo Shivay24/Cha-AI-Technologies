@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useCallback } from "react";
 import Link from "next/link";
 import GlobalFooter from "@/components/GlobalFooter";
+import { generateStatementPdf } from "@/lib/generateStatementPdf";
 
 const ENGINE_URL = "https://cha-ai-technologies.onrender.com";
 
@@ -459,6 +460,38 @@ export default function PartnerDeskPortalPage() {
     fetch(`${ENGINE_URL}/alerts/${alertId}`, { method: "DELETE" }).catch(() => {});
   };
 
+  const exportClientPdf = (c?: DeskClient) => {
+    if (!c) {
+      notify("Select a client first to export Statement PDF.");
+      return;
+    }
+
+    generateStatementPdf({
+      user: {
+        full_name: c.full_name,
+        email: c.email,
+      },
+      holdings: clientHoldings || [],
+      tradeHistory: Array.isArray(clientTxns) ? clientTxns : [],
+      summary: {
+        invested_value: totalInvested,
+        current_value: totalCurrent,
+        unrealized_pnl: totalPnl,
+        unrealized_pnl_pct:
+          totalInvested > 0
+            ? Number(((totalPnl / totalInvested) * 100).toFixed(2))
+            : 0,
+        open_positions: clientHoldings.length,
+      },
+      logoUrl:
+        typeof window !== "undefined"
+          ? `${window.location.origin}/icon-512.png`
+          : "/icon-512.png",
+      assumedNiftyCagr: 12.0,
+      onPopupBlocked: () =>
+        alert("Please allow popups to generate the Statement PDF."),
+    });
+  };
   const filteredClients = clients.filter((c) => {
     const q = clientSearch.trim().toLowerCase();
     return !q || c.full_name.toLowerCase().includes(q) || c.email.toLowerCase().includes(q);
@@ -573,6 +606,28 @@ export default function PartnerDeskPortalPage() {
                     <div style={{ fontSize: 10.5, color: "#64748B", fontWeight: 500 }}>{c.email}</div>
                   </button>
                 ))}
+                {flags.pdf_export && (
+  <button
+    type="button"
+    onClick={() => exportClientPdf(selectedClient)}
+    style={{
+      display: "block",
+      width: "100%",
+      textAlign: "center",
+      padding: "9px 10px",
+      borderRadius: 8,
+      border: "1px solid #C4B5FD",
+      background: "#F5F3FF",
+      color: "#4C1D95",
+      fontSize: 12,
+      fontWeight: 700,
+      cursor: "pointer",
+      marginTop: 8,
+    }}
+  >
+    Statement PDF
+  </button>
+)}
               </div>
             </div>
 
