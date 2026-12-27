@@ -1,6 +1,6 @@
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
-from typing import Optional
+from typing import Optional, Dict, Any, List
 
 router = APIRouter(prefix="/desk", tags=["Tier 2 Partner Desk"])
 
@@ -12,6 +12,28 @@ def init_desk_deps(sb_request_fn):
     _sb_request = sb_request_fn
 
 
+def _require_sb():
+    if _sb_request is None:
+        raise HTTPException(status_code=500, detail="Desk router DB dependency not initialized")
+    return _sb_request
+
+
+async def _require_flag(desk_owner_id: str, flag_key: str):
+    sb = _require_sb()
+    rows = await sb(
+        "GET",
+        "desk_branding",
+        params={"desk_owner_id": f"eq.{desk_owner_id}", "select": "feature_flags,is_paused"},
+    ) or []
+    if not rows:
+        return
+    if rows[0].get("is_paused"):
+        raise HTTPException(status_code=403, detail="Firm ID is paused by Super Admin.")
+    flags = rows[0].get("feature_flags") or {}
+    if flag_key in flags and flags[flag_key] is False:
+        raise HTTPException(status_code=403, detail=f"Feature '{flag_key}' is disabled for this firm.")
+
+
 class DeskBrandingPayload(BaseModel):
     desk_owner_id: str
     desk_name: str
@@ -20,6 +42,7 @@ class DeskBrandingPayload(BaseModel):
     logo_url: str = ""
     primary_color: str = "#5B21B6"
     custom_disclaimer: str = ""
+    firm_phone: str = ""
 
 
 class DeskClientPayload(BaseModel):
@@ -30,15 +53,24 @@ class DeskClientPayload(BaseModel):
     risk_tag: str = "Moderate"
 
 
+class DeskHoldingPayload(BaseModel):
+    symbol: str
+    quantity: int
+    avg_buy_price: float
+    stop_loss: float = 0.0
+    target_price: float = 0.0
+
+
+class DeskFeatureFlagsPayload(BaseModel):
+    plan_name: Optional[str] = None
+    feature_flags: Optional[dict] = None
+    is_paused: Optional[bool] = None
+
+
 @router.get("/branding")
 async def get_desk_branding(desk_owner_id: str = Query(...)):
-    if _sb_request is None:
-        raise HTTPException(status_code=500, detail="Desk router DB dependency not initialized")
-    rows = await _sb_request(
-        "GET",
-        "desk_branding",
-        params={"desk_owner_id": f"eq.{desk_owner_id}", "select": "*"},
-    )
+    sb = _require_sb()
+    rows = await sb("GET", "desk_branding", params={"desk_owner_id": f"eq.{desk_owner_id}", "select": "*"})
     if rows:
         return {"branding": rows[0]}
     return {
@@ -50,15 +82,23 @@ async def get_desk_branding(desk_owner_id: str = Query(...)):
             "logo_url": "",
             "primary_color": "#5B21B6",
             "custom_disclaimer": "",
+            "feature_flags": {
+                "clients": True,
+                "alerts": True,
+                "institutional": True,
+                "smart_money": True,
+                "screener": True,
+                "pdf_export": True,
+                "check_mf": True,
+            },
         }
     }
 
 
 @router.post("/branding")
 async def upsert_desk_branding(payload: DeskBrandingPayload):
-    if _sb_request is None:
-        raise HTTPException(status_code=500, detail="Desk router DB dependency not initialized")
-    rows = await _sb_request(
+    sb = _require_sb()
+    rows = await sb(
         "POST",
         "desk_branding",
         json_body=payload.model_dump(),
@@ -70,29 +110,21 @@ async def upsert_desk_branding(payload: DeskBrandingPayload):
 
 @router.get("/clients")
 async def list_desk_clients(desk_owner_id: str = Query(...)):
-    if _sb_request is None:
-        raise HTTPException(status_code=500, detail="Desk router DB dependency not initialized")
-    rows = await _sb_request(
+    await _require_flag(desk_owner_id, "clients")
+    sb = _require_sb()
+    rows = await sb(
         "GET",
         "desk_clients",
-        params={
-            "desk_owner_id": f"eq.{desk_owner_id}",
-            "order": "created_at.desc",
-            "select": "*",
-        },
+        params={"desk_owner_id": f"eq.{desk_owner_id}", "order": "created_at.desc", "select": "*"},
     )
     return {"clients": rows or []}
 
 
 @router.post("/clients")
 async def add_desk_client(payload: DeskClientPayload):
-    if _sb_request is None:
-        raise HTTPException(status_code=500, detail="Desk router DB dependency not initialized")
-    existing = await _sb_request(
-        "GET",
-        "desk_clients",
-        params={"desk_owner_id": f"eq.{payload.desk_owner_id}", "select": "id"},
-    )
+    await _require_flag(payload.desk_owner_id, "clients")
+    sb = _require_sb()
+    existing = await sb("GET", "desk_clients", params={"desk_owner_id": f"eq.{payload.desk_owner_id}", "select": "id"})
     next_code = f"C-{101 + len(existing or [])}"
     body = {
         "desk_owner_id": payload.desk_owner_id,
@@ -102,15 +134,11 @@ async def add_desk_client(payload: DeskClientPayload):
         "aum_lakhs": payload.aum_lakhs,
         "risk_tag": payload.risk_tag,
     }
-    rows = await _sb_request(
-        "POST",
-        "desk_clients",
-        json_body=body,
-        prefer="return=representation",
-    )
+    rows = await sb("POST", "desk_clients", json_body=body, prefer="return=representation")
     if not rows:
         raise HTTPException(status_code=500, detail="Failed to create desk client")
     return {"status": "created", "client": rows[0]}
+
 
 @router.patch("/clients/{client_id}/status")
 async def toggle_desk_client_status(
@@ -118,9 +146,9 @@ async def toggle_desk_client_status(
     desk_owner_id: str = Query(...),
     is_active: bool = Query(...),
 ):
-    if _sb_request is None:
-        raise HTTPException(status_code=500, detail="Desk DB not initialized")
-    rows = await _sb_request(
+    await _require_flag(desk_owner_id, "clients")
+    sb = _require_sb()
+    rows = await sb(
         "PATCH",
         "desk_clients",
         params={"id": f"eq.{client_id}", "desk_owner_id": f"eq.{desk_owner_id}"},
@@ -132,14 +160,26 @@ async def toggle_desk_client_status(
     return {"status": "updated", "client": rows[0]}
 
 
+@router.delete("/clients/{client_id}")
+async def remove_desk_client_account(client_id: str, desk_owner_id: str = Query(...)):
+    await _require_flag(desk_owner_id, "clients")
+    sb = _require_sb()
+    owner_check = await sb(
+        "GET",
+        "desk_clients",
+        params={"id": f"eq.{client_id}", "desk_owner_id": f"eq.{desk_owner_id}", "select": "id"},
+    )
+    if not owner_check:
+        raise HTTPException(status_code=404, detail="Client not found for this firm")
+    await sb("DELETE", "desk_clients", params={"id": f"eq.{client_id}", "desk_owner_id": f"eq.{desk_owner_id}"}, prefer="return=minimal")
+    return {"status": "removed", "client_id": client_id}
+
+
 @router.post("/clients/{client_id}/unbind-device")
-async def unbind_desk_client_device(
-    client_id: str,
-    desk_owner_id: str = Query(...),
-):
-    if _sb_request is None:
-        raise HTTPException(status_code=500, detail="Desk DB not initialized")
-    rows = await _sb_request(
+async def unbind_desk_client_device(client_id: str, desk_owner_id: str = Query(...)):
+    await _require_flag(desk_owner_id, "clients")
+    sb = _require_sb()
+    rows = await sb(
         "PATCH",
         "desk_clients",
         params={"id": f"eq.{client_id}", "desk_owner_id": f"eq.{desk_owner_id}"},
@@ -149,27 +189,20 @@ async def unbind_desk_client_device(
     if not rows:
         raise HTTPException(status_code=404, detail="Client not found for this firm")
     return {"status": "unbound", "client": rows[0]}
-class DeskHoldingPayload(BaseModel):
-    symbol: str
-    quantity: int
-    avg_buy_price: float
-    stop_loss: float = 0.0
-    target_price: float = 0.0
 
 
 @router.get("/clients/{client_id}/holdings")
 async def get_desk_client_holdings(client_id: str, desk_owner_id: str = Query(...)):
-    if _sb_request is None:
-        raise HTTPException(status_code=500, detail="Desk DB not initialized")
-    # Verify client belongs to this firm
-    owner_check = await _sb_request(
+    await _require_flag(desk_owner_id, "clients")
+    sb = _require_sb()
+    owner_check = await sb(
         "GET",
         "desk_clients",
         params={"id": f"eq.{client_id}", "desk_owner_id": f"eq.{desk_owner_id}", "select": "id"},
     )
     if not owner_check:
         raise HTTPException(status_code=404, detail="Client not found for this firm")
-    rows = await _sb_request(
+    rows = await sb(
         "GET",
         "pms_positions",
         params={"owner_id": f"eq.{client_id}", "status": "eq.OPEN", "order": "opened_at.desc", "select": "*"},
@@ -177,15 +210,83 @@ async def get_desk_client_holdings(client_id: str, desk_owner_id: str = Query(..
     return {"holdings": rows or []}
 
 
+@router.get("/clients/{client_id}/transactions")
+async def get_desk_client_transactions(client_id: str, desk_owner_id: str = Query(...)):
+    await _require_flag(desk_owner_id, "clients")
+    sb = _require_sb()
+    owner_check = await sb(
+        "GET",
+        "desk_clients",
+        params={"id": f"eq.{client_id}", "desk_owner_id": f"eq.{desk_owner_id}", "select": "id"},
+    )
+    if not owner_check:
+        raise HTTPException(status_code=404, detail="Client not found for this firm")
+    rows = await sb(
+        "GET",
+        "pms_trade_history",
+        params={"owner_id": f"eq.{client_id}", "order": "trade_date.desc,executed_at.desc", "limit": "200", "select": "*"},
+    )
+    return {"transactions": rows or []}
+
+
+@router.get("/fund-summary")
+async def get_firm_fund_summary(desk_owner_id: str = Query(...), q: str = Query("")):
+    """
+    NEW Fund Summary: Typing a fund or stock name returns ALL clients within this firm
+    who hold it, with holding amount, share quantity, buy price, current price, and net P&L.
+    """
+    await _require_flag(desk_owner_id, "clients")
+    sb = _require_sb()
+    term = q.strip().upper()
+    clients = await sb(
+        "GET",
+        "desk_clients",
+        params={"desk_owner_id": f"eq.{desk_owner_id}", "select": "id,full_name,email"},
+    ) or []
+    if not clients or not term:
+        return {"query": term, "matches": []}
+
+    client_map = {str(c["id"]): c for c in clients}
+    client_ids = ",".join(client_map.keys())
+    positions = await sb(
+        "GET",
+        "pms_positions",
+        params={
+            "owner_id": f"in.({client_ids})",
+            "status": "eq.OPEN",
+            "symbol": f"ilike.*{term}*",
+            "select": "*",
+        },
+    ) or []
+
+    matches: List[Dict[str, Any]] = []
+    for p in positions:
+        cid = str(p.get("owner_id") or "")
+        c = client_map.get(cid, {})
+        qty = int(p.get("quantity") or 0)
+        buy = float(p.get("avg_buy_price") or 0.0)
+        cmp_val = float(p.get("cmp") or buy)
+        holding_amt = round(qty * cmp_val, 2)
+        net_pnl = round((cmp_val - buy) * qty + float(p.get("realized_pnl") or 0.0), 2)
+        matches.append({
+            "client_id": cid,
+            "client_name": c.get("full_name") or "Client",
+            "client_email": c.get("email") or "",
+            "symbol": p.get("symbol"),
+            "quantity": qty,
+            "buy_price": buy,
+            "current_price": cmp_val,
+            "holding_amount": holding_amt,
+            "net_pnl": net_pnl,
+        })
+    return {"query": term, "matches": matches}
+
+
 @router.post("/clients/{client_id}/holdings")
-async def add_desk_client_holding(
-    client_id: str,
-    payload: DeskHoldingPayload,
-    desk_owner_id: str = Query(...),
-):
-    if _sb_request is None:
-        raise HTTPException(status_code=500, detail="Desk DB not initialized")
-    owner_check = await _sb_request(
+async def add_desk_client_holding(client_id: str, payload: DeskHoldingPayload, desk_owner_id: str = Query(...)):
+    await _require_flag(desk_owner_id, "clients")
+    sb = _require_sb()
+    owner_check = await sb(
         "GET",
         "desk_clients",
         params={"id": f"eq.{client_id}", "desk_owner_id": f"eq.{desk_owner_id}", "select": "id"},
@@ -201,7 +302,7 @@ async def add_desk_client_holding(
         "target_price": payload.target_price,
         "status": "OPEN",
     }
-    rows = await _sb_request("POST", "pms_positions", json_body=body, prefer="return=representation")
+    rows = await sb("POST", "pms_positions", json_body=body, prefer="return=representation")
     return {"status": "added", "holding": rows[0] if rows else body}
 
 
@@ -212,16 +313,16 @@ async def update_desk_client_holding(
     payload: DeskHoldingPayload,
     desk_owner_id: str = Query(...),
 ):
-    if _sb_request is None:
-        raise HTTPException(status_code=500, detail="Desk DB not initialized")
-    owner_check = await _sb_request(
+    await _require_flag(desk_owner_id, "clients")
+    sb = _require_sb()
+    owner_check = await sb(
         "GET",
         "desk_clients",
         params={"id": f"eq.{client_id}", "desk_owner_id": f"eq.{desk_owner_id}", "select": "id"},
     )
     if not owner_check:
         raise HTTPException(status_code=404, detail="Client not found for this firm")
-    rows = await _sb_request(
+    rows = await sb(
         "PATCH",
         "pms_positions",
         params={"id": f"eq.{holding_id}", "owner_id": f"eq.{client_id}"},
@@ -238,16 +339,11 @@ async def update_desk_client_holding(
         raise HTTPException(status_code=404, detail="Holding not found")
     return {"status": "updated", "holding": rows[0]}
 
-class DeskFeatureFlagsPayload(BaseModel):
-    plan_name: Optional[str] = None
-    feature_flags: Optional[dict] = None
-
 
 @router.get("/admin/firms")
 async def list_all_tier2_firms(q: str = Query("")):
-    if _sb_request is None:
-        raise HTTPException(status_code=500, detail="Desk DB not initialized")
-    rows = await _sb_request("GET", "desk_branding", params={"select": "*", "order": "updated_at.desc"}) or []
+    sb = _require_sb()
+    rows = await sb("GET", "desk_branding", params={"select": "*", "order": "updated_at.desc"}) or []
     search = q.strip().lower()
     if search:
         rows = [
@@ -262,16 +358,17 @@ async def list_all_tier2_firms(q: str = Query("")):
 
 @router.patch("/admin/firms/{desk_owner_id}/flags")
 async def update_firm_plan_and_flags(desk_owner_id: str, payload: DeskFeatureFlagsPayload):
-    if _sb_request is None:
-        raise HTTPException(status_code=500, detail="Desk DB not initialized")
+    sb = _require_sb()
     body = {}
     if payload.plan_name is not None:
         body["plan_name"] = payload.plan_name
     if payload.feature_flags is not None:
         body["feature_flags"] = payload.feature_flags
+    if payload.is_paused is not None:
+        body["is_paused"] = payload.is_paused
     if not body:
         return {"status": "no_changes"}
-    rows = await _sb_request(
+    rows = await sb(
         "PATCH",
         "desk_branding",
         params={"desk_owner_id": f"eq.{desk_owner_id}"},
