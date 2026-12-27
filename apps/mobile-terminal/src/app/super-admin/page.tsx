@@ -1328,14 +1328,16 @@ export default function SuperAdminPortal() {
 
   const sortArrow = (key: string) => (smSortKey === key ? (smSortDir === "asc" ? " ▲" : " ▼") : "");
 
-  const allFirmsForFilter: { id: string; name: string }[] = Array.from(
-    new Map(
-      clients.map((c: any) => [
-        String(c.desk_owner_id || c.owner_id || "INTERNAL"),
-        String(c.firm_name || "Cha-AI Internal"),
-      ])
-    ).entries()
-  ).map(([id, name]) => ({ id, name }));
+  const firmMap = new Map<string, string>();
+clients.forEach((c: any) => {
+  const fid = String(c.desk_owner_id || c.owner_id || "INTERNAL");
+  const fname = String(c.firm_name || "Cha-AI Internal");
+  if (!firmMap.has(fid)) firmMap.set(fid, fname);
+});
+const allFirmsForFilter: { id: string; name: string }[] = Array.from(
+  firmMap.entries(),
+  ([id, name]) => ({ id, name })
+);
 
   const filteredSecuritySessions = (securityData?.active_sessions || []).filter((s: any) => {
     const firmOk = secFirmFilter === "ALL" || String(s.desk_owner_id || "") === secFirmFilter;
