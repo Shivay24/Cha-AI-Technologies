@@ -728,22 +728,32 @@ async def update_desk_profile_contacts(payload: DeskProfileUpdatePayload):
 async def list_firm_rms(desk_owner_id: str = Query(...)):
     sb = _require_sb()
     firm_flags = await _get_firm_flags(desk_owner_id)
+
     rms = await sb(
         "GET",
         "profiles",
         params={
-            "parent_firm_id": f"eq.{desk_owner_id}",
             "role": "eq.RM",
-            "select": "id,full_name,email,phone_number,role,is_active,is_suspended,rm_scope,rm_permissions,last_login_at,created_at",
+            "or": f"(parent_firm_id.eq.{desk_owner_id},desk_owner_id.eq.{desk_owner_id})",
+            "select": "id,full_name,email,phone_number,role,parent_firm_id,desk_owner_id,is_active,is_suspended,rm_scope,rm_permissions,last_login_at,created_at",
             "order": "created_at.desc",
         },
     ) or []
+
+    # Deduplicate by id in case both parent_firm_id and desk_owner_id match
+    seen = set()
+    unique_rms = []
+    for r in rms:
+        rid = r.get("id")
+        if rid and rid not in seen:
+            seen.add(rid)
+            unique_rms.append(r)
+
     return {
-        "rms": rms,
+        "rms": unique_rms,
         "firm_feature_flags": firm_flags,
         "permission_keys": ALL_RM_PERMISSION_KEYS,
     }
-
 
 @router.post("/rms")
 async def create_firm_rm(payload: CreateRmPayload):
