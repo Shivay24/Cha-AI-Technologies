@@ -3418,27 +3418,101 @@ init_super_admin_deps(
     totp_secret=ADMIN_TOTP_SECRET,
     api_burn_stats=API_BURN_STATS,
 )
+PEER_KEYWORDS: Dict[str, List[str]] = {
+    "NUVOCO": ["NUVOCO", "NUVOCO VISTAS"],
+    "ACC": ["ACC LIMITED", "ACC LTD", "ACC SHARE"],
+    "AMBUJACEM": ["AMBUJA", "AMBUJA CEMENT"],
+    "ULTRACEMCO": ["ULTRATECH", "ULTRACEMCO"],
+    "DALBHARAT": ["DALMIA", "DALMIA BHARAT"],
+    "SHREECEM": ["SHREE CEMENT", "SHREECEM"],
+    "PRSMJOHNSN": ["PRISM JOHNSON", "PRSMJOHNSN"],
+    "KCP": ["KCP LTD", "KCP LIMITED"],
+    "JSWCEMENT": ["JSW CEMENT"],
+    "CDSL": ["CDSL", "CENTRAL DEPOSITORY"],
+    "CAMS": ["CAMS", "COMPUTER AGE MANAGEMENT"],
+    "POLYCAB": ["POLYCAB"],
+    "KEI": ["KEI INDUSTRIES", "KEI "],
+    "DEEPAKNTR": ["DEEPAK NITRITE", "DEEPAKNTR"],
+    "ALKYLAMINE": ["ALKYL AMINES", "ALKYLAMINE"],
+    "LUPIN": ["LUPIN"],
+    "CIPLA": ["CIPLA"],
+    "SUNPHARMA": ["SUN PHARMA", "SUNPHARMA"],
+    "DRREDDY": ["DR REDDY", "DRREDDY"],
+    "TCS": ["TCS", "TATA CONSULTANCY"],
+    "INFY": ["INFOSYS", "INFY"],
+}
+
+COMPETITOR_GROUPS: Dict[str, List[str]] = {
+    "CEMENT": ["NUVOCO", "ULTRATECH", "AMBUJA", "ACC", "SHREE CEMENT", "DALMIA", "PRISM JOHNSON", "JSW CEMENT", "KCP", "RAMCO", "BIRLA CORP", "INDIA CEMENTS"],
+    "PHARMA": ["LUPIN", "CIPLA", "SUN PHARMA", "DR REDDY", "AUROBINDO", "TORRENT PHARMA", "DIVI'S", "ALKEM", "AJANTA"],
+    "IT": ["TCS", "INFOSYS", "WIPRO", "HCLTECH", "TECH MAHINDRA", "COFORGE", "PERSISTENT", "LTIM", "KPIT", "TATATECH"],
+    "CHEMICAL": ["DEEPAK NITRITE", "ALKYL AMINES", "SRF", "PI INDUSTRIES", "AARTI", "CLEAN SCIENCE", "FINE ORGANIC", "NAVIN FLUORINE", "HSCL"],
+    "CABLES": ["POLYCAB", "KEI", "HAVELLS", "RR KABEL", "FINOLEX"],
+}
+
+
+def _clean_rss_summary(raw_desc: str, title: str) -> str:
+    txt = BeautifulSoup(raw_desc or "", "html.parser").get_text(" ", strip=True)
+    txt = re.sub(r"\s+", " ", txt).strip()
+    if not txt or txt.lower() == (title or "").strip().lower():
+        return ""
+    return txt[:420]
+
+
 @app.get("/alerts/{symbol}/full-news")
 @app.get("/api/alerts/{symbol}/full-news")
 async def get_symbol_full_news(symbol: str):
     sym = symbol.replace(".NS", "").strip().upper()
-    news_items: List[Dict[str, str]] = []
+    company_articles: List[Dict[str, str]] = []
+    competitor_articles: List[Dict[str, str]] = []
+
+    match_terms = [sym] + PEER_KEYWORDS.get(sym, [])
+    sym_upper = sym.upper()
+
+    # Find competitor keywords for this stock's sector
+    sector_peers: List[str] = []
+    for grp_words in COMPETITOR_GROUPS.values():
+        if any(w in sym_upper or sym_upper in w for w in grp_words):
+            sector_peers = [w for w in grp_words if not any(mt.upper() in w or w in mt.upper() for mt in match_terms)]
+            break
+
     try:
-        rss_url = f"https://news.google.com/rss/search?q={urllib.parse.quote(sym + ' share price NSE')}+when:7d&hl=en-IN&gl=IN&ceid=IN:en"
+        q_str = f'"{sym}" share price NSE OR BSE'
+        rss_url = f"https://news.google.com/rss/search?q={urllib.parse.quote(q_str)}+when:10d&hl=en-IN&gl=IN&ceid=IN:en"
         async with httpx.AsyncClient(timeout=8.0, headers={"User-Agent": "Mozilla/5.0"}, follow_redirects=True) as cli:
             r = await cli.get(rss_url)
             if r.status_code == 200:
                 soup = BeautifulSoup(r.text, "xml")
-                for item in soup.select("item")[:12]:
+                for item in soup.select("item")[:20]:
                     title = item.title.get_text(strip=True) if item.title else ""
                     link = item.link.get_text(strip=True) if item.link else ""
                     pub = item.pubDate.get_text(strip=True) if item.pubDate else ""
-                    desc = BeautifulSoup(item.description.get_text(), "html.parser").get_text(" ", strip=True) if item.description else ""
-                    if title:
-                        news_items.append({"title": title, "summary": desc[:260], "link": link, "published": pub[:22]})
+                    desc_raw = item.description.get_text() if item.description else ""
+                    summary = _clean_rss_summary(desc_raw, title)
+                    if not title:
+                        continue
+
+                    combined = f"{title} {summary}".upper()
+                    art = {"title": title, "summary": summary, "link": link, "published": pub[:22]}
+
+                    if any(mt.upper() in combined for mt in match_terms):
+                        company_articles.append(art)
+                    elif sector_peers and any(pw in combined for pw in sector_peers):
+                        competitor_articles.append(art)
+                    else:
+                        # Unmatched sector/peer spillover goes to competitor bucket instead of polluting main company news
+                        competitor_articles.append(art)
     except Exception:
         pass
-    return {"symbol": sym, "count": len(news_items), "articles": news_items}
+
+    return {
+        "symbol": sym,
+        "count": len(company_articles) + len(competitor_articles),
+        "company_articles": company_articles[:10],
+        "competitor_articles": competitor_articles[:10],
+        # Backward compatibility
+        "articles": (company_articles + competitor_articles)[:12],
+    }
 
 
 @app.post("/alerts/{symbol}/ai-summary")
@@ -3448,34 +3522,41 @@ async def generate_alert_ai_summary(symbol: str, payload: dict = Body(default={}
     thesis = str(payload.get("catalyst_thesis") or "").strip()
 
     news_resp = await get_symbol_full_news(sym)
-    articles = news_resp.get("articles") or []
+    articles = news_resp.get("company_articles") or news_resp.get("articles") or []
     headlines_text = "\n".join(
         [f"- {a['title']}" + (f": {a['summary']}" if a.get("summary") else "") for a in articles[:8]]
     )
 
     prompt = (
-        f"You are explaining a stock news alert for {sym} in super simple, everyday words.\n"
-        f"STRICT RULES:\n"
-        f"- DO NOT mention P/E, ROCE, Market Cap, D/E, PEG, Sales Growth, or CMP.\n"
-        f"- Start with a blunt, easy 1-line verdict telling whether this news is GOOD, BAD, or NEUTRAL for the company and why.\n"
-        f"- Use plain Hinglish/simple English words anyone can grasp in 2 seconds (e.g. 'Company ko naya bada order mila hai, isse business aur kamai badhegi').\n\n"
+        f"You are summarizing a stock news alert for {sym} in clear, readable language.\n"
+        f"Provide TWO crisp parts:\n"
+        f"1. subject: Clear 1-line topic/headline naming what happened.\n"
+        f"2. summary: 2-4 complete sentences explaining the full news context so the reader understands the whole story without opening the link.\n"
+        f"DO NOT mention P/E, ROCE, Market Cap, D/E, PEG, or CMP.\n\n"
         f"ALERT TRIGGER TEXT:\n{thesis}\n\n"
         f"RECENT NEWS FOR {sym}:\n{headlines_text}\n\n"
         "Reply ONLY in strict JSON:\n"
         "{\n"
         '  "impact_tag": "GOOD" or "BAD" or "NEUTRAL",\n'
-        '  "one_line_verdict": "1 super simple line: faydemand hai ya nahi, aur seedha reason",\n'
-        '  "exact_trigger_headline": "1 crisp line naming the exact news event",\n'
-        '  "what_actually_happened": "2-3 plain lines summarizing only the news fact",\n'
-        '  "why_system_flagged_it": ["Simple reason 1", "Simple reason 2"],\n'
-        '  "source_snippet": "Shortest exact excerpt from the news"\n'
+        '  "subject": "Clear 1-line topic/subject of the news",\n'
+        '  "summary": "2-4 clear sentences explaining the full news story in simple words",\n'
+        '  "one_line_verdict": "Same crisp 1-line takeaway"\n'
         "}"
     )
 
     try:
-        res = await triage_news(f"Simple News Verdict: {sym}", prompt)
-        if isinstance(res, dict) and (res.get("one_line_verdict") or res.get("exact_trigger_headline")):
-            return {"symbol": sym, "summary": res, "articles_used": len(articles)}
+        res = await triage_news(f"Alert Summary: {sym}", prompt)
+        if isinstance(res, dict) and (res.get("subject") or res.get("summary") or res.get("one_line_verdict")):
+            return {
+                "symbol": sym,
+                "summary": {
+                    "impact_tag": res.get("impact_tag") or "NEUTRAL",
+                    "subject": res.get("subject") or res.get("exact_trigger_headline") or f"{sym} Key News Update",
+                    "summary": res.get("summary") or res.get("what_actually_happened") or res.get("one_line_verdict") or "",
+                    "one_line_verdict": res.get("one_line_verdict") or "",
+                },
+                "articles_used": len(articles),
+            }
     except Exception:
         pass
 
@@ -3486,15 +3567,15 @@ async def generate_alert_ai_summary(symbol: str, payload: dict = Body(default={}
             first_bullet = clean
             break
 
+    top_title = articles[0]["title"] if articles else f"{sym} Key Market Update"
+    top_desc = articles[0].get("summary") or first_bullet or "Open Full News below to read complete company and competitor articles."
     return {
         "symbol": sym,
         "summary": {
             "impact_tag": "NEUTRAL",
-            "one_line_verdict": first_bullet[:140] or "News ke mutabik seedha fayda/nuksan clear nahi hai — Full News check karein.",
-            "exact_trigger_headline": first_bullet[:160] or (articles[0]["title"] if articles else f"{sym} news event detected"),
-            "what_actually_happened": first_bullet or (articles[0].get("summary") or articles[0]["title"] if articles else "Open Full News to read the original article."),
-            "why_system_flagged_it": ["System ne is news event ko relevant maankar flag kiya hai."],
-            "source_snippet": articles[0]["title"] if articles else "",
+            "subject": first_bullet[:120] or top_title,
+            "summary": top_desc,
+            "one_line_verdict": first_bullet[:140] or top_title,
         },
         "articles_used": len(articles),
     }
