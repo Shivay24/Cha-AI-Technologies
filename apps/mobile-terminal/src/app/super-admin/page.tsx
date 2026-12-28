@@ -2162,40 +2162,99 @@ export default function SuperAdminPortal() {
         )}
 
         {/* [HEALTH] */}
-        {tab === "HEALTH" && canAdmin("health") && (
-          <div className="sa-card">
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
-              <div className="sa-label">System &amp; API Health Diagnostics</div>
-              <button
-                onClick={async () => {
-                  setLoading(true);
-                  try {
-                    const res = await fetch(`${ENGINE_URL}/super-admin/api/health-check`, { headers: authHeaders(), credentials: "include" });
-                    if (res.ok) {
-                      const d = await res.json();
-                      setOverview((prev: any) => ({ ...prev, health_check: d }));
-                      showToast(`Health: ${d.overall}`);
-                    }
-                  } finally {
-                    setLoading(false);
-                  }
-                }}
-                className="sa-btn sa-btn-accent"
-              >
-                ⚡ Run Health Check
-              </button>
-            </div>
-            <div className="sa-grid-3">
-              {(overview?.health_check?.checks || []).map((c: any) => (
-                <div key={c.name} className="sa-card" style={{ margin: 0, borderColor: c.status === "OK" ? "#059669" : "#E11D48" }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 700 }}><span>{c.name}</span><span className={c.status === "OK" ? "sa-pos" : "sa-neg"}>{c.status}</span></div>
-                  <div className="sa-sub">{c.latency_ms} ms • {c.detail}</div>
-                  {c.error_payload && <div className="sa-err">{c.error_payload}</div>}
+        {tab === "HEALTH" && canAdmin("health") && (() => {
+          const hc = overview?.health_check || {};
+          const tel = hc.telemetry_summary || {};
+          const inv = hc.services_inventory || [];
+          return (
+            <div>
+              <div className="sa-grid-4" style={{ marginBottom: 14 }}>
+                <div className="sa-card"><div className="sa-label">Stage-1 Calls</div><div className="sa-val sa-pos">{tel.gemini_calls ?? apiTelemetry.gemini_calls ?? 0}</div><div className="sa-sub">{tel.gemini_tokens_est ?? apiTelemetry.gemini_tokens_est ?? 0} tok</div></div>
+                <div className="sa-card"><div className="sa-label">Stage-2 CIO Calls</div><div className="sa-val sa-blue">{tel.grok_calls ?? apiTelemetry.grok_calls ?? 0}</div><div className="sa-sub">{tel.grok_tokens_est ?? apiTelemetry.grok_tokens_est ?? 0} tok</div></div>
+                <div className="sa-card"><div className="sa-label">Est. Daily AI Burn</div><div className="sa-val sa-amber">₹{tel.est_daily_ai_burn_inr ?? 0}</div><div className="sa-sub">Last: {tel.last_scan_at || apiTelemetry.last_scan_at || "—"}</div></div>
+                <div className="sa-card"><div className="sa-label">FCM Pushes / Scans</div><div className="sa-val">{tel.fcm_pushes ?? apiTelemetry.fcm_pushes ?? 0}</div><div className="sa-sub">{tel.scans_run ?? apiTelemetry.scans_run ?? 0} pulses</div></div>
+              </div>
+
+              <div className="sa-card">
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14, flexWrap: "wrap", gap: 8 }}>
+                  <div>
+                    <div className="sa-label">System, API &amp; Credits Inventory</div>
+                    <div className="sa-sub">Live probes + all connected APIs, env keys, calls &amp; credits telemetry.</div>
+                  </div>
+                  <button
+                    onClick={async () => {
+                      setLoading(true);
+                      try {
+                        const res = await fetch(`${ENGINE_URL}/super-admin/api/health-check`, {
+                          headers: authHeaders(),
+                          credentials: "include",
+                        });
+                        if (res.ok) {
+                          const d = await res.json();
+                          setOverview((prev: any) => ({ ...prev, health_check: d }));
+                          showToast(`Health: ${d.overall}`);
+                        }
+                      } finally {
+                        setLoading(false);
+                      }
+                    }}
+                    className="sa-btn sa-btn-accent"
+                  >
+                    ⚡ Run Health Check
+                  </button>
                 </div>
-              ))}
+
+                {inv.length > 0 && (
+                  <table className="sa-table" style={{ marginBottom: 16 }}>
+                    <thead>
+                      <tr>
+                        <th>API / Service</th>
+                        <th>Category &amp; Role</th>
+                        <th>Env Key</th>
+                        <th>Status</th>
+                        <th className="sa-num">Calls / Credits</th>
+                        <th>Daily Limit</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {inv.map((s: any) => {
+                        const st = String(s.status || "");
+                        const cls = ["LOADED", "ARMED", "CONNECTED", "ACTIVE (FREE)", "SECURED"].includes(st)
+                          ? "sa-pos"
+                          : st === "CHECK KEY" || st === "PARTIAL"
+                          ? "sa-amber"
+                          : "sa-neg";
+                        return (
+                          <tr key={s.service}>
+                            <td><strong>{s.service}</strong></td>
+                            <td className="sa-sub">{s.category_role}</td>
+                            <td><code>{s.env_key}</code></td>
+                            <td><strong className={cls}>{st}</strong></td>
+                            <td className="sa-num"><strong>{s.credits_or_tokens}</strong></td>
+                            <td className="sa-sub">{s.daily_limit}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                )}
+
+                <div className="sa-grid-3">
+                  {(hc.checks || []).map((c: any) => (
+                    <div key={c.name} className="sa-card" style={{ margin: 0, borderColor: c.status === "OK" ? "#059669" : "#E11D48" }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 700 }}>
+                        <span>{c.name}</span>
+                        <span className={c.status === "OK" ? "sa-pos" : "sa-neg"}>{c.status}</span>
+                      </div>
+                      <div className="sa-sub">{c.latency_ms} ms • {c.detail}</div>
+                      {c.error_payload && <div className="sa-err">{c.error_payload}</div>}
+                    </div>
+                  ))}
+                </div>
+              </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {/* [SECURITY] */}
         {tab === "SECURITY" && canAdmin("security") && (
