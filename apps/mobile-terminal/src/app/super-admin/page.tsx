@@ -58,6 +58,70 @@ const EMPTY_SUB_ADMIN_PERMS: Record<string, boolean> = SUB_ADMIN_PERM_LABELS.red
   {} as Record<string, boolean>
 );
 
+const ALERT_SECTOR_KW: Record<string, string[]> = {
+  CEMENT: [
+    "CEMENT",
+    "NUVOCO",
+    "ULTRATECH",
+    "AMBUJA",
+    "ACC",
+    "DALMIA",
+    "PRISM",
+    "JSW CEMENT",
+    "KCP",
+    "INFRA",
+  ],
+  PHARMA: [
+    "PHARM",
+    "DRUG",
+    "BIO",
+    "HEALTH",
+    "LUPIN",
+    "CIPLA",
+    "SUNPHARMA",
+    "DRREDDY",
+    "ASTERDM",
+  ],
+  IT: [
+    "TECH",
+    "SOFTWARE",
+    "TCS",
+    "INFY",
+    "WIPRO",
+    "HCLTECH",
+    "COFORGE",
+    "PERSISTENT",
+    "TATATECH",
+    "AFFLE",
+  ],
+  AUTO: ["AUTO", "MOTOR", "TYRE", "MARUTI", "TATAMOTORS", "EICHER", "FORCEMOT"],
+  BANK: [
+    "BANK",
+    "FIN",
+    "NBFC",
+    "HDFC",
+    "ICICI",
+    "SBIN",
+    "KOTAK",
+    "AXIS",
+    "BAJFINANCE",
+    "CDSL",
+    "CAMS",
+  ],
+  CHEMICAL: [
+    "CHEM",
+    "FERT",
+    "DEEPAKNTR",
+    "ALKYLAMINE",
+    "SRF",
+    "PIIND",
+    "HSCL",
+    "FINEORG",
+    "CLEAN",
+  ],
+  FMCG: ["FMCG", "FOOD", "BEV", "NESTLE", "BRITANNIA", "ITC", "DABUR", "MARICO"],
+};
+
 export default function SuperAdminPortal() {
   // Share Management Modal State (Trim / Sell / Update)
   const [editPos, setEditPos] = useState<any | null>(null);
@@ -91,6 +155,8 @@ export default function SuperAdminPortal() {
   const [newRulePattern, setNewRulePattern] = useState("");
   const [resyncingAlerts, setResyncingAlerts] = useState(false);
   const [newsSourcesMeta, setNewsSourcesMeta] = useState<Record<string, number>>({});
+  const [alertSectorFilter, setAlertSectorFilter] = useState("ALL");
+  const [alertSearchQuery, setAlertSearchQuery] = useState("");
 
   // Smart Money (MF Overlap + Volatility) States
   const [smOverlap, setSmOverlap] = useState<any[]>([]);
@@ -536,7 +602,7 @@ export default function SuperAdminPortal() {
       if (bRes.status === "fulfilled" && bRes.value.ok) setBenchResult(await bRes.value.json());
       if (nRes.status === "fulfilled" && nRes.value.ok) {
         const nd = await nRes.value.json();
-        setDossierNews(nd.articles || []);
+        setDossierNews(nd.company_articles || nd.articles || []);
       }
     } finally {
       setDossierLoading(false);
@@ -932,7 +998,11 @@ export default function SuperAdminPortal() {
       }),
     });
     if (res.ok) {
-      setMySym(""); setMyQty(""); setMyBuy(""); setMySl(""); setMyTgt("");
+      setMySym("");
+      setMyQty("");
+      setMyBuy("");
+      setMySl("");
+      setMyTgt("");
       showToast("Added holding to personal admin portfolio.");
       fetchMyPortfolio();
     }
@@ -949,7 +1019,12 @@ export default function SuperAdminPortal() {
       const data = await res.json();
       setAlertModal({ type: "SUMMARY", symbol: alert.symbol, loading: false, data: data.summary });
     } catch {
-      setAlertModal({ type: "SUMMARY", symbol: alert.symbol, loading: false, data: { overview: "Failed." } });
+      setAlertModal({
+        type: "SUMMARY",
+        symbol: alert.symbol,
+        loading: false,
+        data: { subject: `${alert.symbol} Update`, summary: "Failed to load summary." },
+      });
     }
   };
 
@@ -958,9 +1033,22 @@ export default function SuperAdminPortal() {
     try {
       const res = await fetch(`${ENGINE_URL}/alerts/${symbol}/full-news`);
       const data = await res.json();
-      setAlertModal({ type: "NEWS", symbol, loading: false, data: data.articles || [] });
+      setAlertModal({
+        type: "NEWS",
+        symbol,
+        loading: false,
+        data: {
+          company_articles: data.company_articles || data.articles || [],
+          competitor_articles: data.competitor_articles || [],
+        },
+      });
     } catch {
-      setAlertModal({ type: "NEWS", symbol, loading: false, data: [] });
+      setAlertModal({
+        type: "NEWS",
+        symbol,
+        loading: false,
+        data: { company_articles: [], competitor_articles: [] },
+      });
     }
   };
 
@@ -996,7 +1084,8 @@ export default function SuperAdminPortal() {
         cash_available: selectedClient.cash,
         unrealized_pnl: selectedClient.pnl,
       },
-      logoUrl: typeof window !== "undefined" ? `${window.location.origin}/icon-512.png` : "/icon-512.png",
+      logoUrl:
+        typeof window !== "undefined" ? `${window.location.origin}/icon-512.png` : "/icon-512.png",
       assumedNiftyCagr: 12.0,
       onPopupBlocked: () => showToast("Popup blocked. Allow popups to download PDF."),
     });
@@ -1004,26 +1093,33 @@ export default function SuperAdminPortal() {
 
   const saveClientMetaWithOtp = () => {
     if (!selectedOwnerId) return;
-    triggerOtpAction("EDIT_PORTFOLIO", `OTP to Save Client Metadata (${selectedClient?.full_name || selectedOwnerId})`, async (otpCode) => {
-      setSavingMeta(true);
-      try {
-        const res = await fetch(`${ENGINE_URL}/super-admin/api/client/${selectedOwnerId}/metadata`, {
-          method: "PUT",
-          headers: authHeaders({ "Content-Type": "application/json" }),
-          credentials: "include",
-          body: JSON.stringify({ ...metaForm, require_otp: true, otp_code: otpCode }),
-        });
-        if (res.ok) {
-          showToast("Client internal metadata saved (OTP verified).");
-          fetchOverview();
-        } else {
-          const err = await res.json().catch(() => ({}));
-          showToast(err.detail || "OTP/Save failed.");
+    triggerOtpAction(
+      "EDIT_PORTFOLIO",
+      `OTP to Save Client Metadata (${selectedClient?.full_name || selectedOwnerId})`,
+      async (otpCode) => {
+        setSavingMeta(true);
+        try {
+          const res = await fetch(
+            `${ENGINE_URL}/super-admin/api/client/${selectedOwnerId}/metadata`,
+            {
+              method: "PUT",
+              headers: authHeaders({ "Content-Type": "application/json" }),
+              credentials: "include",
+              body: JSON.stringify({ ...metaForm, require_otp: true, otp_code: otpCode }),
+            }
+          );
+          if (res.ok) {
+            showToast("Client internal metadata saved (OTP verified).");
+            fetchOverview();
+          } else {
+            const err = await res.json().catch(() => ({}));
+            showToast(err.detail || "OTP/Save failed.");
+          }
+        } finally {
+          setSavingMeta(false);
         }
-      } finally {
-        setSavingMeta(false);
       }
-    });
+    );
   };
 
   const saveModelTarget = async (e: React.FormEvent) => {
@@ -1043,8 +1139,15 @@ export default function SuperAdminPortal() {
     if (res.ok) {
       showToast(`Saved ${newTarget.symbol.toUpperCase()} to Model Portfolio.`);
       setNewTarget({
-        symbol: "", sector: "OTHER", target_weight_pct: "5", rating: "BUY",
-        buy_zone: "", hard_stop_loss: "0", target_1y: "0", client_thesis: "", internal_notes: "",
+        symbol: "",
+        sector: "OTHER",
+        target_weight_pct: "5",
+        rating: "BUY",
+        buy_zone: "",
+        hard_stop_loss: "0",
+        target_1y: "0",
+        client_thesis: "",
+        internal_notes: "",
       });
       fetchModelTargets();
     }
@@ -1138,7 +1241,9 @@ export default function SuperAdminPortal() {
         String(l.details || "").replace(/,/g, ";"),
       ]),
     ];
-    const csv = rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(",")).join("\n");
+    const csv = rows
+      .map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(","))
+      .join("\n");
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -1222,7 +1327,7 @@ export default function SuperAdminPortal() {
     .sa-chip { display: inline-flex; align-items: center; gap: 6px; background: ${isDark ? "#1E1B4B" : "#F5F3FF"}; border: 1px solid var(--border-strong); color: var(--blue); border-radius: 999px; padding: 6px 13px; font-size: 12px; font-weight: 700; }
     .sa-modal-backdrop { position: fixed; inset: 0; background: rgba(15, 23, 42, 0.72); backdrop-filter: blur(5px); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 1000; }
     .sa-modal { width: 100%; max-width: 520px; max-height: 84vh; overflow-y: auto; background: var(--card); border: 1px solid var(--border-strong); border-radius: 16px; padding: 20px; }
-    .sa-news-item { display: block; padding: 11px; border-radius: 10px; background: var(--card-alt); border: 1px solid var(--border); margin-bottom: 8px; text-decoration: none; color: inherit; }
+    .sa-news-item { display: block; padding: 12px; border-radius: 10px; background: var(--card-alt); border: 1px solid var(--border); margin-bottom: 8px; text-decoration: none; color: inherit; }
   `;
 
   if (checking) {
@@ -1329,21 +1434,29 @@ export default function SuperAdminPortal() {
   const sortArrow = (key: string) => (smSortKey === key ? (smSortDir === "asc" ? " ▲" : " ▼") : "");
 
   const firmMap = new Map<string, string>();
-clients.forEach((c: any) => {
-  const fid = String(c.desk_owner_id || c.owner_id || "INTERNAL");
-  const fname = String(c.firm_name || "Cha-AI Internal");
-  if (!firmMap.has(fid)) firmMap.set(fid, fname);
-});
-const allFirmsForFilter: { id: string; name: string }[] = Array.from(
-  firmMap.entries(),
-  ([id, name]) => ({ id, name })
-);
+  clients.forEach((c: any) => {
+    const fid = String(c.desk_owner_id || c.owner_id || "INTERNAL");
+    const fname = String(c.firm_name || "Cha-AI Internal");
+    if (!firmMap.has(fid)) firmMap.set(fid, fname);
+  });
+  const allFirmsForFilter: { id: string; name: string }[] = Array.from(
+    firmMap.entries(),
+    ([id, name]) => ({ id, name })
+  );
 
   const filteredSecuritySessions = (securityData?.active_sessions || []).filter((s: any) => {
     const firmOk = secFirmFilter === "ALL" || String(s.desk_owner_id || "") === secFirmFilter;
     const q = secClientSearch.trim().toLowerCase();
     const qOk = !q || String(s.email || "").toLowerCase().includes(q) || String(s.role || "").toLowerCase().includes(q);
     return firmOk && qOk;
+  });
+
+  const filteredAlerts = alerts.filter((a: any) => {
+    const combined = `${a.symbol || ""} ${a.company_name || ""} ${a.forensic_badge || ""} ${a.catalyst_thesis || ""}`.toUpperCase();
+    const q = alertSearchQuery.trim().toUpperCase();
+    const qOk = !q || combined.includes(q);
+    if (alertSectorFilter === "ALL") return qOk;
+    return qOk && (ALERT_SECTOR_KW[alertSectorFilter] || [alertSectorFilter]).some((k) => combined.includes(k));
   });
 
   return (
@@ -1713,7 +1826,7 @@ const allFirmsForFilter: { id: string; name: string }[] = Array.from(
           </div>
         )}
 
-        {/* [S3] RESEARCH DESK (Merged Watchlist + Screener + 3Y Benchmark + Dossier) */}
+        {/* [S3] RESEARCH DESK */}
         {tab === "RESEARCH" && canAdmin("research") && (
           <div>
             <div className="sa-card">
@@ -1819,7 +1932,7 @@ const allFirmsForFilter: { id: string; name: string }[] = Array.from(
           </div>
         )}
 
-        {/* ALERTS (Merged News Telemetry + Re-Sync + AI Filter Rules) */}
+        {/* ALERTS (Merged News Telemetry + Sector Filter + Re-Sync + AI Filter Rules) */}
         {tab === "ALERTS" && canAdmin("alerts") && (
           <div>
             <div className="sa-card">
@@ -1863,21 +1976,52 @@ const allFirmsForFilter: { id: string; name: string }[] = Array.from(
             </form>
 
             <div className="sa-card">
-              <div className="sa-label" style={{ marginBottom: 10 }}>CIO Approved Alerts ({alerts.length})</div>
-              {alerts.map((a: any) => (
-                <div key={a.id} style={{ padding: 14, border: "1px solid var(--border-strong)", borderRadius: 12, marginBottom: 10, background: "var(--card-alt)" }}>
-                  <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                    <strong className="sa-blue">{a.symbol} — {a.verdict}</strong>
-                    <div style={{ display: "flex", gap: 6 }}>
-                      <button onClick={() => openAlertSummary(a)} className="sa-btn sa-btn-accent">AI Summary</button>
-                      <button onClick={() => openAlertMfCheck(a.symbol)} className="sa-btn sa-btn-amber">Check MF</button>
-                      <button onClick={() => openAlertFullNews(a.symbol)} className="sa-btn sa-btn-blue">Full News</button>
-                      <button onClick={() => dismissAlert(a.id)} className="sa-btn sa-btn-red">Dismiss</button>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 12 }}>
+                <input
+                  className="sa-input"
+                  style={{ flex: "1 1 240px" }}
+                  placeholder="Search ticker, company, or news text..."
+                  value={alertSearchQuery}
+                  onChange={(e) => setAlertSearchQuery(e.target.value)}
+                />
+                <select
+                  className="sa-input"
+                  style={{ width: 200 }}
+                  value={alertSectorFilter}
+                  onChange={(e) => setAlertSectorFilter(e.target.value)}
+                >
+                  <option value="ALL">All Sectors</option>
+                  <option value="CEMENT">Cement / Infra</option>
+                  <option value="PHARMA">Pharma / Healthcare</option>
+                  <option value="IT">IT / Tech</option>
+                  <option value="AUTO">Auto &amp; Ancillaries</option>
+                  <option value="BANK">Banking / NBFC</option>
+                  <option value="CHEMICAL">Chemicals</option>
+                  <option value="FMCG">FMCG / Food</option>
+                </select>
+              </div>
+
+              <div className="sa-label" style={{ marginBottom: 10 }}>
+                CIO Approved Alerts ({filteredAlerts.length} / {alerts.length})
+              </div>
+              {filteredAlerts.length === 0 ? (
+                <div className="sa-sub">No alerts match the selected sector or search query.</div>
+              ) : (
+                filteredAlerts.map((a: any) => (
+                  <div key={a.id} style={{ padding: 14, border: "1px solid var(--border-strong)", borderRadius: 12, marginBottom: 10, background: "var(--card-alt)" }}>
+                    <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                      <strong className="sa-blue">{a.symbol} — {a.verdict}</strong>
+                      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                        <button onClick={() => openAlertSummary(a)} className="sa-btn sa-btn-accent">AI Summary</button>
+                        <button onClick={() => openAlertMfCheck(a.symbol)} className="sa-btn sa-btn-amber">Check MF</button>
+                        <button onClick={() => openAlertFullNews(a.symbol)} className="sa-btn sa-btn-blue">Full News</button>
+                        <button onClick={() => dismissAlert(a.id)} className="sa-btn sa-btn-red">Dismiss</button>
+                      </div>
                     </div>
+                    <div style={{ fontSize: 12.5, marginTop: 6, whiteSpace: "pre-line" }}>{a.catalyst_thesis}</div>
                   </div>
-                  <div style={{ fontSize: 12.5, marginTop: 6, whiteSpace: "pre-line" }}>{a.catalyst_thesis}</div>
-                </div>
-              ))}
+                ))
+              )}
             </div>
           </div>
         )}
@@ -2233,7 +2377,10 @@ const allFirmsForFilter: { id: string; name: string }[] = Array.from(
                     }),
                   });
                   if (res.ok) {
-                    setNewAdminName(""); setNewAdminEmail(""); setNewAdminPhone(""); setNewAdminPass("");
+                    setNewAdminName("");
+                    setNewAdminEmail("");
+                    setNewAdminPhone("");
+                    setNewAdminPass("");
                     setNewAdminPerms(EMPTY_SUB_ADMIN_PERMS);
                     showToast("Secondary Super Admin created (ALL toggles OFF by default).");
                     fetchAdminProfileData();
@@ -2338,32 +2485,140 @@ const allFirmsForFilter: { id: string; name: string }[] = Array.from(
         </div>
       )}
 
-      {/* MODAL 2: Alert AI Summary, Full News & Check MF */}
+      {/* MODAL 2: Upgraded AI Summary (Subject + Summary), Check MF (Fund Name + %) & Split Full News */}
       {alertModal && (
         <div className="sa-modal-backdrop" onClick={() => setAlertModal(null)}>
-          <div className="sa-modal" style={{ maxWidth: 580 }} onClick={(e) => e.stopPropagation()}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", borderBottom: "1px solid var(--border)", paddingBottom: 10, marginBottom: 12 }}>
-              <strong>{alertModal.symbol} — {alertModal.type}</strong>
+          <div className="sa-modal" style={{ maxWidth: 660 }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", borderBottom: "1px solid var(--border)", paddingBottom: 12, marginBottom: 14 }}>
+              <strong style={{ fontSize: 16, color: "var(--blue)" }}>
+                {alertModal.symbol} —{" "}
+                {alertModal.type === "SUMMARY"
+                  ? "AI News Summary"
+                  : alertModal.type === "MF_CHECK"
+                  ? "Mutual Fund Holdings & Weightage"
+                  : "Full News (Company vs Competitors)"}
+              </strong>
               <button onClick={() => setAlertModal(null)} className="sa-btn">✕</button>
             </div>
+
             {alertModal.loading ? (
-              <div className="sa-sub">Loading...</div>
+              <div className="sa-sub" style={{ textAlign: "center", padding: "24px 0" }}>Loading latest data...</div>
             ) : alertModal.type === "SUMMARY" ? (
-              <div style={{ fontSize: 13 }}>{alertModal.data?.one_line_verdict || alertModal.data?.what_actually_happened || alertModal.data?.overview}</div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                <div style={{ background: "var(--card-alt)", border: "1px solid var(--border-strong)", borderRadius: 12, padding: 14 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+                    <span className="sa-label">Subject</span>
+                    <span
+                      className={
+                        alertModal.data?.impact_tag === "GOOD"
+                          ? "sa-pos"
+                          : alertModal.data?.impact_tag === "BAD"
+                          ? "sa-neg"
+                          : "sa-amber"
+                      }
+                      style={{ fontSize: 11, fontWeight: 800 }}
+                    >
+                      ● {alertModal.data?.impact_tag || "NEUTRAL"}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: 14.5, fontWeight: 700, lineHeight: 1.45 }}>
+                    {alertModal.data?.subject ||
+                      alertModal.data?.exact_trigger_headline ||
+                      alertModal.data?.one_line_verdict ||
+                      `${alertModal.symbol} Market Update`}
+                  </div>
+                </div>
+                <div style={{ background: "var(--card)", border: "1px solid var(--border)", borderRadius: 12, padding: 14 }}>
+                  <div className="sa-label" style={{ marginBottom: 6 }}>Summary</div>
+                  <div style={{ fontSize: 13, lineHeight: 1.65, color: "var(--text)" }}>
+                    {alertModal.data?.summary ||
+                      alertModal.data?.what_actually_happened ||
+                      alertModal.data?.one_line_verdict ||
+                      "No detailed summary available. Open Full News for the complete story."}
+                  </div>
+                </div>
+              </div>
             ) : alertModal.type === "MF_CHECK" ? (
-              <div className="sa-grid-4">
-                <div className="sa-card"><div className="sa-label">Funds</div><div className="sa-val">{alertModal.data?.fund_count ?? 0}</div></div>
-                <div className="sa-card"><div className="sa-label">Growth</div><div className="sa-val sa-pos">{alertModal.data?.growth_count ?? 0}</div></div>
-                <div className="sa-card"><div className="sa-label">Momentum</div><div className="sa-val sa-blue">{alertModal.data?.momentum_count ?? 0}</div></div>
-                <div className="sa-card"><div className="sa-label">Value</div><div className="sa-val sa-amber">{alertModal.data?.value_count ?? 0}</div></div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+                <div className="sa-grid-4">
+                  <div className="sa-card" style={{ margin: 0, padding: 12 }}><div className="sa-label">Funds</div><div className="sa-val">{alertModal.data?.fund_count ?? 0}</div></div>
+                  <div className="sa-card" style={{ margin: 0, padding: 12 }}><div className="sa-label">Growth</div><div className="sa-val sa-pos">{alertModal.data?.growth_count ?? 0}</div></div>
+                  <div className="sa-card" style={{ margin: 0, padding: 12 }}><div className="sa-label">Momentum</div><div className="sa-val sa-blue">{alertModal.data?.momentum_count ?? 0}</div></div>
+                  <div className="sa-card" style={{ margin: 0, padding: 12 }}><div className="sa-label">Value</div><div className="sa-val sa-amber">{alertModal.data?.value_count ?? 0}</div></div>
+                </div>
+                {(alertModal.data?.funds || []).length === 0 ? (
+                  <div className="sa-sub">No tracked mutual funds currently report holding {alertModal.symbol}.</div>
+                ) : (
+                  <table className="sa-table">
+                    <thead>
+                      <tr>
+                        <th>Mutual Fund Name</th>
+                        <th>Style</th>
+                        <th className="sa-num">Weightage %</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {alertModal.data.funds.map((f: any, i: number) => (
+                        <tr key={i}>
+                          <td><strong>{f.fund_name}</strong></td>
+                          <td>{f.style || "BLEND"}</td>
+                          <td className="sa-num"><strong className="sa-blue">{Number(f.weight_pct || 0).toFixed(2)}%</strong></td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
               </div>
             ) : (
-              (alertModal.data || []).map((art: any, idx: number) => (
-                <a key={idx} href={art.link} target="_blank" rel="noreferrer" className="sa-news-item">
-                  <div className="sa-blue" style={{ fontWeight: 700 }}>{art.title}</div>
-                  <div className="sa-sub">{art.published}</div>
-                </a>
-              ))
+              <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+                <div>
+                  <div className="sa-label" style={{ marginBottom: 8 }}>
+                    {alertModal.symbol} Company News ({(alertModal.data?.company_articles || []).length})
+                  </div>
+                  {(alertModal.data?.company_articles || []).length === 0 ? (
+                    <div className="sa-sub">No direct articles found specifically mentioning {alertModal.symbol}.</div>
+                  ) : (
+                    (alertModal.data.company_articles || []).map((art: any, idx: number) => (
+                      <div key={idx} className="sa-news-item">
+                        <div style={{ fontWeight: 700, fontSize: 13.5, color: "var(--text)" }}>{art.title}</div>
+                        {art.published && <div className="sa-sub" style={{ fontSize: 10.5, marginTop: 2 }}>{art.published}</div>}
+                        {art.summary && <div style={{ fontSize: 12.5, lineHeight: 1.55, marginTop: 6, color: "var(--muted)" }}>{art.summary}</div>}
+                        {art.link && (
+                          <div style={{ marginTop: 8 }}>
+                            <a href={art.link} target="_blank" rel="noreferrer" className="sa-blue" style={{ fontSize: 11.5, fontWeight: 700, textDecoration: "none" }}>
+                              Read Full Article ↗
+                            </a>
+                          </div>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                <div style={{ borderTop: "1px solid var(--border)", paddingTop: 12 }}>
+                  <div className="sa-label" style={{ marginBottom: 8 }}>
+                    Competitor / Sector Peer News ({(alertModal.data?.competitor_articles || []).length})
+                  </div>
+                  {(alertModal.data?.competitor_articles || []).length === 0 ? (
+                    <div className="sa-sub">No competing/peer company articles detected.</div>
+                  ) : (
+                    (alertModal.data.competitor_articles || []).map((art: any, idx: number) => (
+                      <div key={idx} className="sa-news-item" style={{ borderColor: "var(--border-strong)" }}>
+                        <div style={{ fontWeight: 700, fontSize: 13, color: "var(--text)" }}>{art.title}</div>
+                        {art.published && <div className="sa-sub" style={{ fontSize: 10.5, marginTop: 2 }}>{art.published}</div>}
+                        {art.summary && <div style={{ fontSize: 12, lineHeight: 1.5, marginTop: 6, color: "var(--muted)" }}>{art.summary}</div>}
+                        {art.link && (
+                          <div style={{ marginTop: 8 }}>
+                            <a href={art.link} target="_blank" rel="noreferrer" className="sa-blue" style={{ fontSize: 11.5, fontWeight: 700, textDecoration: "none" }}>
+                              Read Source ↗
+                            </a>
+                          </div>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
             )}
           </div>
         </div>
