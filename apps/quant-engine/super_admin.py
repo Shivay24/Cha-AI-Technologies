@@ -742,6 +742,123 @@ async def super_admin_health_check(request: Request):
             "error_payload": None if v != "MISSING" else f"{k} missing",
         })
 
+    burn = _deps.get("api_burn_stats") or {}
+    gemini_calls = int(burn.get("gemini_calls") or 0)
+    gemini_tok = int(burn.get("gemini_tokens_est") or 0)
+    grok_calls = int(burn.get("grok_calls") or 0)
+    grok_tok = int(burn.get("grok_tokens_est") or 0)
+    fcm_pushes = int(burn.get("fcm_pushes") or 0)
+    scans_run = int(burn.get("scans_run") or 0)
+    est_cost_inr = round((gemini_tok * 0.000008) + (grok_tok * 0.00004), 2)
+
+    vapid_ready = bool(
+        (os.getenv("VAPID_PUBLIC_KEY") or "").strip()
+        and (os.getenv("VAPID_PRIVATE_KEY") or "").strip()
+    )
+    fcm_ready = bool((os.getenv("FIREBASE_SERVICE_ACCOUNT_JSON") or "").strip())
+
+    services_inventory = [
+        {
+            "service": "SambaNova Llama-3.3-70B",
+            "category_role": "AI • Stage-1 Forensic & News Triage",
+            "env_key": "SAMBANOVA_API_KEY",
+            "status": "LOADED" if os.getenv("SAMBANOVA_API_KEY") else "MISSING",
+            "calls": gemini_calls,
+            "credits_or_tokens": f"{gemini_calls} calls ({gemini_tok} tok)",
+            "daily_limit": "Burn tracked live",
+        },
+        {
+            "service": "Groq Cloud (Llama/CIO)",
+            "category_role": "AI • Fast Stage-2 CIO Triage",
+            "env_key": "GROQ_API_KEY",
+            "status": "LOADED" if os.getenv("GROQ_API_KEY") else "MISSING",
+            "calls": grok_calls,
+            "credits_or_tokens": f"{grok_calls} calls ({grok_tok} tok)",
+            "daily_limit": "Burn tracked live",
+        },
+        {
+            "service": "xAI Grok",
+            "category_role": "AI • Deep Verdict & Target Sizing",
+            "env_key": "XAI_API_KEY",
+            "status": "LOADED" if os.getenv("XAI_API_KEY") else "MISSING",
+            "calls": grok_calls,
+            "credits_or_tokens": "Paired with CIO Engine",
+            "daily_limit": "On-demand",
+        },
+        {
+            "service": "NewsData.io API",
+            "category_role": "News • Live Indian Business Headlines",
+            "env_key": "NEWSDATA_API_KEY",
+            "status": "LOADED" if os.getenv("NEWSDATA_API_KEY") else "MISSING",
+            "calls": scans_run,
+            "credits_or_tokens": f"{scans_run} pulses",
+            "daily_limit": "200 credits/day free tier",
+        },
+        {
+            "service": "GNews API",
+            "category_role": "News • Global & NSE/BSE Feed",
+            "env_key": "GNEWS_API_KEY",
+            "status": "LOADED" if len((os.getenv("GNEWS_API_KEY") or "").strip()) >= 16 else "CHECK KEY",
+            "calls": scans_run,
+            "credits_or_tokens": f"{scans_run} pulses",
+            "daily_limit": "100 req/day free tier",
+        },
+        {
+            "service": "Marketaux API",
+            "category_role": "News • Entity & Sentiment Feed",
+            "env_key": "MARKETAUX_API_KEY",
+            "status": "LOADED" if os.getenv("MARKETAUX_API_KEY") else "MISSING",
+            "calls": scans_run,
+            "credits_or_tokens": f"{scans_run} pulses",
+            "daily_limit": "100 req/day free tier",
+        },
+        {
+            "service": "Firebase FCM Admin",
+            "category_role": "Push • Android Lock-Screen Urgent Alert",
+            "env_key": "FIREBASE_SERVICE_ACCOUNT_JSON",
+            "status": "ARMED" if fcm_ready else "MISSING",
+            "calls": fcm_pushes,
+            "credits_or_tokens": f"{fcm_pushes} sent",
+            "daily_limit": "Unlimited Free",
+        },
+        {
+            "service": "Web Push (VAPID)",
+            "category_role": "Push • Browser / PWA Notifications",
+            "env_key": "VAPID_PUBLIC / PRIVATE_KEY",
+            "status": "LOADED" if vapid_ready else "MISSING",
+            "calls": fcm_pushes,
+            "credits_or_tokens": "Synced",
+            "daily_limit": "Unlimited Free",
+        },
+        {
+            "service": "Supabase Database",
+            "category_role": "DB • PMS Ledger, Alerts & Sync State",
+            "env_key": "SUPABASE_URL & SERVICE_ROLE",
+            "status": "CONNECTED" if settings.SUPABASE_SERVICE_ROLE_KEY else "MISSING",
+            "calls": scans_run,
+            "credits_or_tokens": "REST API",
+            "daily_limit": "Active",
+        },
+        {
+            "service": "Yahoo Finance & Screener",
+            "category_role": "Quant • Live CMP, 200-DMA, VIX, Sectors",
+            "env_key": "Public Endpoints (No Key)",
+            "status": "ACTIVE (FREE)",
+            "calls": scans_run,
+            "credits_or_tokens": "On demand",
+            "daily_limit": "Real-time",
+        },
+        {
+            "service": "Cron & TOTP Security",
+            "category_role": "Security • Background Cron & 2FA Gate",
+            "env_key": "CRON_SECRET / ADMIN_TOTP_SECRET",
+            "status": "SECURED" if os.getenv("CRON_SECRET") else "PARTIAL",
+            "calls": scans_run,
+            "credits_or_tokens": burn.get("last_scan_at") or "N/A",
+            "daily_limit": "2FA Enforced",
+        },
+    ]
+
     fails = [c for c in checks if c["status"] == "FAIL"]
     overall = "CRITICAL" if fails else ("DEGRADED" if any(c["status"] == "WARN" for c in checks) else "HEALTHY")
     return {
@@ -749,8 +866,19 @@ async def super_admin_health_check(request: Request):
         "checked_at": datetime.now(timezone.utc).isoformat(),
         "alert_hook_ready": True,
         "checks": checks,
+        "telemetry_summary": {
+            "date": burn.get("date"),
+            "last_scan_at": burn.get("last_scan_at"),
+            "gemini_calls": gemini_calls,
+            "gemini_tokens_est": gemini_tok,
+            "grok_calls": grok_calls,
+            "grok_tokens_est": grok_tok,
+            "fcm_pushes": fcm_pushes,
+            "scans_run": scans_run,
+            "est_daily_ai_burn_inr": est_cost_inr,
+        },
+        "services_inventory": services_inventory,
     }
-
 
 # ---------- Security, Firewalls & Monthly Pen-Test ----------
 
