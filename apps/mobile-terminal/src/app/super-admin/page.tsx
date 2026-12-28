@@ -285,6 +285,8 @@ export default function SuperAdminPortal() {
   const [myBuy, setMyBuy] = useState("");
   const [mySl, setMySl] = useState("");
   const [myTgt, setMyTgt] = useState("");
+  const [myBenchResult, setMyBenchResult] = useState<any>(null);
+  const [myBenchLoading, setMyBenchLoading] = useState(false);
 
   // Alerts & Institutional
   const [alerts, setAlerts] = useState<any[]>([]);
@@ -1005,6 +1007,61 @@ export default function SuperAdminPortal() {
       setMyTgt("");
       showToast("Added holding to personal admin portfolio.");
       fetchMyPortfolio();
+    }
+  };
+  const handleMyPortfolioPdf = () => {
+    const holdings = myPms?.holdings || [];
+    const trades = myPms?.trade_history || [];
+    if (!holdings.length && !trades.length) {
+      showToast("No portfolio data available for PDF.");
+      return;
+    }
+    generateStatementPdf({
+      user: {
+        full_name: profName || "Super Admin (Personal)",
+        email: profEmail || actorInfo.email || "super-admin@cha-ai.in",
+      },
+      holdings,
+      tradeHistory: trades,
+      summary: myPms?.summary || {
+        total_corpus: 0,
+        invested_value: 0,
+        current_value: 0,
+        cash_available: 0,
+        unrealized_pnl: 0,
+        realized_pnl: 0,
+      },
+      logoUrl: typeof window !== "undefined" ? `${window.location.origin}/icon-512.png` : "/icon-512.png",
+      assumedNiftyCagr: 12.0,
+      onPopupBlocked: () => showToast("Popup blocked. Allow popups to download PDF."),
+    });
+  };
+
+  const runMyPortfolioBenchmark = async () => {
+    const syms = Array.from(
+      new Set(
+        (myPms?.holdings || [])
+          .map((h: any) => String(h.symbol || "").replace(".NS", "").trim().toUpperCase())
+          .filter(Boolean)
+      )
+    );
+    if (!syms.length) {
+      showToast("Add at least one holding to compare vs Nifty & Sensex.");
+      return;
+    }
+    setMyBenchLoading(true);
+    try {
+      const res = await fetch(`${ENGINE_URL}/portfolio/relative-performance`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ symbols: syms }),
+      });
+      if (res.ok) {
+        setMyBenchResult(await res.json());
+        showToast("Compared all holdings vs Nifty 50 & Sensex.");
+      }
+    } finally {
+      setMyBenchLoading(false);
     }
   };
 
@@ -2348,46 +2405,252 @@ export default function SuperAdminPortal() {
         {/* [TIER-2] */}
         {tab === "TIER2" && canAdmin("tier2") && <SuperAdminTier2Tab />}
 
-        {/* [MY_PORTFOLIO] Personal Admin Editable Portfolio */}
-        {tab === "MY_PORTFOLIO" && canAdmin("my_portfolio") && (
-          <div>
-            <form onSubmit={handleMyPortfolioBuy} className="sa-card">
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
-                <div className="sa-label">Personal Admin Portfolio (Editable)</div>
-                <button type="button" onClick={fetchMyPortfolio} className="sa-btn">{myPmsLoading ? "Syncing..." : "↻ Refresh"}</button>
-              </div>
-              <div className="sa-grid-4">
-                <input required className="sa-input" placeholder="Symbol (e.g. CDSL)" value={mySym} onChange={(e) => setMySym(e.target.value.toUpperCase())} />
-                <input required type="number" className="sa-input" placeholder="Qty" value={myQty} onChange={(e) => setMyQty(e.target.value)} />
-                <input required type="number" step="0.01" className="sa-input" placeholder="Buy ₹" value={myBuy} onChange={(e) => setMyBuy(e.target.value)} />
-                <input type="number" step="0.01" className="sa-input" placeholder="SL ₹" value={mySl} onChange={(e) => setMySl(e.target.value)} />
-                <input type="number" step="0.01" className="sa-input" placeholder="Target ₹" value={myTgt} onChange={(e) => setMyTgt(e.target.value)} />
-                <button type="submit" className="sa-btn sa-btn-accent">+ Add / Buy</button>
-              </div>
-            </form>
-            <div className="sa-card">
-              <table className="sa-table">
-                <thead><tr><th>Symbol</th><th className="sa-num">Qty</th><th className="sa-num">Avg Buy</th><th className="sa-num">CMP</th><th className="sa-num">P&amp;L</th><th>Actions</th></tr></thead>
-                <tbody>
-                  {(myPms?.holdings || []).map((h: any) => (
-                    <tr key={h.id}>
-                      <td><strong className="sa-blue">{h.symbol}</strong></td>
-                      <td className="sa-num">{h.quantity}</td>
-                      <td className="sa-num">₹{Number(h.avg_buy_price || 0).toFixed(2)}</td>
-                      <td className="sa-num">₹{Number(h.cmp || h.avg_buy_price || 0).toFixed(2)}</td>
-                      <td className={`sa-num ${Number(h.pnl || 0) >= 0 ? "sa-pos" : "sa-neg"}`}>{fmtInr(h.pnl)}</td>
-                      <td style={{ display: "flex", gap: 6 }}>
-                        <button onClick={() => { setEditPos(h); setTrimQty(""); setTrimPrice(String(h.cmp || h.avg_buy_price || "")); setEditSl(String(h.stop_loss || "")); setEditTgt(String(h.target_price || "")); }} className="sa-btn sa-btn-amber">Trim/Edit</button>
-                        <button onClick={() => handleFullExit(h)} className="sa-btn sa-btn-red">Exit</button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        )}
+        {/* [MY_PORTFOLIO] Personal Admin A-to-Z Portfolio Kundli */}
+        {tab === "MY_PORTFOLIO" && canAdmin("my_portfolio") && (() => {
+          const myHoldings: any[] = myPms?.holdings || [];
+          const myTxns: any[] = myPms?.trade_history || [];
+          const mySum = myPms?.summary || {};
 
+          const exitedTxns = myTxns.filter((t: any) => {
+            const act = String(t.trade_type || t.action || "").toUpperCase();
+            return act.includes("SELL") || act.includes("TRIM") || act.includes("EXIT");
+          });
+
+          const totalUnrealized = myHoldings.reduce((s, h) => s + Number(h.pnl || 0), 0);
+          const totalInvested = myHoldings.reduce((s, h) => s + Number(h.invested_value || 0), 0);
+          const totalCurrent = myHoldings.reduce((s, h) => s + Number(h.current_value || 0), 0);
+          const totalRealized = Number(
+            mySum.realized_pnl ??
+              myHoldings.reduce((s, h) => s + Number(h.realized_pnl || 0), 0)
+          );
+          const netTotalPnl = totalUnrealized + totalRealized;
+          const avgHoldingDays = myHoldings.length
+            ? Math.round(
+                myHoldings.reduce((s, h) => s + calcHoldingDays(h), 0) / myHoldings.length
+              )
+            : 0;
+
+          const realizedBySym: Record<string, number> = {};
+          exitedTxns.forEach((t: any) => {
+            const sym = String(t.symbol || "").toUpperCase();
+            if (!sym) return;
+            realizedBySym[sym] = (realizedBySym[sym] || 0) + Number(t.realized_pnl || 0);
+          });
+          myHoldings.forEach((h: any) => {
+            const sym = String(h.symbol || "").toUpperCase();
+            if (sym && h.realized_pnl != null) {
+              realizedBySym[sym] = Number(h.realized_pnl || 0);
+            }
+          });
+
+          const pastOnlySyms = Object.keys(realizedBySym).filter(
+            (sym) => !myHoldings.some((h) => String(h.symbol || "").toUpperCase() === sym)
+          );
+
+          return (
+            <div>
+              {/* Top Action Bar */}
+              <div className="sa-card">
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 12 }}>
+                  <div>
+                    <div className="sa-label">Personal Admin Portfolio Kundli (A to Z)</div>
+                    <div className="sa-sub">Active holdings, realized/unrealized P&amp;L, holding days, past exits &amp; benchmark comparison.</div>
+                  </div>
+                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                    <button type="button" onClick={runMyPortfolioBenchmark} disabled={myBenchLoading} className="sa-btn sa-btn-blue">
+                      {myBenchLoading ? "Comparing..." : "📊 Compare vs Nifty 50 & Sensex"}
+                    </button>
+                    <button type="button" onClick={handleMyPortfolioPdf} className="sa-btn sa-btn-accent">
+                      📄 Statement PDF
+                    </button>
+                    <button type="button" onClick={fetchMyPortfolio} className="sa-btn">
+                      {myPmsLoading ? "Syncing..." : "↻ Refresh"}
+                    </button>
+                  </div>
+                </div>
+
+                {/* KPI Strip */}
+                <div className="sa-grid-5" style={{ marginBottom: 14 }}>
+                  <div className="sa-card" style={{ margin: 0 }}>
+                    <div className="sa-label">Invested / Current</div>
+                    <div className="sa-val" style={{ fontSize: 16 }}>{fmtInr(totalInvested)}</div>
+                    <div className="sa-sub">CMP Val: {fmtInr(totalCurrent)}</div>
+                  </div>
+                  <div className="sa-card" style={{ margin: 0 }}>
+                    <div className="sa-label">Unrealized P&amp;L</div>
+                    <div className={`sa-val ${totalUnrealized >= 0 ? "sa-pos" : "sa-neg"}`}>
+                      {totalUnrealized >= 0 ? "+" : ""}{fmtInr(totalUnrealized)}
+                    </div>
+                  </div>
+                  <div className="sa-card" style={{ margin: 0 }}>
+                    <div className="sa-label">Realized / Booked P&amp;L</div>
+                    <div className={`sa-val ${totalRealized >= 0 ? "sa-pos" : "sa-neg"}`}>
+                      {totalRealized >= 0 ? "+" : ""}{fmtInr(totalRealized)}
+                    </div>
+                  </div>
+                  <div className="sa-card" style={{ margin: 0 }}>
+                    <div className="sa-label">Net Total P&amp;L</div>
+                    <div className={`sa-val ${netTotalPnl >= 0 ? "sa-pos" : "sa-neg"}`}>
+                      {netTotalPnl >= 0 ? "+" : ""}{fmtInr(netTotalPnl)}
+                    </div>
+                  </div>
+                  <div className="sa-card" style={{ margin: 0 }}>
+                    <div className="sa-label">Avg Holding</div>
+                    <div className="sa-val sa-blue">{avgHoldingDays} Days</div>
+                  </div>
+                </div>
+
+                {/* Quick Buy / Add Form */}
+                <form onSubmit={handleMyPortfolioBuy} className="sa-grid-4">
+                  <input required className="sa-input" placeholder="Symbol (e.g. CDSL)" value={mySym} onChange={(e) => setMySym(e.target.value.toUpperCase())} />
+                  <input required type="number" className="sa-input" placeholder="Qty" value={myQty} onChange={(e) => setMyQty(e.target.value)} />
+                  <input required type="number" step="0.01" className="sa-input" placeholder="Buy ₹" value={myBuy} onChange={(e) => setMyBuy(e.target.value)} />
+                  <input type="number" step="0.01" className="sa-input" placeholder="SL ₹" value={mySl} onChange={(e) => setMySl(e.target.value)} />
+                  <input type="number" step="0.01" className="sa-input" placeholder="Target ₹" value={myTgt} onChange={(e) => setMyTgt(e.target.value)} />
+                  <button type="submit" className="sa-btn sa-btn-accent">+ Add / Buy</button>
+                </form>
+              </div>
+
+              {/* Benchmark Comparison Result */}
+              {myBenchResult && (
+                <div className="sa-card" style={{ borderColor: "#7C3AED" }}>
+                  <div className="sa-label" style={{ marginBottom: 8 }}>Portfolio Stocks vs Nifty 50 &amp; Sensex (%)</div>
+                  <table className="sa-table">
+                    <thead>
+                      <tr>
+                        <th>Asset</th>
+                        {["1W", "1M", "3M", "6M", "1Y", "3Y"].map((p) => (
+                          <th key={p} className="sa-num">{p}</th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {["NIFTY_50", "SENSEX"].map((idx) => (
+                        <tr key={idx}>
+                          <td><strong>{idx.replace("_", " ")}</strong></td>
+                          {["1W", "1M", "3M", "6M", "1Y", "3Y"].map((p) => {
+                            const v = myBenchResult.benchmarks?.[idx]?.[p];
+                            return (
+                              <td key={p} className={`sa-num ${v >= 0 ? "sa-pos" : "sa-neg"}`}>
+                                {v == null ? "—" : `${v >= 0 ? "+" : ""}${v}%`}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      ))}
+                      {(myBenchResult.stocks || []).map((st: any) => (
+                        <tr key={st.symbol}>
+                          <td><strong className="sa-blue">{st.symbol}</strong></td>
+                          {["1W", "1M", "3M", "6M", "1Y", "3Y"].map((p) => {
+                            const v = st.returns?.[p];
+                            return (
+                              <td key={p} className={`sa-num ${v >= 0 ? "sa-pos" : "sa-neg"}`}>
+                                {v == null ? "—" : `${v >= 0 ? "+" : ""}${v}%`}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {/* Active Holdings Kundli */}
+              <div className="sa-card">
+                <div className="sa-label" style={{ marginBottom: 8 }}>Active Holdings — Per-Stock P&amp;L &amp; Holding Days</div>
+                <table className="sa-table">
+                  <thead>
+                    <tr>
+                      <th>Symbol</th>
+                      <th className="sa-num">Days</th>
+                      <th className="sa-num">Qty</th>
+                      <th className="sa-num">Avg Buy</th>
+                      <th className="sa-num">CMP</th>
+                      <th className="sa-num">Unrealized</th>
+                      <th className="sa-num">Realized</th>
+                      <th className="sa-num">Total P&amp;L</th>
+                      <th>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {myHoldings.map((h: any) => {
+                      const sym = String(h.symbol || "").toUpperCase();
+                      const days = calcHoldingDays(h);
+                      const unr = Number(h.pnl || 0);
+                      const real = Number(realizedBySym[sym] ?? h.realized_pnl ?? 0);
+                      const tot = unr + real;
+                      return (
+                        <tr key={h.id}>
+                          <td><strong className="sa-blue">{sym}</strong></td>
+                          <td className="sa-num">{days}d</td>
+                          <td className="sa-num">{h.quantity}</td>
+                          <td className="sa-num">₹{Number(h.avg_buy_price || 0).toFixed(2)}</td>
+                          <td className="sa-num">₹{Number(h.cmp || h.avg_buy_price || 0).toFixed(2)}</td>
+                          <td className={`sa-num ${unr >= 0 ? "sa-pos" : "sa-neg"}`}>{unr >= 0 ? "+" : ""}{fmtInr(unr)}</td>
+                          <td className={`sa-num ${real >= 0 ? "sa-pos" : "sa-neg"}`}>{real >= 0 ? "+" : ""}{fmtInr(real)}</td>
+                          <td className={`sa-num ${tot >= 0 ? "sa-pos" : "sa-neg"}`}><strong>{tot >= 0 ? "+" : ""}{fmtInr(tot)}</strong></td>
+                          <td style={{ display: "flex", gap: 6 }}>
+                            <button onClick={() => { setEditPos(h); setTrimQty(""); setTrimPrice(String(h.cmp || h.avg_buy_price || "")); setEditSl(String(h.stop_loss || "")); setEditTgt(String(h.target_price || "")); }} className="sa-btn sa-btn-amber">Trim/Edit</button>
+                            <button onClick={() => handleFullExit(h)} className="sa-btn sa-btn-red">Exit</button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Past / Exited Stocks Ledger */}
+              <div className="sa-card">
+                <div className="sa-label" style={{ marginBottom: 8 }}>
+                  Past / Exited Stocks &amp; Realized Loss/Gain Ledger ({exitedTxns.length} Trades)
+                </div>
+                {pastOnlySyms.length > 0 && (
+                  <div className="sa-sub" style={{ marginBottom: 8 }}>
+                    Fully Exited Symbols Realized P&amp;L:{" "}
+                    {pastOnlySyms.map((s) => `${s}: ${realizedBySym[s] >= 0 ? "+" : ""}${fmtInr(realizedBySym[s])}`).join(" • ")}
+                  </div>
+                )}
+                <table className="sa-table">
+                  <thead>
+                    <tr>
+                      <th>Date</th>
+                      <th>Symbol</th>
+                      <th>Action</th>
+                      <th className="sa-num">Sold Qty</th>
+                      <th className="sa-num">Buy ₹</th>
+                      <th className="sa-num">Exit ₹</th>
+                      <th className="sa-num">Realized P&amp;L</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {exitedTxns.length === 0 ? (
+                      <tr><td colSpan={7} className="sa-sub">No past sell/exit trades recorded yet.</td></tr>
+                    ) : (
+                      exitedTxns.map((t: any, i: number) => {
+                        const rp = Number(t.realized_pnl || 0);
+                        return (
+                          <tr key={t.id || i}>
+                            <td>{t.trade_date || String(t.executed_at || "").slice(0, 10)}</td>
+                            <td><strong className="sa-blue">{t.symbol}</strong></td>
+                            <td>{t.trade_type || t.action}</td>
+                            <td className="sa-num">{t.qty_sold ?? t.quantity ?? 0}</td>
+                            <td className="sa-num">₹{Number(t.avg_buy_price || 0).toFixed(2)}</td>
+                            <td className="sa-num">₹{Number(t.sell_price || 0).toFixed(2)}</td>
+                            <td className={`sa-num ${rp >= 0 ? "sa-pos" : "sa-neg"}`}>
+                              <strong>{rp >= 0 ? "+" : ""}{fmtInr(rp)}</strong>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          );
+        })()}
         {/* [PROFILE_ADMINS] */}
         {tab === "PROFILE_ADMINS" && canAdmin("profile") && (
           <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
