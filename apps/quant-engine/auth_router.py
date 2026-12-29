@@ -47,11 +47,51 @@ async def _create_server_session(
 ) -> Dict[str, Any]:
     sb = _require_sb()
     role = str(prof.get("role") or "CLIENT").upper()
+    email_clean = str(prof.get("email") or "").strip().lower()
+    ip_clean = (_client_ip(request) or "").strip()
+    now_iso = datetime.now(timezone.utc).isoformat()
     ttl_hours = settings.DESK_SESSION_TTL_HOURS if role in DESK_ROLES else settings.SESSION_TTL_HOURS
     if is_demo:
         ttl_hours = 1
     expires_at = (datetime.now(timezone.utc) + timedelta(hours=ttl_hours)).isoformat()
     token = _new_session_token()
+    ua_clean = (request.headers.get("user-agent") or "")[:200]
+    owner_id = prof.get("owner_id") or settings.OWNER_UUID
+    desk_owner_id = prof.get("desk_owner_id")
+
+    if email_clean and ip_clean:
+        existing = await sb(
+            "GET",
+            "auth_sessions",
+            params={
+                "select": "id",
+                "email": f"ilike.{email_clean}",
+                "role": f"eq.{role}",
+                "ip_address": f"eq.{ip_clean}",
+                "is_revoked": "eq.false",
+                "order": "last_seen_at.desc",
+                "limit": "1",
+            },
+        ) or []
+        if existing:
+            await sb(
+                "PATCH",
+                "auth_sessions",
+                params={"id": f"eq.{existing[0]['id']}"},
+                json_body={
+                    "session_token": token,
+                    "profile_id": prof.get("id"),
+                    "owner_id": owner_id,
+                    "desk_owner_id": desk_owner_id,
+                    "device_id": device_id,
+                    "user_agent": ua_clean,
+                    "is_demo": is_demo,
+                    "last_seen_at": now_iso,
+                    "expires_at": expires_at,
+                },
+                prefer="return=minimal",
+            )
+            return {"session_token": token, "expires_at": expires_at}
 
     await sb(
         "POST",
@@ -59,21 +99,21 @@ async def _create_server_session(
         json_body={
             "session_token": token,
             "profile_id": prof.get("id"),
-            "email": str(prof.get("email") or "").lower(),
+            "email": email_clean,
             "role": role,
-            "owner_id": prof.get("owner_id") or settings.OWNER_UUID,
-            "desk_owner_id": prof.get("desk_owner_id"),
+            "owner_id": owner_id,
+            "desk_owner_id": desk_owner_id,
             "device_id": device_id,
-            "ip_address": _client_ip(request),
-            "user_agent": (request.headers.get("user-agent") or "")[:200],
+            "ip_address": ip_clean,
+            "user_agent": ua_clean,
             "is_demo": is_demo,
             "is_revoked": False,
+            "last_seen_at": now_iso,
             "expires_at": expires_at,
         },
         prefer="return=minimal",
     )
     return {"session_token": token, "expires_at": expires_at}
-
 
 # ---------- Request Models ----------
 
