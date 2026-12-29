@@ -497,7 +497,12 @@ async def auto_sync_mf_holdings(payload: Dict[str, Any] = Body(default={})):
 
 
 @router.get("/overlap")
-async def get_smart_money_overlap(category: str = "ALL", style: str = "ALL", with_volatility: bool = False):
+async def get_smart_money_overlap(
+    category: str = "ALL",
+    style: str = "ALL",
+    with_volatility: bool = False,
+    max_vol_items: int = 150,
+):
     if not _sb_request_fn:
         raise HTTPException(status_code=500, detail="Smart Money DB not initialized")
 
@@ -511,10 +516,10 @@ async def get_smart_money_overlap(category: str = "ALL", style: str = "ALL", wit
     aggregated = _aggregate_holdings(rows)
 
     if with_volatility and aggregated:
-        top_slice = aggregated[:60]
-        # Ek saath saare calls na jayein, isliye 10-10 ke batches mein fetch karein
-        for i in range(0, len(top_slice), 10):
-            batch = top_slice[i : i + 10]
+        cap = max(1, min(int(max_vol_items), len(aggregated)))
+        top_slice = aggregated[:cap]
+        for i in range(0, len(top_slice), 12):
+            batch = top_slice[i : i + 12]
             vols = await asyncio.gather(*[_fetch_stock_volatility(x["symbol"]) for x in batch])
             for item, v in zip(batch, vols):
                 item["volatility"] = v
@@ -555,8 +560,19 @@ async def check_single_symbol_smart_money(symbol: str):
         "conviction_badge": "NOT_IN_TRACKED_FUNDS",
         "funds": [],
     }
+
+    funds_list = summary.get("funds") or []
+    weights: List[float] = []
+    for f in funds_list:
+        try:
+            weights.append(float(f.get("weight_pct") or 0.0))
+        except (TypeError, ValueError):
+            continue
+
     return {
         **summary,
+        "max_weight_pct": round(max(weights), 2) if weights else 0.0,
+        "min_weight_pct": round(min(weights), 2) if weights else 0.0,
         "volatility": vol,
     }
 @router.get("/funds/summary")
