@@ -889,15 +889,32 @@ async def security_status(request: Request):
     sessions = await sb(
         "GET",
         "auth_sessions",
-        params={"select": "id,email,role,desk_owner_id,ip_address,user_agent,created_at,last_seen_at,is_revoked", "is_revoked": "eq.false", "order": "last_seen_at.desc", "limit": "200"},
+        params={
+            "select": "id,email,role,desk_owner_id,ip_address,user_agent,created_at,last_seen_at,is_revoked",
+            "is_revoked": "eq.false",
+            "order": "last_seen_at.desc,created_at.desc",
+            "limit": "200",
+        },
     ) or []
+
+    deduped_sessions = []
+    seen_keys = set()
+    for s in sessions:
+        email_key = str(s.get("email") or "").strip().lower()
+        role_key = str(s.get("role") or "").strip().upper()
+        ip_key = str(s.get("ip_address") or "").strip()
+        key = (email_key, role_key, ip_key) if ip_key else ("__ROW__", str(s.get("id")))
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
+        deduped_sessions.append(s)
+
     reports = await sb("GET", "pentest_reports", params={"select": "*", "order": "created_at.desc", "limit": "12"}) or []
     return {
         "firewalls": DEFAULT_FIREWALL_LAYERS,
-        "active_sessions": sessions,
+        "active_sessions": deduped_sessions,
         "pentest_reports": reports,
     }
-
 
 @router.post("/security/pentest/run")
 async def run_monthly_pentest(request: Request, payload: dict = Body(default={})):
