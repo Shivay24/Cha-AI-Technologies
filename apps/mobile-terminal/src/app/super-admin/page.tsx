@@ -180,6 +180,14 @@ export default function SuperAdminPortal() {
   const [smStockCounts, setSmStockCounts] = useState<any>(null);
   const [selectedFund, setSelectedFund] = useState<any | null>(null);
   const [smFundsLoading, setSmFundsLoading] = useState(false);
+  const [smPickSymbol, setSmPickSymbol] = useState("");
+  const [smDetailModal, setSmDetailModal] = useState<{
+    open: boolean;
+    symbol: string;
+    loading: boolean;
+    row: any;
+    check: any;
+  } | null>(null);
 
   // Smart Money Overlap Table: Search, Filters & Multi-Column Sorting
   const [smSearch, setSmSearch] = useState("");
@@ -751,6 +759,7 @@ export default function SuperAdminPortal() {
           category: cat,
           style: sty,
           with_volatility: vol ? "true" : "false",
+          max_vol_items: "150",
         });
         const res = await fetch(`${ENGINE_URL}/smart-money/overlap?${qs.toString()}`);
         if (res.ok) {
@@ -784,6 +793,34 @@ export default function SuperAdminPortal() {
     },
     [smFundCat]
   );
+
+  const openSmartMoneyStockModal = async (symbolRaw: string, rowHint?: any) => {
+    const sym = String(symbolRaw || "").replace(".NS", "").trim().toUpperCase();
+    if (!sym) return;
+    const matchedRow =
+      rowHint || smOverlap.find((r: any) => String(r.symbol || "").toUpperCase() === sym) || null;
+
+    setSmDetailModal({ open: true, symbol: sym, loading: true, row: matchedRow, check: null });
+    try {
+      const res = await fetch(`${ENGINE_URL}/smart-money/check/${encodeURIComponent(sym)}`);
+      const checkData = res.ok ? await res.json() : null;
+      setSmDetailModal({
+        open: true,
+        symbol: sym,
+        loading: false,
+        row: matchedRow,
+        check: checkData,
+      });
+    } catch {
+      setSmDetailModal({
+        open: true,
+        symbol: sym,
+        loading: false,
+        row: matchedRow,
+        check: null,
+      });
+    }
+  };
 
   const seedDefaultFunds = async () => {
     try {
@@ -1542,8 +1579,8 @@ export default function SuperAdminPortal() {
     return firmOk && qOk;
   });
 
-  const filteredAlerts = alerts.filter((a: any) => {
-    const combined = `${a.symbol || ""} ${a.company_name || ""} ${a.forensic_badge || ""} ${a.catalyst_thesis || ""}`.toUpperCase();
+  const filteredAlerts = (Array.isArray(alerts) ? alerts : []).filter((a: any) => {
+    const combined = `${a?.symbol || ""} ${a?.company_name || ""} ${a?.forensic_badge || ""} ${a?.catalyst_thesis || ""}`.toUpperCase();
     const q = alertSearchQuery.trim().toUpperCase();
     const qOk = !q || combined.includes(q);
     if (alertSectorFilter === "ALL") return qOk;
@@ -2117,7 +2154,7 @@ export default function SuperAdminPortal() {
           </div>
         )}
 
-        {/* SMART MONEY (AS-IS) */}
+        {/* SMART MONEY */}
         {tab === "SMART_MONEY" && canAdmin("smart_money") && (
           <div>
             <div className="sa-card">
@@ -2135,6 +2172,7 @@ export default function SuperAdminPortal() {
                 </div>
               </div>
             </div>
+
             <div className="sa-card">
               <form onSubmit={handleSmCsvUpload} style={{ display: "grid", gridTemplateColumns: "2fr 1fr 1fr 1.5fr auto", gap: 8 }}>
                 <input className="sa-input" value={csvFundName} onChange={(e) => setCsvFundName(e.target.value)} required />
@@ -2145,13 +2183,60 @@ export default function SuperAdminPortal() {
               </form>
               <button onClick={runSmAutoSync} disabled={smSyncing} className="sa-btn sa-btn-amber" style={{ marginTop: 10 }}>{smSyncing ? "Syncing..." : "⚡ Auto-Sync Holdings"}</button>
             </div>
+
+            {/* Stock Overlap Checker */}
+            <div className="sa-card">
+              <div className="sa-label" style={{ marginBottom: 8 }}>
+                Pick a Stock — Check Fund Overlap &amp; Conviction
+              </div>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                <select
+                  className="sa-input"
+                  style={{ flex: "1 1 260px" }}
+                  value={smPickSymbol}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setSmPickSymbol(v);
+                    if (v) openSmartMoneyStockModal(v);
+                  }}
+                >
+                  <option value="">Select stock from tracked overlap...</option>
+                  {smOverlap.map((r: any) => (
+                    <option key={r.symbol} value={r.symbol}>
+                      {r.symbol} — {r.fund_count} funds ({r.avg_weight_pct}% avg)
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  className="sa-btn sa-btn-accent"
+                  onClick={() => smPickSymbol && openSmartMoneyStockModal(smPickSymbol)}
+                >
+                  Inspect Overlap
+                </button>
+              </div>
+            </div>
+
+            {/* Overlap Table */}
             <div className="sa-card">
               <input className="sa-input" style={{ maxWidth: 300, marginBottom: 10 }} placeholder="Search stock or fund..." value={smSearch} onChange={(e) => setSmSearch(e.target.value)} />
               <table className="sa-table">
-                <thead><tr><th onClick={() => toggleSmSort("symbol")}>Symbol{sortArrow("symbol")}</th><th className="sa-num" onClick={() => toggleSmSort("fund_count")}>Funds{sortArrow("fund_count")}</th><th className="sa-num" onClick={() => toggleSmSort("avg_weight_pct")}>Avg Wt %{sortArrow("avg_weight_pct")}</th><th>Conviction</th><th>Vol Tag</th></tr></thead>
+                <thead>
+                  <tr>
+                    <th onClick={() => toggleSmSort("symbol")}>Symbol{sortArrow("symbol")}</th>
+                    <th className="sa-num" onClick={() => toggleSmSort("fund_count")}>Funds{sortArrow("fund_count")}</th>
+                    <th className="sa-num" onClick={() => toggleSmSort("avg_weight_pct")}>Avg Wt %{sortArrow("avg_weight_pct")}</th>
+                    <th>Conviction</th>
+                    <th>Vol Tag</th>
+                  </tr>
+                </thead>
                 <tbody>
                   {filteredSmOverlap.map((row: any) => (
-                    <tr key={row.symbol}>
+                    <tr
+                      key={row.symbol}
+                      onClick={() => openSmartMoneyStockModal(row.symbol, row)}
+                      style={{ cursor: "pointer" }}
+                    >
                       <td><strong className="sa-blue">{row.symbol}</strong></td>
                       <td className="sa-num">{row.fund_count}</td>
                       <td className="sa-num">{row.avg_weight_pct}%</td>
@@ -2161,6 +2246,64 @@ export default function SuperAdminPortal() {
                   ))}
                 </tbody>
               </table>
+            </div>
+
+            {/* Fund-Type Explorer (MIDCAP / SMALLCAP / ALL) */}
+            <div className="sa-card">
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 10 }}>
+                <div>
+                  <div className="sa-label">Fund-Type Explorer (Click fund for Top 15 by Weight %)</div>
+                  {smStockCounts && (
+                    <div className="sa-sub">
+                      Unique Stocks: {smStockCounts.total_unique_stocks} • Midcap: {smStockCounts.midcap_stocks} • Smallcap: {smStockCounts.smallcap_stocks}
+                    </div>
+                  )}
+                </div>
+                <div style={{ display: "flex", gap: 6 }}>
+                  {["MIDCAP", "SMALLCAP", "ALL"].map((cat) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      className={`sa-btn ${smFundCat === cat ? "sa-btn-accent" : ""}`}
+                      onClick={() => {
+                        setSmFundCat(cat);
+                        fetchSmFundsSummary(cat);
+                      }}
+                    >
+                      {cat}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {smFundsLoading ? (
+                <div className="sa-sub">Loading funds...</div>
+              ) : (
+                <div className="sa-grid-3">
+                  {smFundsSummary.map((f: any) => (
+                    <button
+                      key={f.fund_name}
+                      type="button"
+                      onClick={() =>
+                        setSelectedFund({
+                          ...f,
+                          holdings: (f.all_holdings || f.holdings || []).slice(0, 15),
+                        })
+                      }
+                      className="sa-card"
+                      style={{ margin: 0, textAlign: "left", cursor: "pointer" }}
+                    >
+                      <div style={{ fontWeight: 800, color: "var(--blue)" }}>{f.fund_name}</div>
+                      <div className="sa-sub">
+                        {f.category} • {f.style} • {f.total_stocks} stocks
+                      </div>
+                      <div className="sa-sub">
+                        Shared: {f.shared_stocks} • Avg MF Backing: {f.avg_mf_backing}x
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -2725,6 +2868,7 @@ export default function SuperAdminPortal() {
             </div>
           );
         })()}
+
         {/* [PROFILE_ADMINS] */}
         {tab === "PROFILE_ADMINS" && canAdmin("profile") && (
           <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
@@ -3020,12 +3164,80 @@ export default function SuperAdminPortal() {
         </div>
       )}
 
-      {/* MODAL 3: Fund Drill-Down */}
+      {/* MODAL 2B: Rich Smart Money Overlap & Risk Modal */}
+      {smDetailModal?.open && (
+        <div className="sa-modal-backdrop" onClick={() => setSmDetailModal(null)}>
+          <div className="sa-modal" style={{ maxWidth: 700 }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", borderBottom: "1px solid var(--border)", paddingBottom: 12, marginBottom: 14 }}>
+              <strong style={{ fontSize: 16, color: "var(--blue)" }}>
+                {smDetailModal.symbol} — Smart Money Overlap &amp; Risk
+              </strong>
+              <button onClick={() => setSmDetailModal(null)} className="sa-btn">✕</button>
+            </div>
+
+            {smDetailModal.loading ? (
+              <div className="sa-sub" style={{ textAlign: "center", padding: "24px 0" }}>Loading overlap...</div>
+            ) : (() => {
+              const d = smDetailModal.check || smDetailModal.row || {};
+              const vol = d.volatility || smDetailModal.row?.volatility || {};
+              const funds = d.funds || [];
+              return (
+                <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+                  <div className="sa-grid-4">
+                    <div className="sa-card" style={{ margin: 0, padding: 12 }}><div className="sa-label">Funds</div><div className="sa-val">{d.fund_count ?? 0}</div></div>
+                    <div className="sa-card" style={{ margin: 0, padding: 12 }}><div className="sa-label">Growth</div><div className="sa-val sa-pos">{d.growth_count ?? 0}</div></div>
+                    <div className="sa-card" style={{ margin: 0, padding: 12 }}><div className="sa-label">Momentum</div><div className="sa-val sa-blue">{d.momentum_count ?? 0}</div></div>
+                    <div className="sa-card" style={{ margin: 0, padding: 12 }}><div className="sa-label">Value</div><div className="sa-val sa-amber">{d.value_count ?? 0}</div></div>
+                  </div>
+
+                  <div className="sa-grid-4">
+                    <div className="sa-card" style={{ margin: 0, padding: 12 }}><div className="sa-label">Avg Wt %</div><div className="sa-val" style={{ fontSize: 16 }}>{Number(d.avg_weight_pct || 0).toFixed(2)}%</div></div>
+                    <div className="sa-card" style={{ margin: 0, padding: 12 }}><div className="sa-label">Max / Min Wt</div><div className="sa-val" style={{ fontSize: 15 }}>{Number(d.max_weight_pct || 0).toFixed(2)}% / {Number(d.min_weight_pct || 0).toFixed(2)}%</div></div>
+                    <div className="sa-card" style={{ margin: 0, padding: 12 }}><div className="sa-label">Vol Tag</div><div className={`sa-val ${volTagColor(vol.vol_tag)}`} style={{ fontSize: 14 }}>{vol.vol_tag || "—"}</div></div>
+                    <div className="sa-card" style={{ margin: 0, padding: 12 }}><div className="sa-label">14D ATR / Ann Vol</div><div className="sa-val" style={{ fontSize: 15 }}>{vol.atr_pct_14d ?? "—"}% / {vol.annual_vol_pct ?? "—"}%</div></div>
+                  </div>
+
+                  {funds.length === 0 ? (
+                    <div className="sa-sub">No tracked MF holdings found for {smDetailModal.symbol}.</div>
+                  ) : (
+                    <table className="sa-table">
+                      <thead>
+                        <tr>
+                          <th>Mutual Fund Name</th>
+                          <th>Category</th>
+                          <th>Style</th>
+                          <th className="sa-num">Weightage %</th>
+                          <th className="sa-num">1M Chg %</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {funds.map((f: any, idx: number) => (
+                          <tr key={idx}>
+                            <td><strong>{f.fund_name}</strong></td>
+                            <td>{f.category || "—"}</td>
+                            <td>{f.style || "BLEND"}</td>
+                            <td className="sa-num"><strong className="sa-blue">{Number(f.weight_pct || 0).toFixed(2)}%</strong></td>
+                            <td className={`sa-num ${Number(f.month_change_pct || 0) >= 0 ? "sa-pos" : "sa-neg"}`}>
+                              {Number(f.month_change_pct || 0) >= 0 ? "+" : ""}{Number(f.month_change_pct || 0).toFixed(2)}%
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+              );
+            })()}
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 3: Fund Drill-Down (Top 15 by Weight %) */}
       {selectedFund && (
         <div className="sa-modal-backdrop" onClick={() => setSelectedFund(null)}>
           <div className="sa-modal" onClick={(e) => e.stopPropagation()}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
-              <strong>{selectedFund.fund_name}</strong>
+              <strong>{selectedFund.fund_name} — Top 15 Holdings (by Weight %)</strong>
               <button onClick={() => setSelectedFund(null)} className="sa-btn">✕</button>
             </div>
             <table className="sa-table">
