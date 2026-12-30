@@ -335,6 +335,12 @@ export default function SuperAdminPortal() {
   const [searchLoading, setSearchLoading] = useState(false);
   const [toast, setToast] = useState("");
 
+  // Hydration-safe IST today string (prevents React #425 / #418 mismatch)
+  const [istToday, setIstToday] = useState("");
+  useEffect(() => {
+    setIstToday(new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }));
+  }, []);
+
   const showToast = (msg: string) => {
     setToast(msg);
     setTimeout(() => setToast(""), 3400);
@@ -460,19 +466,15 @@ export default function SuperAdminPortal() {
     const avgBuy = Number(h?.avg_buy_price ?? cmp);
     const rawPrev = Number(h?.prev_close ?? 0);
 
-    const istToday = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
     const openedRaw = String(h?.opened_at || h?.created_at || "");
-    const openedIst = openedRaw
-      ? new Date(openedRaw).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" })
-      : "";
+    const openedIst =
+      istToday && openedRaw
+        ? new Date(openedRaw).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" })
+        : "";
 
-    const isOpenedToday = openedIst === istToday;
+    const isOpenedToday = Boolean(istToday && openedIst === istToday);
     const basePrice =
-      rawPrev > 0 && !isOpenedToday
-        ? rawPrev
-        : avgBuy > 0
-        ? avgBuy
-        : rawPrev;
+      rawPrev > 0 && !isOpenedToday ? rawPrev : avgBuy > 0 ? avgBuy : rawPrev;
 
     if (h?.day_pnl != null && !isOpenedToday && rawPrev > 0) {
       const dp = Number(h.day_pnl);
@@ -2610,7 +2612,6 @@ export default function SuperAdminPortal() {
           const dayPnlById: Record<string, { dayPnl: number; dayPnlPct: number }> = {};
           let totalPrevBase = 0;
           let computedDayPnl = 0;
-          const istToday = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
 
           myHoldings.forEach((h: any) => {
             const qty = Number(h?.quantity || 0);
@@ -2621,10 +2622,11 @@ export default function SuperAdminPortal() {
             dayPnlById[String(h.id || h.symbol)] = { dayPnl, dayPnlPct };
             computedDayPnl += dayPnl;
 
-            const openedIst = h?.opened_at
-              ? new Date(String(h.opened_at)).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" })
-              : "";
-            const basePrice = rawPrev > 0 && openedIst !== istToday ? rawPrev : avgBuy;
+            const openedIst =
+              istToday && h?.opened_at
+                ? new Date(String(h.opened_at)).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" })
+                : "";
+            const basePrice = rawPrev > 0 && (!istToday || openedIst !== istToday) ? rawPrev : avgBuy;
             totalPrevBase += Math.max(0, basePrice * qty);
           });
 
